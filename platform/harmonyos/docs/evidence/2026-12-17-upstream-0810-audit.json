@@ -1,0 +1,80 @@
+{
+  "baseline": "951de88b40523b0b4a5cb0344c2bc26015899057",
+  "candidate": "0cc0fb43c0197f80da1853d1ff37d2e343480421",
+  "changes": {
+    "commands": {
+      "added": [
+        "workspaceSnapshot",
+        "hostsSetFavorite",
+        "hostsDelete",
+        "terminalAck",
+        "sftpStat",
+        "sftpDownloadInto"
+      ],
+      "removed": [
+        "hostSetFavorite",
+        "telnetHostSetFavorite"
+      ],
+      "changed": [
+        "sftpList"
+      ]
+    },
+    "events": {
+      "added": [
+        "vault://changed"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    "dtos": {
+      "added": [
+        "ChangeScope",
+        "DirectoryListing",
+        "FileStat",
+        "VaultChangedEvent",
+        "WorkerStatus",
+        "WorkspaceSnapshot"
+      ],
+      "removed": [],
+      "changed": [
+        "AiMemoryInput",
+        "AiMemoryView",
+        "AppInfo",
+        "CliCommandView",
+        "GenerateAlgorithm",
+        "KeyAlgorithm",
+        "SyncStatus",
+        "TransferProgressEvent",
+        "TransferState",
+        "WorkerUpdate"
+      ]
+    }
+  },
+  "reviewFileCount": 951,
+  "requiresReview": true,
+  "tag": "v0.8.10",
+  "integrationCommit": "2d0e4c78ff95592e3c3766e5f74728dc8123307d",
+  "generatedCommands": 232,
+  "arm64SharedHandlers": 205,
+  "localChecks": {
+    "webVitestPassed": 1448,
+    "runtimeAndOhosPassed": 187,
+    "noDefaultFeaturesPassed": 230,
+    "buildAndContractsPassed": 14,
+    "hapValidatorPassed": 5,
+    "deviceValidatorPassed": 5,
+    "desktopWorkspacePassed": 1660,
+    "desktopWorkspaceFailures": [
+      "platform::login_shell::tests::shell::what_the_shell_started_is_killed_with_it",
+      "stats::tests::the_script_reads_this_machine",
+      "blackholed_address_times_out",
+      "tcp_probe_reports_reachability_only",
+      "probes_go_through_the_proxy_and_wait_for_the_server"
+    ]
+  },
+  "deviceCoverage": {
+    "2in1": "debug",
+    "tablet": "not tested on 0.8.10"
+  },
+  "baselineAdvanced": false
+}

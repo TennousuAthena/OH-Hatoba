@@ -1,0 +1,10 @@
+{
+  "verifiedAt": "2026-12-17T05:32:08.858099+00:00",
+  "device": "HUAWEI MateBook Pro (2in1)",
+  "validationRun": "10a9effeedf541e4aca1bf7cb3cd9ee1",
+  "system": "HarmonyOS 7.0.0.130 / API26",
+  "normalApplicationBoot": true,
+  "reactRendered": true,
+  "scope": "Normal application entry loads its real native runtime, host capabilities, vault status and React application. No projection or UI interaction; does not prove layout, IME, touch or biometric usability.",
+  "nativeWindowSurfaceSynchronized": true
+}

@@ -13,7 +13,7 @@ SSH、保险库、同步、AI 或 React 页面实现。
 | 业务运行层 | AI 直接依赖上游 `hatoba-assistant`/`hatoba-ipc`；其余桌面业务源由 `hatoba-runtime` 通过 `#[path]` 编译，宿主接口注入 | 跟随上游拆包，避免搬移或复制业务目录 |
 | 系统能力 | 独立的原生 SystemServices 队列和本机 capability；Web 只有明确的服务白名单 | 系统 API 与平台差异集中处理，保留不可执行的同步配置 |
 | 应用名称与图标 | Hvigor 从桌面 `productName` 和原始 `icons/icon.png` 同步到 AppScope，包检查核对图标字节 | 构建与 IDE 调试沿用上游品牌，不维护自创图标 |
-| 版本 | `upstream.json` 是已完成验证的上游提交；hostProtocol 独立版本 | 不因上游发版就更改桥接协议，不跳过验证推进基线 |
+| 版本 | `upstream.json` 记录已验证基线，`upstream.candidate.json` 记录构建目标，hostProtocol 独立版本 | 不因上游发版就更改桥接协议，不跳过验证推进基线 |
 
 当前 `createCommandApi` 仍位于原有文件，以减少上游改动和未来合并位置变化。鸿蒙未伪造
 `__TAURI_INTERNALS__`。新宿主仅实现现有工厂实际使用的 command、channel 与 event 三个接口。
@@ -24,7 +24,7 @@ SSH、保险库、同步、AI 或 React 页面实现。
 `crates/hatoba-runtime/build.rs` 读取实际命令函数的 Rust AST 和生成的 bindings 合约，
 生成参数反序列化、AppHandle/State 注入、channel 绑定及 async 调用。返回值和单位值由函数类型推导。
 命令不再维护第二份手写表。桌面命令宏使用 `desktop-host` 条件属性，原 Tauri 入口和测试保持可用。
-当前 202 个处理函数进入鸿蒙运行层；本地进程、CLI、外部编辑器等宿主专属命令明确不可用。
+当前 205 个处理函数进入鸿蒙运行层；本地进程、CLI、外部编辑器等宿主专属命令明确不可用。
 
 v0.8.5 的 AI 与 IPC 拆包直接沿用上游 crate。`local-processes` feature 在桌面开启，在鸿蒙关闭，
 不因提取共享模块而重新引入 `hatoba-local`。AI 的事件、通知与剪贴板通过上游 `AiEnv`/`EventSink`
@@ -45,11 +45,15 @@ Asset、文件 FD、生命周期和 ArkWeb。对上游的必要改动集中在 h
 2. `node scripts/harmonyos/upstream.mjs <candidate> --check`。
    接口或核心/依赖文件改变时返回非零并给出清单；即使没有接口变化，行为变化仍需回归。
 3. 在本地集成分支 merge 候选版本，保留上游历史。平台修复与通用改造分开提交，避免格式化上游文件。
+   将候选提交和版本写入 `platform/harmonyos/upstream.candidate.json`，同步工作区版本和 AppScope 版本。
+   原生探针、HAP 与设备校验均以该文件为准。审计脚本从 `upstream.json` 读取上一次通过的基线，
+   因而可在候选包已安装后继续检查整个升级区间。
 4. 运行 `node scripts/harmonyos/contracts.mjs --write`，人工审查生成差异。新增命令自动进入映射；
    原生未实现的命令须明确返回不可用，不能伪装成功。输入/输出变化要同步处理并增加行为测试。
 5. 执行下面的自动检查及上游桌面 CI。涉及 Rust 依赖时重新构建 OHOS，不只依赖本机测试。
 6. 根据变更执行真机矩阵：终端/IME、文件、TLS/同步、AI 审批、生命周期。记录 SDK、系统与设备类型。
-7. 全部通过后才更新 `upstream.json` 的 commit/version，并在验证记录列出兼容例外。
+7. 全部通过后才把已核对的 `upstream.candidate.json` 内容同步到 `upstream.json`，并记录兼容例外。
+   两份记录应保持一致，直到开始下一次候选集成。
 
 ```sh
 node scripts/harmonyos/contracts.mjs --check
@@ -91,6 +95,9 @@ rawfiles，其他请求直接返回403，缺失资源404；没有监听端口、
 - 超时发送 cancel，原生取消实际分发任务。页面销毁关闭队列、取消请求、锁定保险库并关闭会话。
   成功创建的长连接流在释放时发送 channel_close。二进制额度上限512 KiB，按帧确认且必须按序；
   Web 在 xterm 消费回调完成后确认，生产者在无额度时等待并有超时。
+- v0.8.10 的上游 SSH 与 Telnet 会话还有 2 MiB 的输出窗口。共享的 `OutputCreditTracker`
+  在 xterm 消费后累计字节，每 256 KiB 调用一次 `terminal_ack`。桥接层仍逐帧确认。
+  网络诊断对每种协议回显 24 × 96 KiB，以便在任一层遗漏确认时发现停滞。
 
 普通入口使用共享业务分发器。`host_probe` 与独立诊断页用于生成数据验证；网络诊断必须显式打开
 诊断 Want 参数，且使用隔离的诊断保险库。原生系统调用走另一条队列，不向 Web 暴露生物识别 token 或密钥。

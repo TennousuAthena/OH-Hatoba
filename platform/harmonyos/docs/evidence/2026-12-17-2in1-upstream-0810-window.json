@@ -1,0 +1,109 @@
+{
+  "date": "2026-12-17",
+  "device": "HUAWEI MateBook Pro (2in1)",
+  "system": "HarmonyOS 7.0.0.130 / API26",
+  "startupValidationRun": "10a9effeedf541e4aca1bf7cb3cd9ee1",
+  "installedArtifactSha256": "52d7e5d5bf12e2e0d69e32e17125a05fa3efd45da78ef4eb2cbadc347b9bafa3",
+  "installedVersion": {
+    "versionName": "0.8.10",
+    "versionCode": 81000
+  },
+  "scope": "System window controls and the onboarding page only. Bounds in physical pixels. The heading, both choices and the action button were within the Web surface at each step. No setup was submitted.",
+  "steps": {
+    "initial": {
+      "web": [
+        515,
+        388,
+        2605,
+        1712
+      ],
+      "maximize": [
+        2362,
+        327,
+        2415,
+        380
+      ],
+      "choices": [
+        true,
+        false
+      ],
+      "controls": 4
+    },
+    "maximized": {
+      "web": [
+        0,
+        145,
+        3120,
+        1955
+      ],
+      "maximize": [
+        2877,
+        84,
+        2930,
+        137
+      ],
+      "choices": [
+        true,
+        false
+      ],
+      "controls": 4
+    },
+    "alternateSelected": {
+      "web": [
+        0,
+        145,
+        3120,
+        1955
+      ],
+      "maximize": [
+        2877,
+        84,
+        2930,
+        137
+      ],
+      "choices": [
+        false,
+        true
+      ],
+      "controls": 4
+    },
+    "originalSelected": {
+      "web": [
+        0,
+        145,
+        3120,
+        1955
+      ],
+      "maximize": [
+        2877,
+        84,
+        2930,
+        137
+      ],
+      "choices": [
+        true,
+        false
+      ],
+      "controls": 4
+    },
+    "restored": {
+      "web": [
+        515,
+        388,
+        2605,
+        1712
+      ],
+      "maximize": [
+        2362,
+        327,
+        2415,
+        380
+      ],
+      "choices": [
+        true,
+        false
+      ],
+      "controls": 4
+    }
+  }
+}

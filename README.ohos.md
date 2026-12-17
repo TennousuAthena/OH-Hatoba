@@ -1,13 +1,14 @@
 # OH-Hatoba
 
 Hatoba 的原生 HarmonyOS 适配，目标为 HarmonyOS 6.0/API20 起的 ARM64 **2in1 与平板**。
-上游历史和 README 保留；当前集成基线见 [upstream.json](platform/harmonyos/upstream.json)。
+当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.8.10。
+[已验证基线](platform/harmonyos/upstream.json)仍为 v0.8.5。保留上游提交历史和 README。
 应用显示名称与图标沿用上游 Hatoba；Hvigor 构建时直接同步桌面产品名称和原始 PNG 图标。
 
 ## 当前进度
 
 默认入口已经是完整的 Hatoba React 应用。鸿蒙宿主编译同一份 Rust 业务源文件，
-通过生成的分发器接入 202 个处理函数；前端仍共用上游的 228 命令 facade。
+通过生成的分发器接入 205 个处理函数；前端仍共用上游的 232 命令 facade。
 
 - SSH、Telnet、命令历史与建议、PTY、SFTP、三类端口转发、保险库、同步/Worker 部署、远程 AI、Skills、HTTP MCP 和 OAuth
   使用上游实现，没有建立鸿蒙业务副本。
@@ -18,6 +19,10 @@ Hatoba 的原生 HarmonyOS 适配，目标为 HarmonyOS 6.0/API20 起的 ARM64 *
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
 - 两类 API26 真机已经运行生成数据自动化。完整证据、测试范围和未验收项目见
   [验证记录](platform/harmonyos/docs/validation.md)。实现接入不代表每项系统交互已经验收。
+
+v0.8.10 已在 MateBook Pro（鸿蒙电脑，2in1）上通过调试包安装、网络与业务测试、普通启动、
+窗口最大化和还原。SSH 和 Telnet 分别传输 2.25 MiB。平板仍待本版复测，桌面 Rust 回归有 5 项失败。
+详见[本次真机记录](platform/harmonyos/docs/validation.md#matebook-0810)。
 
 v0.8.5 的同一签名包已在 API26 平板与 MateBook Pro（2in1）完成安装、网络/业务端到端和
 普通入口复验；两类设备均通过 SSH/Telnet 各 768 KiB 流控及真实 AI 发送/保存/取消检查。
@@ -64,7 +69,7 @@ scripts/harmonyos/build-hap.sh --release --unsigned
 release 构建。`--unsigned` 在内存中清除签名配置关联，并跳过读取本地签名材料，保留本地配置文件。
 输出仍为上述 `entry-default-unsigned.hap`；每次构建都会清理旧的签名与未签名产物，再检查本轮输出。
 未签名 HAP 不能直接安装，需要自行使用匹配 `moe.kiwi.ohhatoba` 且适用于目标设备的证书和
-profile 签名。发布使用独立 tag `ohos-v0.8.5`，并标为预发布；release 产物的实际设备验证
+profile 签名。此前的 v0.8.5 发布使用独立 tag `ohos-v0.8.5`，并标为预发布；release 产物的实际设备验证
 另行记录于[验证记录](platform/harmonyos/docs/validation.md)。
 
 安装签名包后可重复运行真机检查（仅重启此应用）：
