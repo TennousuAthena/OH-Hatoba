@@ -4,6 +4,8 @@
 
 # Hatoba
 
+**HarmonyOS 社区移植版** · [鸿蒙电脑与平板说明](README.ohos.md) · [下载未签名 HAP](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10)
+
 **Open-source desktop SSH client with an AI assistant and end-to-end encrypted sync through your own Cloudflare account**
 
 [Website](https://hatoba.fog.moe) | [Download](https://hatoba.fog.moe/download/) | [Documentation](https://hatoba.fog.moe/docs/)

@@ -1,0 +1,45 @@
+{
+  "releaseTag": "ohos-v0.8.10",
+  "verifiedAt": "2026-12-17T06:25:13.087503+00:00",
+  "upstreamCommit": "0cc0fb43c0197f80da1853d1ff37d2e343480421",
+  "bundleName": "moe.kiwi.ohhatoba",
+  "version": "0.8.10",
+  "versionCode": 81000,
+  "build": {
+    "command": "scripts/harmonyos/build-hap.sh --release --unsigned",
+    "rustProfile": "release",
+    "rustVersion": "1.97.0",
+    "cmakeBuildType": "Release",
+    "cppOptimization": "-O2 -DNDEBUG",
+    "hvigorBuildMode": "release",
+    "packagedDebug": false,
+    "minimumApi": 20,
+    "targetApi": 26,
+    "architecture": "arm64-v8a",
+    "deviceTypes": [
+      "2in1",
+      "tablet"
+    ]
+  },
+  "artifact": {
+    "name": "Hatoba_0.8.10_harmonyos-arm64-release-unsigned.hap",
+    "bytes": 23676090,
+    "sha256": "840c5fa738d8a83482dbd028632b5fbc21b25f3bf7de71ad49850b5b1c388b11",
+    "signed": false
+  },
+  "checks": {
+    "unsignedZipWithoutSigningBlock": true,
+    "archiveCrc": true,
+    "arm64MinApiDeviceTypesVersionAndBranding": true,
+    "localRustPathsRemapped": true,
+    "harmonyosScriptTestsPassed": 14,
+    "unsignedHapCheckerTestsPassed": 6,
+    "deviceCheckerTestsPassed": 5,
+    "hostRuntimeAndOhosTestsPassed": 187
+  },
+  "limitations": [
+    "The unsigned release HAP was validated offline. It requires signing before installation.",
+    "The 0.8.10 MateBook Pro device run used a separate debug build. No tablet run for this version.",
+    "The desktop regression suite still has five failures, listed in the upstream audit."
+  ]
+}

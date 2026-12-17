@@ -2,6 +2,7 @@
 """Check the actual packaged metadata and ELF, not just the source configuration."""
 import argparse
 import json
+import os
 from pathlib import Path
 import struct
 from zipfile import ZipFile
@@ -25,6 +26,13 @@ def validate_unsigned(hap: Path, archive: ZipFile):
     assert cursor == archive.start_dir, "HAP has a signing block before its central directory"
     central_size = struct.unpack_from("<I", raw, len(raw) - 10)[0]
     assert archive.start_dir + central_size == len(raw) - 22, "Unexpected data after ZIP central directory"
+
+
+def validate_build_paths(library: bytes, roots):
+    """Catch absolute Rust source locations left behind by release compilation."""
+    for root in roots:
+        if root.parent != root:
+            assert os.fsencode(root) + b"/" not in library, "Release library contains a local build path"
 
 
 def check_hap(hap: Path, require_release=False, require_unsigned=False):
@@ -51,6 +59,9 @@ def check_hap(hap: Path, require_release=False, require_unsigned=False):
         for key in ("bundleName", "versionName", "versionCode"):
             assert app[key] == expected[key], f"Packaged {key} differs from source"
         library = archive.read("libs/arm64-v8a/libhatoba.so")
+        if require_release:
+            cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").absolute()
+            validate_build_paths(library, (ROOT, cargo, Path.home()))
         assert library[:6] == b"\x7fELF\x02\x01", "Native host must be a 64-bit little-endian ELF"
         assert struct.unpack_from("<H", library, 18)[0] == 183, "Native host must be AArch64"
         for entry in ("harmonyos-app.html", "harmonyos-probe.html"):

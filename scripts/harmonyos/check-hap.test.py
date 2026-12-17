@@ -27,6 +27,13 @@ class UnsignedHapTests(unittest.TestCase):
             with ZipFile(path) as archive:
                 checker.validate_unsigned(path, archive)
 
+    def test_release_rejects_build_paths_but_allows_remapped_paths(self):
+        roots = (Path("/workspace/test project"), Path("/test-home/.cargo"))
+        for source in (b"/workspace/test project/crates/lib.rs", b"/test-home/.cargo/registry/src/lib.rs"):
+            with self.assertRaisesRegex(AssertionError, "local build path"):
+                checker.validate_build_paths(b"ELF\x00" + source, roots)
+        checker.validate_build_paths(b"/hatoba/crates/lib.rs\x00/cargo/registry/src/lib.rs", roots)
+
     def test_plain_zip_has_no_signing_block(self):
         self.validate(zip_bytes())
 

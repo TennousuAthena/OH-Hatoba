@@ -1,9 +1,17 @@
 # OH-Hatoba
 
-Hatoba 的原生 HarmonyOS 适配，目标为 HarmonyOS 6.0/API20 起的 ARM64 **2in1 与平板**。
+Hatoba 的 HarmonyOS 社区移植版，适用于 ARM64 **鸿蒙电脑（2in1）和鸿蒙平板**，最低声明为 HarmonyOS 6 / API20。
 当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.8.10。
 [已验证基线](platform/harmonyos/upstream.json)仍为 v0.8.5。保留上游提交历史和 README。
 应用显示名称与图标沿用上游 Hatoba；Hvigor 构建时直接同步桌面产品名称和原始 PNG 图标。
+
+## 下载与安装
+
+[下载 v0.8.10 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10) · [构建记录](platform/harmonyos/docs/evidence/2026-12-17-release-0810-export.json) · [真机验证](platform/harmonyos/docs/validation.md#matebook-0810)
+
+本版只发布 **未签名 release HAP**（`moe.kiwi.ohhatoba`，版本码 `81000`）。下载后先核对
+Release 页面列出的 SHA-256，再用匹配包名和目标设备的证书与 Profile 自行签名后安装。
+未签名的 HAP 无法直接安装。本版不提供鸿蒙电脑本地安装 APP，也未声明手机支持。
 
 ## 当前进度
 
@@ -17,8 +25,6 @@ Hatoba 的原生 HarmonyOS 适配，目标为 HarmonyOS 6.0/API20 起的 ARM64 *
 - TLS 使用鸿蒙 Certificate Manager 的系统 CA；设备密钥使用 Asset Store，其他原生密文采用
   上游 AEAD。生物识别保险库密钥使用独立的认证保护 Asset，认证结果不经过 Web。
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
-- 两类 API26 真机已经运行生成数据自动化。完整证据、测试范围和未验收项目见
-  [验证记录](platform/harmonyos/docs/validation.md)。实现接入不代表每项系统交互已经验收。
 
 v0.8.10 已在 MateBook Pro（鸿蒙电脑，2in1）上通过调试包安装、网络与业务测试、普通启动、
 窗口最大化和还原。SSH 和 Telnet 分别传输 2.25 MiB。平板仍待本版复测，桌面 Rust 回归有 5 项失败。
@@ -33,9 +39,7 @@ v0.8.5 的同一签名包已在 API26 平板与 MateBook Pro（2in1）完成安�
 同步与 AI 默认直连；可在设置中选择已保存的 HTTP/SOCKS5 代理。鸿蒙当前不自动读取系统代理，
 界面会按本机能力显示这一区别。
 
-发布产物为未签名 release HAP，需自行签名后安装；开发调试默认使用 debug 模式，并按本地配置签名。
-API20 基线设备、触控/中文 IME、真实文件选择器、生物识别和系统恢复仍需完成人工验收；
-用户目前选择暂停投屏，不将这些项目记作通过。
+API20 基线设备、触控/中文 IME、真实文件选择器、生物识别和系统恢复仍需完成人工验收。
 
 ## 构建
 
@@ -69,8 +73,8 @@ scripts/harmonyos/build-hap.sh --release --unsigned
 release 构建。`--unsigned` 在内存中清除签名配置关联，并跳过读取本地签名材料，保留本地配置文件。
 输出仍为上述 `entry-default-unsigned.hap`；每次构建都会清理旧的签名与未签名产物，再检查本轮输出。
 未签名 HAP 不能直接安装，需要自行使用匹配 `moe.kiwi.ohhatoba` 且适用于目标设备的证书和
-profile 签名。此前的 v0.8.5 发布使用独立 tag `ohos-v0.8.5`，并标为预发布；release 产物的实际设备验证
-另行记录于[验证记录](platform/harmonyos/docs/validation.md)。
+Profile 签名。鸿蒙版本使用独立标签 `ohos-v<版本号>`。release 编译会把 Rust 源码路径映射为
+`/cargo` 和 `/hatoba`，构建结束时检查原生库中是否仍有本机路径。
 
 安装签名包后可重复运行真机检查（仅重启此应用）：
 
