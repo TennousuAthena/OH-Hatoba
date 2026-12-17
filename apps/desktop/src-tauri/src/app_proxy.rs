@@ -1,8 +1,4 @@
-//! The proxy of Hatoba's own connections (SSH-13): sync, the AI assistant and the update check.
-//! This device's preferences name a saved proxy (`LocalPrefs::app_proxy_id`); without one, or
-//! once that proxy is deleted, they use the system proxy.
-
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::host::{AppHandle, Manager};
 use hatoba_core::model::{Item, Proxy, ProxyKind};
@@ -10,28 +6,22 @@ use hatoba_core::vault::Vault;
 use reqwest::{NoProxy, Url};
 use zeroize::Zeroizing;
 
-use crate::dto::LocalPrefs;
-use crate::state::AppState;
-use crate::sync;
+use crate::state::{AppState, MutexExt};
+use crate::{prefs, sync};
 
-/// The saved proxy that Hatoba's own connections go through now; `None` for the system proxy.
 #[derive(Default)]
 pub struct AppProxy(Mutex<Option<Proxy>>);
 
 impl AppProxy {
     fn applied(&self) -> MutexGuard<'_, Option<Proxy>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock_unpoisoned()
     }
 
-    /// The proxy of the update check's requests; `None` for the system proxy.
     pub fn reqwest(&self) -> Option<reqwest::Proxy> {
         self.applied().as_ref().and_then(reqwest_proxy)
     }
 }
 
-/// Points sync, the AI assistant and the update check at the proxy this device's preferences
-/// name, when they use another one, and connects sync again through it. Does nothing while the
-/// vault is locked.
 pub fn refresh(app: &AppHandle) {
     let st = app.state::<AppState>();
     let Ok(proxy) = st.with_unlocked(|v| Ok(named(v))) else {
@@ -50,8 +40,8 @@ pub fn refresh(app: &AppHandle) {
     sync::reconnect(app);
 }
 
-/// Drops the saved proxy and its password when the vault locks (SEC-01): until [`refresh`] runs
-/// after the unlock, sync, the AI assistant and the update check use the system proxy.
+/// Drops the saved proxy and its password when the vault locks: until [`refresh`] runs after the
+/// unlock, sync, the AI assistant and the update check use the system proxy.
 pub fn forget(app: &AppHandle) {
     let st = app.state::<AppState>();
     if st.app_proxy.applied().take().is_none() {
@@ -61,15 +51,13 @@ pub fn forget(app: &AppHandle) {
     st.ai.set_proxy(None);
 }
 
-/// The saved proxy this device's preferences name, if it still exists.
 fn named(v: &Vault) -> Option<Proxy> {
-    let json = v.local_prefs().ok().flatten()?;
-    let id = LocalPrefs::from_stored(&json).app_proxy_id?;
+    let id = prefs::read(v).ok()?.app_proxy_id?;
     v.get(&id).and_then(Item::as_proxy).cloned()
 }
 
-/// reqwest's proxy for `proxy`. Host names go to it unresolved, as SSH-13 has it, and loopback
-/// targets, such as a model server on this computer, bypass it.
+/// Host names go to it unresolved, and loopback targets, such as a model server on this computer,
+/// bypass it.
 fn reqwest_proxy(proxy: &Proxy) -> Option<reqwest::Proxy> {
     let scheme = match proxy.kind {
         ProxyKind::Socks5 => "socks5h",
@@ -126,7 +114,6 @@ mod tests {
             .unwrap()
     }
 
-    /// What the first connection to `listener` sends, up to `len` bytes.
     async fn first_bytes(listener: &TcpListener, len: usize) -> Vec<u8> {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = vec![0; len];

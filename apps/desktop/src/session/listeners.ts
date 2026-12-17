@@ -9,8 +9,8 @@ import { useTransfers } from "./transfers";
 let started = false;
 
 /**
- * Backend → UI events for terminals, SFTP and the connection prompts. They are wired once at module
- * level (never removed) so a prompt that arrives while the lock screen is up is not lost.
+ * They are wired once at module level (never removed) so a prompt that arrives while the lock screen
+ * is up is not lost.
  */
 export function startSessionListeners() {
   if (started) return;

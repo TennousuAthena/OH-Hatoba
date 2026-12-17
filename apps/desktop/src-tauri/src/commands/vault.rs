@@ -1,10 +1,10 @@
-//! Vault lifecycle (spec §8.1, §4.3): create, unlock, lock, password change, recovery, backup.
-
 use std::sync::Arc;
 
 use crate::host::{AppHandle, State};
 use hatoba_core::platform::secret_keys;
 use hatoba_core::sync::{SyncConfig, flows, save_session};
+use hatoba_core::vault::Vault;
+use hatoba_core::{PinStatus, VaultStatusInfo};
 use zeroize::Zeroizing;
 
 use crate::commands::settings::adopt_legacy_prefs_after_unlock;
@@ -15,13 +15,11 @@ use crate::platform::biometric;
 use crate::state::{AppState, blocking};
 use crate::{lock, sync};
 
-/// SEC-09: the one requirement a new master password has; a weak one only gets a warning.
+/// The one requirement a new master password has; a weak one only gets a warning.
 const MIN_PASSWORD_CHARS: usize = 8;
 
-/// SEC-11: a PIN has at least this many characters, of any kind.
 const MIN_PIN_CHARS: usize = 4;
 
-/// Refuses a new master password shorter than [`MIN_PASSWORD_CHARS`] as invalid `field`.
 fn check_new_password(field: &str, password: &str) -> AppResult<()> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
         return Err(AppError::invalid(
@@ -32,7 +30,6 @@ fn check_new_password(field: &str, password: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Refuses a PIN shorter than [`MIN_PIN_CHARS`] as invalid `pin`.
 fn check_new_pin(pin: &str) -> AppResult<()> {
     if pin.chars().count() < MIN_PIN_CHARS {
         return Err(AppError::invalid(
@@ -43,32 +40,50 @@ fn check_new_pin(pin: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// SEC-11: a PIN that works after a restart keeps the vault key it wraps in the OS credential
-/// store. Written again after every unlock, since the last wrong PIN removes it there.
+/// Serializes writes and deletes of `PIN_VAULT_KEY` so a background refresh from `after_unlock`
+/// cannot restore a copy that was removed meanwhile. Always acquired before the vault lock.
+static PIN_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A PIN that works after a restart keeps the vault key it wraps in the OS credential store.
+/// Written again after every unlock, since the last wrong PIN removes it there.
 fn keep_pin_for_restart(state: &AppState) {
-    let wrapped = {
+    {
         let vault = state.vault();
-        if !vault.pin_status().persist {
+        if !vault.pin_status().persist || vault.pin_wrapped_key().is_none() {
             return;
         }
-        vault.pin_wrapped_key()
-    };
-    if let Some(wrapped) = wrapped
-        && let Err(e) = state.secrets.set(secret_keys::PIN_VAULT_KEY, &wrapped)
-    {
-        tracing::warn!("could not keep the PIN for after a restart: {e}");
     }
+    let vault = Arc::clone(&state.vault);
+    let secrets = Arc::clone(&state.secrets);
+    // Writing to the OS credential store does not affect this session's unlock, so keep it off
+    // the unlock command's critical path. Re-read under `PIN_STORE_LOCK` so a concurrent
+    // `forget_stored_pin` or lock cannot be undone by a late write.
+    tokio::task::spawn_blocking(move || {
+        let _guard = PIN_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wrapped = {
+            let v = vault.lock().unwrap_or_else(|e| e.into_inner());
+            if !v.is_unlocked() || !v.pin_status().persist {
+                return;
+            }
+            v.pin_wrapped_key()
+        };
+        if let Some(wrapped) = wrapped
+            && let Err(e) = secrets.set(secret_keys::PIN_VAULT_KEY, &wrapped)
+        {
+            tracing::warn!("could not keep the PIN for after a restart: {e}");
+        }
+    });
 }
 
 /// Removes the PIN's copy in the OS credential store. A copy left behind is harmless: it is read
 /// only while the PIN is kept for after a restart, and setting that writes it again.
-fn forget_stored_pin(state: &AppState) {
+pub(crate) fn forget_stored_pin(state: &AppState) {
+    let _guard = PIN_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = state.secrets.delete(secret_keys::PIN_VAULT_KEY) {
         tracing::warn!("could not remove the PIN kept for after a restart: {e}");
     }
 }
 
-/// Common work after any successful unlock (password, recovery code, biometrics, PIN, restore).
 fn after_unlock(app: &AppHandle, state: &AppState) {
     // Only when sync is off; otherwise `sync::run_round` does it after pulling.
     if let Err(e) = state.with_unlocked(adopt_legacy_prefs_after_unlock) {
@@ -77,53 +92,107 @@ fn after_unlock(app: &AppHandle, state: &AppState) {
             e.detail
         );
     }
-    // Message parts of conversations deleted while this device added to them (§13.7); every
-    // sync round does the same after its pull.
-    match state.with_unlocked(|v| Ok(v.ai_sweep_orphaned_parts()?)) {
-        Ok(0) => {}
-        Ok(parts) => tracing::info!(parts, "deleted message parts of deleted conversations"),
-        Err(e) => tracing::warn!("could not delete orphaned message parts: {}", e.detail),
-    }
     keep_pin_for_restart(state);
     lock::refresh_policy(state);
     state.touch_activity();
-    // SSH-16: before a sync pull can change a host.
+    // Before a sync pull can change a host.
     if let Err(e) = state.with_unlocked(|v| {
         state.connections.restamp(v);
         Ok(())
     }) {
         tracing::debug!("connections not stamped again: {}", e.detail);
     }
-    // SFTP-05: editing goes on, after asking about saves that did not upload.
+    // Editing goes on, after asking about saves that did not upload.
     #[cfg(feature = "desktop-host")]
     state.edits.unlock();
-    // SSH-13: before sync connects.
+    // Before sync connects.
     crate::app_proxy::refresh(app);
     sync::on_unlock(app);
+    // Message parts of conversations deleted while this device added to them (§13.7), and orphaned
+    // file snapshots; housekeeping runs in the background so unlocking does not wait on it.
+    let sweep_app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let st = crate::state::state(&sweep_app);
+        match st.with_unlocked(|v| Ok(v.ai_sweep_orphaned_parts()?)) {
+            Ok(0) => {}
+            Ok(parts) => tracing::info!(parts, "deleted message parts of deleted conversations"),
+            Err(e) if e.code == ErrorCode::Locked => {}
+            Err(e) => tracing::warn!("could not delete orphaned message parts: {}", e.detail),
+        }
+    });
 }
 
+// Runs off the main thread: probing biometrics waits on the platform (Windows Hello answers
+// asynchronously), and a PIN kept for after a restart is looked up in the OS credential store.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn vault_status(app: AppHandle, state: State<'_, AppState>) -> VaultStatus {
-    let vault = state.vault();
-    let info = vault.status();
-    let pin = vault.pin_status();
+pub async fn vault_status(app: AppHandle) -> VaultStatus {
+    tokio::task::spawn_blocking(move || read_status(&app))
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+/// What the status takes from the vault, read under its lock in one go.
+struct LocalStatus {
+    info: VaultStatusInfo,
+    pin: PinStatus,
+    sync_kind: SyncKind,
+}
+
+impl LocalStatus {
+    fn read(vault: &Vault) -> Self {
+        let sync_kind = match vault.sync_config().ok().flatten() {
+            None => SyncKind::None,
+            Some(SyncConfig::Worker { .. }) => SyncKind::Worker,
+            Some(SyncConfig::D1 { .. }) => SyncKind::D1,
+        };
+        Self {
+            info: vault.status(),
+            pin: vault.pin_status(),
+            sync_kind,
+        }
+    }
+}
+
+fn read_status(app: &AppHandle) -> VaultStatus {
+    let state = crate::state::state(app);
+    // The vault lock is released before the platform is asked anything. The OS credential store
+    // and the biometric enrolment are written outside that lock anyway.
+    let local = LocalStatus::read(&state.vault());
+    status_from(
+        local,
+        biometric::available(),
+        || biometric::enrolled(app, state.secrets.as_ref()),
+        || {
+            state
+                .secrets
+                .get(secret_keys::PIN_VAULT_KEY)
+                .ok()
+                .flatten()
+                .is_some()
+        },
+    )
+}
+
+/// `enrolled` and `pin_stored` are asked at most once, and only when the vault's own state leaves
+/// the answer open.
+fn status_from(
+    local: LocalStatus,
+    biometric_available: bool,
+    enrolled: impl FnOnce() -> bool,
+    pin_stored: impl FnOnce() -> bool,
+) -> VaultStatus {
+    let LocalStatus {
+        info,
+        pin,
+        sync_kind,
+    } = local;
     // After a restart, a PIN kept for that unlocks with its copy in the OS credential store. A PIN
     // out of attempts does not, even when that copy is still there.
-    let pin_unlock = !pin.exhausted
-        && (pin.armed
-            || (pin.persist
-                && state
-                    .secrets
-                    .get(secret_keys::PIN_VAULT_KEY)
-                    .ok()
-                    .flatten()
-                    .is_some()));
-    let sync_kind = match vault.sync_config().ok().flatten() {
-        None => SyncKind::None,
-        Some(SyncConfig::Worker { .. }) => SyncKind::Worker,
-        Some(SyncConfig::D1 { .. }) => SyncKind::D1,
-    };
+    let pin_unlock = info.initialized
+        && pin.enabled
+        && !pin.exhausted
+        && (pin.armed || (pin.persist && pin_stored()));
     VaultStatus {
         state: if !info.initialized {
             VaultState::Uninitialized
@@ -135,15 +204,14 @@ pub fn vault_status(app: AppHandle, state: State<'_, AppState>) -> VaultStatus {
         failed_attempts: info.failed_attempts,
         retry_at: info.retry_at,
         sync_kind,
-        biometric_available: biometric::available(),
-        biometric_enabled: info.initialized && biometric::enrolled(&app, state.secrets.as_ref()),
+        biometric_available,
+        biometric_enabled: info.initialized && biometric_available && enrolled(),
         pin_enabled: pin.enabled,
         pin_persist: pin.persist,
-        pin_unlock: info.initialized && pin.enabled && pin_unlock,
+        pin_unlock,
     }
 }
 
-/// VAULT-01/02: creates the vault and returns the recovery code (shown exactly once).
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_create(
@@ -165,7 +233,7 @@ pub async fn vault_create(
     Ok(code.to_string())
 }
 
-/// VAULT-03 / SEC-06: wrong passwords are throttled with increasing delays (persisted).
+/// Wrong passwords are throttled with increasing delays (persisted).
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_unlock(
@@ -186,22 +254,29 @@ pub async fn vault_unlock(
     Ok(())
 }
 
-/// SEC-07 (P1), SEC-10: Windows Hello or Touch ID. An enrolment that no longer opens, or that holds
-/// another vault's key, is removed, so the switch reads off and the lock screen stops offering it.
+/// An enrolment that no longer opens, or that holds another vault's key, is removed, so the switch
+/// reads off and the lock screen stops offering it.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let unlocked = match biometric::unlock(&app, state.secrets.as_ref()).await {
-        Ok(key) => state
-            .vault()
-            .unlock_with_vault_key(key)
-            .map_err(|e| match e {
-                hatoba_core::Error::WrongVaultKey => AppError::new(
-                    ErrorCode::BiometricStale,
-                    "biometric unlock holds another vault's key",
-                ),
-                e => e.into(),
-            }),
+        Ok(key) => {
+            let vault = state.vault.clone();
+            blocking(move || {
+                vault
+                    .lock()
+                    .map_err(|_| AppError::internal("vault poisoned"))?
+                    .unlock_with_vault_key(key)
+                    .map_err(|e| match e {
+                        hatoba_core::Error::WrongVaultKey => AppError::new(
+                            ErrorCode::BiometricStale,
+                            "biometric unlock holds another vault's key",
+                        ),
+                        e => e.into(),
+                    })
+            })
+            .await
+        }
         Err(e) => Err(e),
     };
     if let Err(e) = &unlocked
@@ -215,8 +290,8 @@ pub async fn vault_unlock_biometric(app: AppHandle, state: State<'_, AppState>) 
     Ok(())
 }
 
-/// SEC-11: unlocks with the PIN. After a restart, a PIN kept for that unwraps its copy in the OS
-/// credential store, which the last wrong PIN removes.
+/// After a restart, a PIN kept for that unwraps its copy in the OS credential store, which the last
+/// wrong PIN removes.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_unlock_pin(
@@ -273,8 +348,8 @@ pub async fn vault_verify_password(
     .await
 }
 
-/// VAULT-05: re-wraps only the vault key (no item is re-encrypted); with sync, the server copy is
-/// updated atomically and other devices' sessions are revoked.
+/// Re-wraps only the vault key (no item is re-encrypted); with sync, the server copy is updated
+/// atomically and other devices' sessions are revoked.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_change_password(
@@ -312,7 +387,7 @@ pub async fn vault_change_password(
     Ok(())
 }
 
-/// VAULT-06: resets the master password with the recovery code. Works offline when sync is off.
+/// Works offline when sync is off.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_recover(
@@ -353,7 +428,6 @@ pub async fn vault_recover(
     Ok(())
 }
 
-/// Flow B (§6.6): first launch on a new device — download the vault from the cloud.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_restore_from_cloud(
@@ -380,14 +454,15 @@ pub async fn vault_restore_from_cloud(
     Ok(())
 }
 
-/// VAULT-07: single-file encrypted backup in the same envelope format.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn vault_export_backup(state: State<'_, AppState>, path: String) -> AppResult<()> {
-    state.with_unlocked(|v| Ok(v.export_backup(std::path::Path::new(&path))?))
+pub async fn vault_export_backup(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    state
+        .with_unlocked_blocking(move |v| Ok(v.export_backup(std::path::Path::new(&path))?))
+        .await
 }
 
-/// Issues a new recovery code (the old one stops working everywhere once synced).
+/// The old one stops working everywhere once synced.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn vault_rotate_recovery(
@@ -420,8 +495,7 @@ pub async fn vault_rotate_recovery(
     Ok(code.to_string())
 }
 
-/// SEC-07 (P1), SEC-10: enrol Windows Hello or Touch ID. Requires the master password as a fresh
-/// confirmation.
+/// Requires the master password as a fresh confirmation.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn biometric_enable(
@@ -441,13 +515,14 @@ pub async fn biometric_enable(
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn biometric_disable(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    biometric::remove(&app, state.secrets.as_ref())
+pub async fn biometric_disable(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let secrets = Arc::clone(&state.secrets);
+    blocking(move || biometric::remove(&app, secrets.as_ref())).await
 }
 
-/// SEC-11: sets or replaces the PIN. Requires the master password as a fresh confirmation, like
-/// Windows Hello. A new PIN needs the master password after a restart until [`pin_set_persist`]
-/// says otherwise, so setting it needs nothing from the OS credential store.
+/// Requires the master password as a fresh confirmation, like Windows Hello. A new PIN needs the
+/// master password after a restart until [`pin_set_persist`] says otherwise, so setting it needs
+/// nothing from the OS credential store.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn pin_enable(
@@ -479,32 +554,41 @@ pub async fn pin_enable(
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn pin_disable(state: State<'_, AppState>) -> AppResult<()> {
-    state.vault().clear_pin()?;
-    forget_stored_pin(&state);
-    Ok(())
+pub async fn pin_disable(app: AppHandle) -> AppResult<()> {
+    blocking(move || {
+        let state = crate::state::state(&app);
+        state.vault().clear_pin()?;
+        forget_stored_pin(&state);
+        Ok(())
+    })
+    .await
 }
 
-/// SEC-11: whether the PIN also works after a restart. On, the vault key it wraps goes to the OS
-/// credential store; off, it is removed there.
+/// On, the vault key it wraps goes to the OS credential store; off, it is removed there.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn pin_set_persist(state: State<'_, AppState>, persist: bool) -> AppResult<()> {
-    let wrapped = state.vault().set_pin_persist(persist)?;
-    match wrapped {
-        Some(wrapped) => {
-            if let Err(e) = state.secrets.set(secret_keys::PIN_VAULT_KEY, &wrapped) {
-                if let Err(undo) = state.vault().set_pin_persist(false) {
-                    tracing::warn!(
-                        "could not record that the PIN needs the master password after a restart: {undo}"
-                    );
+pub async fn pin_set_persist(app: AppHandle, persist: bool) -> AppResult<()> {
+    blocking(move || {
+        let state = crate::state::state(&app);
+        let wrapped = state.vault().set_pin_persist(persist)?;
+        match wrapped {
+            Some(wrapped) => {
+                let _guard = PIN_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = state.secrets.set(secret_keys::PIN_VAULT_KEY, &wrapped) {
+                    drop(_guard);
+                    if let Err(undo) = state.vault().set_pin_persist(false) {
+                        tracing::warn!(
+                            "could not record that the PIN needs the master password after a restart: {undo}"
+                        );
+                    }
+                    return Err(e.into());
                 }
-                return Err(e.into());
             }
+            None => forget_stored_pin(&state),
         }
-        None => forget_stored_pin(&state),
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -519,7 +603,6 @@ mod tests {
             (ErrorCode::InvalidInput, Some("next"))
         );
         assert!(check_new_password("next", &"x".repeat(MIN_PASSWORD_CHARS)).is_ok());
-        // Characters, not bytes: eight CJK characters are enough, seven are not.
         assert!(check_new_password("password", &"日".repeat(MIN_PASSWORD_CHARS)).is_ok());
         assert!(check_new_password("password", &"日".repeat(MIN_PASSWORD_CHARS - 1)).is_err());
     }
@@ -534,5 +617,149 @@ mod tests {
         assert!(check_new_pin("1234").is_ok());
         assert!(check_new_pin("a$c9").is_ok());
         assert!(check_new_pin("日本語ん").is_ok());
+    }
+
+    fn locked(pin: PinStatus) -> LocalStatus {
+        LocalStatus {
+            info: VaultStatusInfo {
+                initialized: true,
+                unlocked: false,
+                failed_attempts: 0,
+                retry_at: None,
+            },
+            pin,
+            sync_kind: SyncKind::None,
+        }
+    }
+
+    fn not_asked() -> bool {
+        panic!("the platform was asked although the vault state settles the answer")
+    }
+
+    /// A probe that records being asked, for the cases where it has to be.
+    fn probe(answer: bool, asked: &std::cell::Cell<u32>) -> impl FnOnce() -> bool + '_ {
+        move || {
+            asked.set(asked.get() + 1);
+            answer
+        }
+    }
+
+    #[test]
+    fn a_vault_not_created_yet_asks_only_whether_biometrics_exist() {
+        let local = LocalStatus {
+            info: VaultStatusInfo {
+                initialized: false,
+                unlocked: false,
+                failed_attempts: 0,
+                retry_at: None,
+            },
+            pin: PinStatus::default(),
+            sync_kind: SyncKind::None,
+        };
+        let status = status_from(local, true, not_asked, not_asked);
+        assert_eq!(status.state, VaultState::Uninitialized);
+        assert!(status.biometric_available);
+        assert!(!status.biometric_enabled);
+        assert!(!status.pin_unlock);
+    }
+
+    #[test]
+    fn without_windows_hello_or_touch_id_the_enrolment_is_not_read() {
+        // Also what a cancelled or failed Windows Hello support check gives.
+        let status = status_from(locked(PinStatus::default()), false, not_asked, not_asked);
+        assert!(!status.biometric_available);
+        assert!(!status.biometric_enabled);
+    }
+
+    #[test]
+    fn biometrics_count_as_enabled_only_with_an_enrolment() {
+        let asked = std::cell::Cell::new(0);
+        let status = status_from(
+            locked(PinStatus::default()),
+            true,
+            probe(true, &asked),
+            not_asked,
+        );
+        assert!(status.biometric_available && status.biometric_enabled);
+        let status = status_from(
+            locked(PinStatus::default()),
+            true,
+            probe(false, &asked),
+            not_asked,
+        );
+        assert!(status.biometric_available && !status.biometric_enabled);
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn a_pin_kept_for_a_restart_unlocks_only_with_its_stored_copy() {
+        let pin = PinStatus {
+            enabled: true,
+            persist: true,
+            armed: false,
+            exhausted: false,
+        };
+        let asked = std::cell::Cell::new(0);
+        let status = status_from(locked(pin), false, not_asked, probe(true, &asked));
+        assert!(status.pin_enabled && status.pin_persist && status.pin_unlock);
+        let status = status_from(locked(pin), false, not_asked, probe(false, &asked));
+        assert!(status.pin_enabled && !status.pin_unlock);
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn an_armed_pin_unlocks_without_reading_the_credential_store() {
+        for persist in [false, true] {
+            let pin = PinStatus {
+                enabled: true,
+                persist,
+                armed: true,
+                exhausted: false,
+            };
+            assert!(status_from(locked(pin), false, not_asked, not_asked).pin_unlock);
+        }
+    }
+
+    #[test]
+    fn a_pin_out_of_attempts_does_not_unlock_even_with_a_stored_copy() {
+        let pin = PinStatus {
+            enabled: true,
+            persist: true,
+            armed: true,
+            exhausted: true,
+        };
+        let status = status_from(locked(pin), false, not_asked, not_asked);
+        assert!(status.pin_enabled && !status.pin_unlock);
+    }
+
+    #[test]
+    fn a_pin_not_kept_for_a_restart_needs_the_master_password_first() {
+        let pin = PinStatus {
+            enabled: true,
+            persist: false,
+            armed: false,
+            exhausted: false,
+        };
+        assert!(!status_from(locked(pin), false, not_asked, not_asked).pin_unlock);
+    }
+
+    #[test]
+    fn the_vault_state_and_throttle_pass_through() {
+        let mut local = locked(PinStatus::default());
+        local.info.failed_attempts = 3;
+        local.info.retry_at = Some(1_700_000_000_000);
+        local.sync_kind = SyncKind::D1;
+        let status = status_from(local, false, not_asked, not_asked);
+        assert_eq!(status.state, VaultState::Locked);
+        assert_eq!(
+            (status.failed_attempts, status.retry_at, status.sync_kind),
+            (3, Some(1_700_000_000_000), SyncKind::D1)
+        );
+        let mut local = locked(PinStatus::default());
+        local.info.unlocked = true;
+        assert_eq!(
+            status_from(local, false, not_asked, not_asked).state,
+            VaultState::Unlocked
+        );
     }
 }

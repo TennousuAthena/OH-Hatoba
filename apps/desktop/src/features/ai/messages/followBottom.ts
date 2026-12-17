@@ -8,9 +8,7 @@ import {
   type WheelEvent,
 } from "react";
 
-/** How near the bottom, in pixels, a scroll down has to end for the list to follow new content again. */
 const NEAR_BOTTOM = 48;
-/** Keys that scroll the list up while focus is in it, outside a text field. */
 const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 const gapBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -19,7 +17,6 @@ const isTextField = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
-/** Whether turning the wheel up over `target` scrolls `list`, not a scroller inside it that can still go up. */
 function wheelScrollsList(list: HTMLElement, target: EventTarget | null): boolean {
   for (let el = target instanceof Element ? target : null; el && el !== list; el = el.parentElement) {
     if (el.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return false;
@@ -31,9 +28,7 @@ export interface FollowBottom {
   onScroll(): void;
   onWheel(e: WheelEvent): void;
   onKeyDown(e: KeyboardEvent): void;
-  /** Follows again from the bottom, as when the user sends a message. */
   stick(): void;
-  /** Stops following, as when something else scrolls the list to an entry. */
   release(): void;
 }
 
@@ -47,7 +42,6 @@ export interface FollowBottom {
  */
 export function useFollowBottom(ref: RefObject<HTMLElement | null>, live: boolean): FollowBottom {
   const follow = useRef(true);
-  /** Where the list was last scrolled to, by the user or by following. */
   const top = useRef(0);
   const liveNow = useRef(live);
 
@@ -66,7 +60,6 @@ export function useFollowBottom(ref: RefObject<HTMLElement | null>, live: boolea
     else toBottom();
   }, [ref, toBottom]);
 
-  const watched = useRef<{ observer: ResizeObserver; nodes: Set<Element> } | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -74,30 +67,36 @@ export function useFollowBottom(ref: RefObject<HTMLElement | null>, live: boolea
       if (liveNow.current || entries.some((e) => e.target === el)) pin();
     });
     observer.observe(el);
-    watched.current = { observer, nodes: new Set() };
+    const nodes = new Set<Element>();
+    const watch = (node: Node) => {
+      if (!(node instanceof Element) || nodes.has(node)) return;
+      observer.observe(node);
+      nodes.add(node);
+    };
+    const unwatch = (node: Node) => {
+      if (!(node instanceof Element) || !nodes.delete(node)) return;
+      observer.unobserve(node);
+    };
+    for (const child of el.children) watch(child);
+    const mutations =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver((records) => {
+            for (const r of records) {
+              for (const node of r.removedNodes) unwatch(node);
+              for (const node of r.addedNodes) watch(node);
+            }
+          })
+        : null;
+    mutations?.observe(el, { childList: true });
     return () => {
+      mutations?.disconnect();
       observer.disconnect();
-      watched.current = null;
     };
   }, [ref, pin]);
 
-  // Every render: follow what it added, and watch the list's children for what grows after it.
   useLayoutEffect(() => {
     liveNow.current = live;
     pin();
-    const el = ref.current;
-    const w = watched.current;
-    if (!el || !w) return;
-    for (const node of w.nodes) {
-      if (node.parentElement === el) continue;
-      w.observer.unobserve(node);
-      w.nodes.delete(node);
-    }
-    for (const node of el.children) {
-      if (w.nodes.has(node)) continue;
-      w.observer.observe(node);
-      w.nodes.add(node);
-    }
   });
 
   return useMemo(

@@ -1,15 +1,11 @@
-//! Terminal sessions (spec §7.1, §7.2, §10.3), including quick connect (HOST-12) and the
-//! server's resource usage (TERM-12).
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::host::Event;
-use crate::host::ipc::{Channel, InvokeResponseBody, IpcResponse};
+use crate::host::ipc::Channel;
 use crate::host::{AppHandle, State};
 use hatoba_core::model::{Host, HostProxy, Item};
-use hatoba_ssh::{AuthMethod, ConnectConfig, ShellEvent, ShellOptions};
+use hatoba_ssh::{AuthMethod, ConnectConfig, ShellEvent, ShellOptions, SshError};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -18,62 +14,19 @@ use crate::commands::quick;
 use crate::connection;
 use crate::convert::stats_view;
 use crate::dto::{
-    ConnectOptions, HostInput, QuickTarget, ServerSuggestionsView, SessionState, SessionStateEvent,
-    StatsEvent, TestResult,
+    ConnectOptions, HostInput, QuickTarget, ServerSuggestionsView, SessionState, StatsEvent,
+    TestResult,
 };
 use crate::error::{AppError, AppResult, SshErrorKind};
 use crate::ssh::{LiveSession, Overrides, build_config, connect_with, resolve_proxy};
 use crate::state::AppState;
+use crate::terminal::{
+    FRAME_CLOSED, FRAME_DATA, FRAME_ERROR, FRAME_SESSION, FRAME_SKIPPED, OutputCredits, TermFrame,
+    clamp_size, emit_state,
+};
 
-pub(crate) const FRAME_DATA: u8 = 0;
-pub(crate) const FRAME_CLOSED: u8 = 1;
-pub(crate) const FRAME_ERROR: u8 = 2;
-/// The session id, sent before connecting: the tab can then answer the session's host-key and
-/// login prompts for itself if it closes while they are open.
-const FRAME_SESSION: u8 = 3;
-/// How often the status bar's resource usage is read (TERM-12).
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
-/// The id of the next `ssh_stats_start`.
 static NEXT_STATS_ID: AtomicU64 = AtomicU64::new(1);
-
-/// One terminal frame on the per-session channel: tag byte + payload. Sent through Tauri's raw
-/// binary IPC path (an `ArrayBuffer` in the WebView), never as a JSON number array (§10.3).
-#[derive(specta::Type)]
-pub struct TermFrame(#[specta(type = Vec<u8>)] Vec<u8>);
-
-impl TermFrame {
-    pub(crate) fn new(tag: u8, payload: &[u8]) -> Self {
-        let mut buf = Vec::with_capacity(payload.len() + 1);
-        buf.push(tag);
-        buf.extend_from_slice(payload);
-        Self(buf)
-    }
-}
-
-impl IpcResponse for TermFrame {
-    fn body(self) -> crate::host::Result<InvokeResponseBody> {
-        Ok(InvokeResponseBody::Raw(self.0))
-    }
-}
-
-pub(crate) fn emit_state(
-    app: &AppHandle,
-    session_id: &str,
-    host_id: Option<&str>,
-    state: SessionState,
-    extra: impl FnOnce(&mut SessionStateEvent),
-) {
-    let mut event = SessionStateEvent {
-        session_id: session_id.to_owned(),
-        host_id: host_id.map(str::to_owned),
-        state,
-        latency_ms: None,
-        error: None,
-        exit_status: None,
-    };
-    extra(&mut event);
-    let _ = event.emit(app);
-}
 
 fn overrides(options: &ConnectOptions) -> Overrides {
     Overrides {
@@ -129,10 +82,8 @@ pub async fn ssh_connect(
     Ok(session_id)
 }
 
-/// Quick connect (HOST-12): a terminal on a target typed into the hosts search field, which is
-/// not saved as a host. Authentication is the ssh-agent, then the server's keyboard-interactive
-/// prompts or a password asked once (SSH-03, SSH-08, SSH-09); the host key goes through the
-/// usual check and is saved like any other (SSH-04).
+/// Authentication is the ssh-agent, then the server's keyboard-interactive prompts or a password
+/// asked once; the host key goes through the usual check and is saved like any other.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn ssh_connect_target(
@@ -143,7 +94,7 @@ pub async fn ssh_connect_target(
     channel: Channel<TermFrame>,
 ) -> AppResult<String> {
     let target = quick::validate(target)?;
-    // Known hosts live in the vault (SSH-04). The device's default proxy applies (SSH-13).
+    // Known hosts live in the vault. The device's default proxy applies.
     let proxy = state.with_unlocked(|v| resolve_proxy(v, &HostProxy::DeviceDefault))?;
     let session_id = uuid::Uuid::now_v7().to_string();
     let _ = channel.send(TermFrame::new(FRAME_SESSION, session_id.as_bytes()));
@@ -174,9 +125,8 @@ pub async fn ssh_connect_target(
     Ok(session_id)
 }
 
-/// The variables a host's shell asks the server to set (SSH-14). Only the terminal's shell gets
-/// them; the commands Hatoba runs itself (resource usage, the AI's `run_command`, key deployment)
-/// and SFTP run in the server's default environment.
+/// Only the terminal's shell gets them; the commands Hatoba runs itself (resource usage, the AI's
+/// `run_command`, key deployment) and SFTP run in the server's default environment.
 fn host_env(host: &Host) -> Vec<(String, String)> {
     host.env
         .iter()
@@ -184,18 +134,13 @@ fn host_env(host: &Host) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Where a terminal's shell opens.
 enum Target<'a> {
-    /// A quick connection's own connection.
     Own(Box<ConnectConfig>),
-    /// SSH-16: the saved host's shared connection, which signs in with these credentials when
-    /// the tab opens it.
+    /// The saved host's shared connection, which signs in with these credentials when the tab opens
+    /// it.
     Host(&'a str, Overrides),
 }
 
-/// Connects or joins the host's connection, opens the shell with the host's environment
-/// variables after the defaults, and registers the session, reporting each step as an
-/// `ssh://state` event.
 async fn open_terminal(
     app: &AppHandle,
     state: &AppState,
@@ -215,9 +160,10 @@ async fn open_terminal(
         });
         err
     };
+    let (cols, rows) = clamp_size(options.cols, options.rows);
     let shell_opts = ShellOptions {
-        cols: options.cols.clamp(10, 1000),
-        rows: options.rows.clamp(2, 500),
+        cols: u32::from(cols),
+        rows: u32::from(rows),
         ..ShellOptions::default()
     }
     .with_env(env);
@@ -273,14 +219,57 @@ async fn open_terminal(
     };
     let live = Arc::new(live);
     state.ssh.insert(session_id.to_owned(), live.clone());
-    let latency = live.session.latency_ms();
+    let settled = live.session.settled_latency_ms();
     emit_state(app, session_id, host_id, SessionState::Connected, |e| {
-        e.latency_ms = Some(latency)
+        e.latency_ms = settled;
     });
+    if settled.is_none() {
+        publish_latency(
+            app.clone(),
+            session_id.to_owned(),
+            host_id.map(str::to_owned),
+            &live,
+        );
+    }
     Ok((live, events))
 }
 
-/// Relays shell output to the WebView until the shell ends, then drops the session.
+/// Publishes the latency of a proxied session once its background keepalive ping answers, without
+/// holding a strong reference to `LiveSession` (which owns the tab's connection lease).
+fn publish_latency(
+    app: AppHandle,
+    session_id: String,
+    host_id: Option<String>,
+    live: &Arc<LiveSession>,
+) {
+    let weak = Arc::downgrade(live);
+    let session = live.session.clone();
+    crate::host::async_runtime::spawn(async move {
+        let latency = tokio::select! {
+            latency = session.wait_latency_ms() => latency,
+            _ = session.closed() => return,
+        };
+        let Some(live) = weak.upgrade() else {
+            return;
+        };
+        if live.session.is_closed()
+            || !crate::state::state(&app)
+                .ssh
+                .get(&session_id)
+                .is_ok_and(|cur| Arc::ptr_eq(&cur, &live))
+        {
+            return;
+        }
+        emit_state(
+            &app,
+            &session_id,
+            host_id.as_deref(),
+            SessionState::Connected,
+            |e| e.latency_ms = Some(latency),
+        );
+    });
+}
+
 fn pump(
     app: AppHandle,
     session_id: String,
@@ -291,31 +280,10 @@ fn pump(
 ) {
     crate::host::async_runtime::spawn(async move {
         let host_id = host_id.as_deref();
-        while let Some(event) = events.recv().await {
-            match event {
-                ShellEvent::Data(bytes) => {
-                    let mut failed = false;
-                    // Preserve byte boundaries; a native transport frame has a bounded payload.
-                    for chunk in bytes.chunks(256 * 1024 - 1) {
-                        if crate::host::send_terminal(&channel, TermFrame::new(FRAME_DATA, chunk))
-                            .await
-                            .is_err()
-                        {
-                            failed = true;
-                            break;
-                        }
-                    }
-                    if failed {
-                        // The WebView went away (reload / window closed): don't leak the session.
-                        live.close().await;
-                        break;
-                    }
-                }
-                ShellEvent::Closed {
-                    reason,
-                    exit_status,
-                } => {
-                    let _ = channel.send(TermFrame::new(FRAME_CLOSED, reason.as_bytes()));
+        let state = crate::state::state(&app);
+        let report = |end| {
+            match end {
+                End::Closed { exit_status } => {
                     emit_state(
                         &app,
                         &session_id,
@@ -323,10 +291,8 @@ fn pump(
                         SessionState::Disconnected,
                         |e| e.exit_status = exit_status,
                     );
-                    break;
                 }
-                ShellEvent::Error(err) => {
-                    let _ = channel.send(TermFrame::new(FRAME_ERROR, err.message.as_bytes()));
+                End::Error(err) => {
                     let err: AppError = err.into();
                     emit_state(
                         &app,
@@ -335,15 +301,111 @@ fn pump(
                         SessionState::Disconnected,
                         |e| e.error = Some(err),
                     );
-                    break;
+                }
+                End::ClosedLocally => {
+                    emit_state(
+                        &app,
+                        &session_id,
+                        host_id,
+                        SessionState::Disconnected,
+                        |_| {},
+                    );
+                }
+                End::Stopped => {}
+            }
+            state.ssh.remove_if_same(&session_id, &live);
+        };
+        run(
+            &mut events,
+            &live.credits,
+            |tag, payload| {
+                let channel = &channel;
+                async move {
+                    crate::terminal::send_frame(channel, tag, &payload)
+                        .await
+                        .is_ok()
+                }
+            },
+            report,
+            state.ai.file_writes_ended(&session_id),
+            live.close(),
+        )
+        .await;
+    });
+}
+
+/// Delivers the output, reports how it ended, then closes the session once the assistant's file
+/// writes on it have ended. A vault lock takes the session out of the registry, which ends the
+/// delivery at once, and closes the session only after those writes itself: closing it here first
+/// would cut a quick connection's upload off, as would the last tab leaving a saved host's
+/// connection.
+async fn run<F: Future<Output = bool>>(
+    events: &mut mpsc::Receiver<ShellEvent>,
+    credits: &OutputCredits,
+    send: impl FnMut(u8, bytes::Bytes) -> F,
+    report: impl FnOnce(End),
+    writes_ended: impl Future<Output = ()>,
+    close: impl Future<Output = ()>,
+) {
+    report(deliver(events, credits, send).await);
+    writes_ended.await;
+    close.await;
+}
+
+/// How a tab's output ended.
+#[derive(Debug)]
+enum End {
+    Closed {
+        exit_status: Option<u32>,
+    },
+    Error(SshError),
+    /// A tab close or a vault lock took the session out of the registry, which closes its credits.
+    ClosedLocally,
+    /// The WebView dropped the channel (reload, window closed).
+    Stopped,
+}
+
+/// Sends the shell's output to the tab as its credits allow, then how the shell ended. A closed
+/// transport does not cut this short: the shell reports it after the output that arrived before.
+async fn deliver<F: Future<Output = bool>>(
+    events: &mut mpsc::Receiver<ShellEvent>,
+    credits: &OutputCredits,
+    mut send: impl FnMut(u8, bytes::Bytes) -> F,
+) -> End {
+    while let Some(event) = events.recv().await {
+        match event {
+            ShellEvent::Data(bytes) => {
+                if !credits.acquire(bytes.len()).await {
+                    send(
+                        FRAME_CLOSED,
+                        bytes::Bytes::from_static(b"closed by the client"),
+                    )
+                    .await;
+                    return End::ClosedLocally;
+                }
+                if !send(FRAME_DATA, bytes).await {
+                    return End::Stopped;
                 }
             }
+            ShellEvent::Skipped(bytes) => {
+                if !send(FRAME_SKIPPED, bytes.to_string().into()).await {
+                    return End::Stopped;
+                }
+            }
+            ShellEvent::Closed {
+                reason,
+                exit_status,
+            } => {
+                send(FRAME_CLOSED, reason.into()).await;
+                return End::Closed { exit_status };
+            }
+            ShellEvent::Error(err) => {
+                send(FRAME_ERROR, err.message.clone().into()).await;
+                return End::Error(err);
+            }
         }
-        crate::state::state(&app)
-            .ssh
-            .remove_if_same(&session_id, &live);
-        live.close().await;
-    });
+    }
+    End::Stopped
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
@@ -369,10 +431,8 @@ pub async fn ssh_write_bytes(
 }
 
 async fn write_shell(state: &AppState, session_id: &str, data: Vec<u8>) -> AppResult<()> {
-    // SEC-03: sessions stay connected behind the lock screen, but take no input until unlocked.
-    if !state.vault().is_unlocked() {
-        return Err(AppError::locked());
-    }
+    // Sessions stay connected behind the lock screen, but take no input until unlocked.
+    drop(state.require_unlocked()?);
     let live = state.ssh.get(session_id)?;
     live.shell.write(data).await?;
     Ok(())
@@ -387,16 +447,14 @@ pub async fn ssh_resize(
     rows: u32,
 ) -> AppResult<()> {
     let live = state.ssh.get(&session_id)?;
-    live.shell
-        .resize(cols.clamp(10, 1000), rows.clamp(2, 500))
-        .await;
+    let (cols, rows) = clamp_size(cols, rows);
+    live.shell.resize(u32::from(cols), u32::from(rows)).await;
     Ok(())
 }
 
-/// Starts reading the server's resource usage for the terminal's status bar (TERM-12), in
-/// place of a sampling already running on the session. Readings stream on `channel` until
-/// `ssh_stats_stop` with the returned id, the end of the session, or the WebView dropping the
-/// channel. When starts overlap, the one that arrived last keeps running.
+/// Readings stream on `channel` until `ssh_stats_stop` with the returned id, the end of the
+/// session, or the WebView dropping the channel. When starts overlap, the one that arrived last
+/// keeps running.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn ssh_stats_start(
@@ -404,8 +462,8 @@ pub async fn ssh_stats_start(
     session_id: String,
     channel: Channel<StatsEvent>,
 ) -> AppResult<u64> {
-    // SEC-03: nothing runs on the server behind the lock screen.
-    state.with_unlocked(|_| Ok(()))?;
+    // Nothing runs on the server behind the lock screen.
+    drop(state.require_unlocked()?);
     // Taken before the round trip to the server, so ids follow the order the starts arrived in.
     let id = NEXT_STATS_ID.fetch_add(1, Ordering::Relaxed);
     let live = state.ssh.get(&session_id)?;
@@ -429,7 +487,6 @@ pub async fn ssh_stats_start(
     Ok(id)
 }
 
-/// Stops the sampling that `ssh_stats_start` returned `stats_id` for; a later one keeps running.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub fn ssh_stats_stop(state: State<'_, AppState>, session_id: String, stats_id: u64) {
@@ -438,18 +495,16 @@ pub fn ssh_stats_stop(state: State<'_, AppState>, session_id: String, stats_id: 
     }
 }
 
-/// Reads what command suggestions take from the server of an SSH tab (TERM-16): its shell's history
-/// and the command names on its `PATH`, over an exec channel of the tab's connection that closes
-/// once it has answered. `null` for a server whose identification string names FreeBSD, NetBSD or
-/// Windows (HOST-11), on which nothing is run; an error for one that refuses the channel.
+/// `null` for a server whose identification string names FreeBSD, NetBSD or Windows, on which
+/// nothing is run; an error for one that refuses the channel.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn ssh_suggestions(
     state: State<'_, AppState>,
     session_id: String,
 ) -> AppResult<Option<ServerSuggestionsView>> {
-    // SEC-03: nothing runs on the server behind the lock screen.
-    state.with_unlocked(|_| Ok(()))?;
+    // Nothing runs on the server behind the lock screen.
+    drop(state.require_unlocked()?);
     let live = state.ssh.get(&session_id)?;
     let found = live.session.suggestions().await?;
     Ok(found.map(|s| ServerSuggestionsView {
@@ -467,7 +522,6 @@ pub async fn ssh_disconnect(state: State<'_, AppState>, session_id: String) -> A
     Ok(())
 }
 
-/// "Test connection" in the host editor: connect, authenticate, verify the host key, disconnect.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn ssh_test(
@@ -485,7 +539,7 @@ pub async fn ssh_test(
     })?;
     Ok(match connect_with(&app, cfg, None).await {
         Ok(session) => {
-            let latency = session.latency_ms();
+            let latency = session.wait_latency_ms().await;
             session.disconnect().await;
             TestResult {
                 ok: true,
@@ -517,4 +571,171 @@ pub fn auth_prompt_respond(
     answers: Option<Vec<String>>,
 ) {
     state.ssh.answer_auth(&request_id, answers);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use bytes::Bytes;
+
+    use super::*;
+
+    type Frames = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
+
+    fn spawn_deliver(
+        mut events: mpsc::Receiver<ShellEvent>,
+        credits: Arc<OutputCredits>,
+    ) -> (Frames, tokio::task::JoinHandle<End>) {
+        let frames = Frames::default();
+        let sink = Arc::clone(&frames);
+        let task = tokio::spawn(async move {
+            deliver(&mut events, &credits, |tag, payload| {
+                sink.lock().unwrap().push((tag, payload.to_vec()));
+                std::future::ready(true)
+            })
+            .await
+        });
+        (frames, task)
+    }
+
+    fn data(s: &'static str) -> ShellEvent {
+        ShellEvent::Data(Bytes::from_static(s.as_bytes()))
+    }
+
+    fn frame(tag: u8, payload: &str) -> (u8, Vec<u8>) {
+        (tag, payload.as_bytes().to_vec())
+    }
+
+    #[tokio::test]
+    async fn retained_output_arrives_before_a_closed_transport_is_reported() {
+        let credits = Arc::new(OutputCredits::with_window(8));
+        let (tx, rx) = mpsc::channel(16);
+        // The shell reports a closed transport after the output that arrived before it.
+        for event in [
+            data("aaaa"),
+            data("bbbb"),
+            data("cccc"),
+            ShellEvent::Error(SshError::new(
+                hatoba_ssh::SshErrorKind::Disconnected,
+                "connection lost",
+            )),
+        ] {
+            tx.send(event).await.unwrap();
+        }
+        drop(tx);
+        let (frames, task) = spawn_deliver(rx, Arc::clone(&credits));
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!task.is_finished(), "waits for credits");
+        assert_eq!(
+            *frames.lock().unwrap(),
+            [frame(FRAME_DATA, "aaaa"), frame(FRAME_DATA, "bbbb")]
+        );
+
+        credits.release(8);
+        let end = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(end, End::Error(_)), "{end:?}");
+        assert_eq!(
+            *frames.lock().unwrap(),
+            [
+                frame(FRAME_DATA, "aaaa"),
+                frame(FRAME_DATA, "bbbb"),
+                frame(FRAME_DATA, "cccc"),
+                frame(FRAME_ERROR, "connection lost"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_credits_stop_delivery_at_once() {
+        let credits = Arc::new(OutputCredits::with_window(4));
+        let (tx, rx) = mpsc::channel(16);
+        tx.send(data("aaaa")).await.unwrap();
+        tx.send(data("bbbb")).await.unwrap();
+        let (frames, task) = spawn_deliver(rx, Arc::clone(&credits));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // What removing the session from the registry does, on a tab close or a vault lock.
+        credits.close();
+        let end = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(end, End::ClosedLocally), "{end:?}");
+        assert_eq!(
+            *frames.lock().unwrap(),
+            [
+                frame(FRAME_DATA, "aaaa"),
+                frame(FRAME_CLOSED, "closed by the client"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lock_during_stalled_output_closes_the_session_after_file_writes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let credits = Arc::new(OutputCredits::with_window(4));
+        let (tx, mut rx) = mpsc::channel(16);
+        tx.send(data("aaaa")).await.unwrap();
+        tx.send(data("bbbb")).await.unwrap();
+        let (write_done, write_ended) = tokio::sync::oneshot::channel::<()>();
+        let reported = Arc::new(Mutex::new(None));
+        let closed = Arc::new(AtomicBool::new(false));
+        let task = {
+            let (credits, reported, closed) = (
+                Arc::clone(&credits),
+                Arc::clone(&reported),
+                Arc::clone(&closed),
+            );
+            tokio::spawn(async move {
+                run(
+                    &mut rx,
+                    &credits,
+                    |_, _| std::future::ready(true),
+                    |end| *reported.lock().unwrap() = Some(format!("{end:?}")),
+                    async {
+                        let _ = write_ended.await;
+                    },
+                    async { closed.store(true, Ordering::SeqCst) },
+                )
+                .await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // The lock takes the session out of the registry, whose hook closes the credits, while an
+        // upload of the assistant is still running on the session.
+        credits.close();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(reported.lock().unwrap().as_deref(), Some("ClosedLocally"));
+        assert!(!closed.load(Ordering::SeqCst), "closed during a file write");
+
+        write_done.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn skipped_output_is_reported_in_order_without_credits() {
+        let credits = Arc::new(OutputCredits::with_window(4));
+        let (tx, rx) = mpsc::channel(16);
+        tx.send(data("aaaa")).await.unwrap();
+        tx.send(ShellEvent::Skipped(4_404_019)).await.unwrap();
+        tx.send(data("bb")).await.unwrap();
+        let (frames, _task) = spawn_deliver(rx, Arc::clone(&credits));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            *frames.lock().unwrap(),
+            [frame(FRAME_DATA, "aaaa"), frame(FRAME_SKIPPED, "4404019")]
+        );
+    }
 }

@@ -1,10 +1,11 @@
 import "@xterm/xterm/css/xterm.css";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { Menu, toast, useMenu, type MenuEntry } from "@hatoba/ui";
 import { useVaultData } from "@/app/data";
 import { errorMessage } from "@/app/errors";
 import { useApp } from "@/app/store";
 import type { SessionTab } from "@/app/tabs";
+import { useTerminalWheelZoom } from "@/app/zoomKeys";
 import { askAi as askAiAbout, askAiAboutConnection } from "@/features/ai/actions";
 import { SftpPanel } from "@/features/sftp/SftpPanel";
 import { useT } from "@/i18n";
@@ -29,12 +30,12 @@ import { SuggestionGhost, SuggestionList } from "./Suggestions";
 import s from "./TerminalView.module.css";
 import { TerminalKeys } from "./TerminalKeys";
 
-/** One terminal session. Inactive tabs stay mounted so their sessions keep running. */
-export function TerminalView({ tab, active }: { tab: SessionTab; active: boolean }) {
+/** Inactive tabs stay mounted so their sessions keep running. */
+export const TerminalView = memo(function TerminalView({ tab, active }: { tab: SessionTab; active: boolean }) {
   const session = ensureSession(tab.id);
   if (!session) return null;
   return <TerminalBody tab={tab} active={active} session={session} />;
-}
+});
 
 function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boolean; session: LiveSession }) {
   const t = useT();
@@ -42,10 +43,8 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
   const unlocked = useApp((st) => st.phase === "unlocked");
   const info = useSessionInfo(tab.id);
   const host = useVaultData((st) => (tab.hostId ? st.hosts.find((h) => h.id === tab.hostId) : undefined));
-  // A quick connection (HOST-12) whose target has been saved as a host since.
   const savedHost = useVaultData((st) => (tab.target ? savedHostFor(st.hosts, tab.target) : undefined));
   const jumpName = useVaultData((st) => st.hosts.find((h) => h.id === host?.jump_host_id)?.name ?? null);
-  // §7.6: a Telnet tab's host, which has no SSH extras: resource usage, SFTP or forwards.
   const telnet = tab.telnet ?? null;
   const telnetHost = useVaultData((st) =>
     telnet?.hostId ? st.telnetHosts.find((h) => h.id === telnet.hostId) : undefined,
@@ -57,7 +56,6 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
   const menu = useMenu();
   const [menuEntries, setMenuEntries] = useState<MenuEntry[]>([]);
   const forwardsMenu = useMenu();
-  // The host's forwards run on its connection, which the tab shares (SSH-16).
   const forwardRules = useHostForwardRules(tab.hostId);
   const hostConnection = useHostConnection(tab.hostId);
   const statsMenu = useMenu();
@@ -71,11 +69,12 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
     return () => session.detach(el);
   }, [session]);
 
+  useTerminalWheelZoom(containerRef, platform);
+
   useEffect(() => {
     session.setActive(active);
   }, [session, active]);
 
-  // Ctrl+Shift+F inside the terminal asks for the find bar.
   const seenFindTick = useRef(info.findTick);
   useEffect(() => {
     if (info.findTick !== seenFindTick.current) {
@@ -89,7 +88,6 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
     session.focus();
   }, [session]);
 
-  // TERM-14: Ctrl+Shift+Space (⌘⇧Space) in the terminal asks for the list of commands.
   const [listOpen, setListOpen] = useState(false);
   const seenSuggestTick = useRef(info.suggestTick);
   useEffect(() => {
@@ -101,18 +99,21 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
   const areaRef = useRef<HTMLDivElement>(null);
 
   const connected = tab.status === "connected";
+  const closeMenu = menu.close;
   const closeForwards = forwardsMenu.close;
   const closeStats = statsMenu.close;
   useEffect(() => {
-    // A popover must not outlive its tab being visible / connected.
+    // A popover must not outlive its tab being visible / connected, nor a menu its tab being visible: the
+    // menu would stay over the next tab and keep the keys for this one.
+    if (!active) closeMenu();
     if (!active || !connected) {
       closeForwards();
       closeStats();
       setListOpen(false);
     }
-  }, [active, connected, closeForwards, closeStats]);
+  }, [active, connected, closeMenu, closeForwards, closeStats]);
 
-  // TERM-12: a saved host remembers the switch on this device; a quick connection keeps it for the tab.
+  // A saved host remembers the switch on this device; a quick connection keeps it for the tab.
   const statsOn = host ? host.show_stats : info.statsOn;
   const setStatsOn = (on: boolean) => {
     if (!host) {
@@ -186,7 +187,6 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
       icon: "magnifying-glass",
       onSelect: () => setFindOpen(true),
     };
-    // AI-10: opens the AI panel on this tab, where the selection shows as a chip that goes with the next message.
     const selection = hasSelection ? session.term.getSelection() : "";
     const askAi: MenuEntry = {
       label: t("terminal.menu.askAi"),
@@ -278,7 +278,6 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
     ];
   };
 
-  // WIN-05: right click is either PuTTY-style copy/paste or a context menu.
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     if (session.remoteTracksMouse && !e.shiftKey) return;
@@ -319,7 +318,7 @@ function TerminalBody({ tab, active, session }: { tab: SessionTab; active: boole
         onForwards={(button) => (forwardsMenu.anchor ? forwardsMenu.close() : forwardsMenu.openBelow(button, true))}
         onToggleSftp={() => {
           patchInfo(tab.id, { sftpOpen: !info.sftpOpen });
-          session.focus(); // keep typing in the terminal after toggling the panel
+          session.focus();
         }}
         onMore={(button) => {
           setMenuEntries(buildMenu(false));

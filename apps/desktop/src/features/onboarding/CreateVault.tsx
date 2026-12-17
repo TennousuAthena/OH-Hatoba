@@ -2,13 +2,13 @@ import { useCallback, useState } from "react";
 import { Button, Callout, ErrorText, FooterSpacer } from "@hatoba/ui";
 import { enterUnlocked } from "@/app/boot";
 import { errorMessage } from "@/app/errors";
+import { workspace } from "@/app/parts";
 import { useT } from "@/i18n";
 import { api } from "@/ipc/api";
 import { NewPasswordFields, useNewPassword } from "./PasswordStrength";
 import { RecoveryCodeSection } from "./RecoveryCode";
 import { WizardCard } from "./WizardCard";
 
-/** Flow A step 2: master password with strength meter (VAULT-01, SEC-09). */
 export function CreatePassword({
   steps,
   onBack,
@@ -27,6 +27,8 @@ export function CreatePassword({
     if (!pw.valid || busy) return;
     setBusy(true);
     setError(null);
+    // Only code, while the vault is made: the recovery code's step leaves time for it.
+    workspace.preload();
     try {
       const code = await api.vault_create(pw.password);
       pw.setPassword("");
@@ -72,7 +74,6 @@ export function CreatePassword({
   );
 }
 
-/** Flow A step 3: show the recovery code once and require confirmation before finishing (VAULT-02). */
 export function CreateRecovery({ steps, code }: { steps: string[]; code: string }) {
   const t = useT();
   const [confirmed, setConfirmed] = useState(false);

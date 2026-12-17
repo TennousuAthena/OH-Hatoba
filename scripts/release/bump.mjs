@@ -1,13 +1,10 @@
-// Sets a new release version in every version file, refreshes the snapshot of models.dev's data the
-// app ships, and can start its release note. With --worker, sets the sync Worker version instead,
-// which a change to the Worker raises.
-// Usage: node scripts/release/bump.mjs [patch|minor|major|VERSION] [--note TITLE | --worker] [--dry-run]
-// patch is the default. docs/releasing.md describes the release steps.
+// With --worker, sets the sync Worker version instead, which a change to the Worker raises.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { SKILL_FILE, previousRelease, setSkillVersion, skillChangedSince } from "./notes.mjs";
 import {
   NOTES_DIR,
   ROOT,
@@ -20,7 +17,21 @@ import {
 
 const MODELS_DEV_SNAPSHOT = "crates/hatoba-ai/src/models/models-dev.json";
 
-/** Adds the release note for `version`, which starts with `## TITLE`, to the planned changes. */
+/**
+ * Raises `metadata.hatoba-version` in `skills/hatoba-cli/SKILL.md` only when the skill itself
+ * substantively changed since the previous release, so unchanged releases never mark existing
+ * installations out of date.
+ */
+export function planSkillBump(root, changes, version) {
+  const previous = previousRelease(version, root);
+  if (previous === null || !skillChangedSince(previous, root)) return null;
+  const current = readFileSync(join(root, SKILL_FILE), "utf8");
+  const updated = setSkillVersion(current, version);
+  if (updated === current) return null;
+  changes.set(SKILL_FILE, updated);
+  return SKILL_FILE;
+}
+
 export function planNote(root, changes, version, title) {
   const heading = title.trim();
   if (!heading || heading.includes("\n")) throw new Error("--note needs a title on one line.");
@@ -46,6 +57,7 @@ function main() {
   const current = readVersion(ROOT, files);
   const version = nextVersion(current, positionals[0] ?? "patch");
   const changes = planBump(ROOT, version, files);
+  if (!values.worker) planSkillBump(ROOT, changes, version);
   const note = values.note === undefined ? null : planNote(ROOT, changes, version, values.note);
   const dryRun = values["dry-run"];
   for (const [path, contents] of changes) {
@@ -57,8 +69,8 @@ function main() {
     console.log(`${verb} ${path}`);
   }
   if (!values.worker) {
-    // AI-03: the models.dev data the app ships. A release does not wait for models.dev: when it
-    // cannot be reached, the snapshot stays as the last release had it.
+    // The models.dev data the app ships. A release does not wait for models.dev: when it cannot be
+    // reached, the snapshot stays as the last release had it.
     if (dryRun) console.log(`Would update ${MODELS_DEV_SNAPSHOT}`);
     else {
       try {

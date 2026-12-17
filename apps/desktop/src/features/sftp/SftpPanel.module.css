@@ -42,6 +42,24 @@
   color: var(--fg2);
 }
 
+.spin i {
+  display: inline-block;
+  animation: spin 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin i {
+    animation-duration: 1.1s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .pathBar {
   display: flex;
   align-items: center;
@@ -114,6 +132,9 @@
   padding: 0 8px;
   border-radius: var(--radius-xs);
   font-size: var(--text-sm);
+  /* Skip layout and paint for off-screen rows in large directories. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 26px;
 }
 
 .row:hover {
@@ -123,6 +144,17 @@
 .rowSelected,
 .rowSelected:hover {
   background: var(--rowsel);
+}
+
+/* Adjacent selected rows read as one block, like Finder: only its outer corners stay round. */
+.rowSelected:has(+ .rowSelected) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.rowSelected + .rowSelected {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .nameCell {

@@ -1,5 +1,3 @@
-//! Connecting (including ProxyJump chains) and the [`SshSession`] handle.
-
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,8 +6,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use russh::client::{self, Handle, Msg};
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, kex};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::auth::{self, AuthContext};
@@ -28,8 +27,6 @@ use crate::stats;
 pub use crate::stats::{MountStats, ServerStats, StatsEvent, StatsHandle};
 use crate::suggest::{self, ServerSuggestions};
 
-/// Upper bound for output collected by [`SshSession::exec_output`] and
-/// [`crate::remote_command::run`].
 pub(crate) const MAX_EXEC_OUTPUT: usize = 64 * 1024 * 1024;
 /// How long the round trip measured through a proxy may take before the proxy's own answer
 /// time stands in for it.
@@ -37,23 +34,16 @@ const PROXY_PING_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long after one of a connection's exec channels closed a channel the server refuses is
 /// still opened again ([`ExecChannels`]).
 const REOPEN_GRACE: Duration = Duration::from_secs(1);
-/// The pause before a channel refused within [`REOPEN_GRACE`] is opened again.
 const REOPEN_PAUSE: Duration = Duration::from_millis(50);
 
-/// How to prove who we are to a server.
 #[derive(Clone)]
 pub enum AuthMethod {
-    /// Password; also answers a lone password prompt of keyboard-interactive.
+    /// Also answers a lone password prompt of keyboard-interactive.
     Password(Zeroizing<String>),
-    /// Private key. `openssh` is normally an OpenSSH private key PEM (as
-    /// produced by [`crate::parse_private_key`]), `passphrase` decrypts it.
     PrivateKey {
-        /// Key text.
         openssh: Zeroizing<String>,
-        /// Passphrase of an encrypted key.
         passphrase: Option<Zeroizing<String>>,
     },
-    /// Keys held by ssh-agent (`SSH_AUTH_SOCK` / Windows OpenSSH pipe).
     Agent,
     /// What the `ssh` command does without saved credentials: the ssh-agent identities
     /// (skipped when no agent runs), then [`AuthMethod::Ask`]. When the server hangs up while
@@ -63,7 +53,6 @@ pub enum AuthMethod {
     /// The server's keyboard-interactive prompts, or else (also when they fail) the login
     /// password asked through [`ConnectConfig::keyboard_interactive`] and used once.
     Ask,
-    /// No credentials (only useful for servers that allow it).
     None,
 }
 
@@ -80,23 +69,16 @@ impl fmt::Debug for AuthMethod {
     }
 }
 
-/// One intermediate host of a ProxyJump chain.
 #[derive(Debug, Clone)]
 pub struct JumpHop {
-    /// Address of the jump host.
     pub host: String,
-    /// SSH port of the jump host.
     pub port: u16,
-    /// Login name on the jump host.
     pub username: String,
-    /// Credentials for the jump host.
     pub auth: AuthMethod,
-    /// The ssh-agent sockets agent authentication tries on this hop, in order (SSH-09). Empty
-    /// uses the platform's agent: `SSH_AUTH_SOCK`, or the OpenSSH pipe on Windows.
+    /// Empty uses the platform's agent: `SSH_AUTH_SOCK`, or the OpenSSH pipe on Windows.
     pub agent_sockets: Vec<String>,
 }
 
-/// `user@host:port`, with an IPv6 address in brackets.
 pub fn target_label(username: &str, host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("{username}@[{host}]:{port}")
@@ -105,38 +87,28 @@ pub fn target_label(username: &str, host: &str, port: u16) -> String {
     }
 }
 
-/// Everything needed to open a session.
 #[derive(Clone)]
 pub struct ConnectConfig {
-    /// Target address (DNS name or IP).
     pub host: String,
-    /// Target SSH port.
     pub port: u16,
-    /// Login name on the target.
     pub username: String,
-    /// Credentials for the target.
     pub auth: AuthMethod,
     /// ProxyJump chain, outermost (first to connect) first.
     pub jump: Vec<JumpHop>,
     /// SOCKS5 or HTTP proxy for the TCP connection of the first hop: the first jump host, or
     /// the target when there is none. Later hops go through the earlier ones.
     pub proxy: Option<ProxyConfig>,
-    /// Budget for DNS + TCP + handshake + authentication of each hop.
     /// Time spent waiting for the host key verifier or the user is not counted.
     pub connect_timeout: Duration,
-    /// Send an SSH keepalive after this much silence (zero disables).
+    /// Zero disables.
     pub keepalive_interval: Duration,
-    /// Unanswered keepalives before the connection is declared dead (0 = never).
+    /// `0` = never.
     pub keepalive_max: u32,
-    /// Answers keyboard-interactive prompts (2FA / OTP).
     pub keyboard_interactive: Option<Arc<dyn KeyboardInteractive>>,
-    /// The ssh-agent sockets agent authentication tries on the target, as
-    /// [`JumpHop::agent_sockets`] does on a jump host (SSH-09).
     pub agent_sockets: Vec<String>,
 }
 
 impl ConnectConfig {
-    /// A config with the defaults: 15 s connect timeout, 30 s keepalive, 3 misses.
     pub fn new(
         host: impl Into<String>,
         port: u16,
@@ -219,7 +191,6 @@ fn russh_config(cfg: &ConnectConfig, known_key_types: &[String]) -> Arc<client::
     })
 }
 
-/// A connected, authenticated hop.
 struct Hop {
     handle: Handle<ClientHandler>,
     shared: Arc<SessionShared>,
@@ -331,13 +302,8 @@ async fn connect_hop(
     })
 }
 
-/// Opens an authenticated SSH session to `cfg.host`, going through the
-/// `cfg.jump` chain if present.
-///
-/// `cfg.connect_timeout` bounds DNS + TCP + handshake + authentication of each
-/// hop; time spent in the `verifier` or the keyboard-interactive callback does
-/// not count, nor does the server's wait after a banner the callback shows.
-/// Failures are classified (see [`SshErrorKind`]).
+/// Time spent in the `verifier` or the keyboard-interactive callback does not count, nor does the
+/// server's wait after a banner the callback shows.
 pub async fn connect(
     cfg: ConnectConfig,
     verifier: Arc<dyn HostKeyVerifier>,
@@ -370,7 +336,7 @@ pub async fn connect(
     for (i, spec) in specs.iter().enumerate() {
         let known_key_types = verifier.known_key_types(spec.host, spec.port).await;
         let config = russh_config(&cfg, &known_key_types);
-        let via = jumps.last().map(|j| &j.handle);
+        let via = jumps.last().map(|j| j.handle.as_ref());
         let proxy = cfg.proxy.as_ref().filter(|_| i == 0);
         let mut hop = connect_hop(
             &config,
@@ -420,7 +386,7 @@ pub async fn connect(
         if i + 1 < total {
             jumps.push(JumpConn {
                 label: format!("{}:{}", spec.host, spec.port),
-                handle: hop.handle,
+                handle: Arc::new(hop.handle),
                 shared: hop.shared,
             });
         } else {
@@ -428,94 +394,169 @@ pub async fn connect(
         }
     }
     let hop = last.ok_or_else(|| SshError::other("no hop to connect to"))?;
-    if cfg.proxy.is_some() {
-        // The proxy's answer says little about the network (some answer before they connect),
-        // so the first hop's round trip is measured through the tunnel.
-        let first = jumps.first().map_or(&hop.handle, |j| &j.handle);
-        let started = tokio::time::Instant::now();
-        if let Ok(Ok(())) = tokio::time::timeout(PROXY_PING_TIMEOUT, first.send_ping()).await {
-            first_rtt = Some(started.elapsed());
-        }
-    }
+    let has_proxy = cfg.proxy.is_some();
+    let initial_latency = LatencyState {
+        ms: first_rtt.map(ceil_ms).unwrap_or(0),
+        pending: has_proxy,
+    };
 
     let inner = Arc::new(Inner {
-        handle: hop.handle,
+        handle: Arc::new(hop.handle),
         jumps,
         shared: hop.shared,
         exec: ExecChannels::default(),
-        latency_ms: first_rtt.map(ceil_ms).unwrap_or(0),
+        latency: watch::Sender::new(initial_latency),
+        bg_cancel: CancellationToken::new(),
         host: cfg.host,
         port: cfg.port,
         username: cfg.username,
     });
-    spawn_monitor(&inner);
+    spawn_jump_monitor(&inner);
+    if has_proxy {
+        spawn_proxy_ping(&inner);
+    }
     Ok(SshSession { inner })
 }
 
-/// An authenticated earlier hop of a ProxyJump chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LatencyState {
+    ms: u32,
+    pending: bool,
+}
+
 struct JumpConn {
     label: String,
     /// Must stay alive for as long as the tunnel through it is used.
-    handle: Handle<ClientHandler>,
+    handle: Arc<Handle<ClientHandler>>,
     shared: Arc<SessionShared>,
 }
 
-/// russh does not always call the handler when a connection dies (for
-/// example when shutting down the transport fails first), and a connection
-/// tunnelled through a jump host dies silently with the jump host. This task
-/// notices both and records a close reason so `closed()`, shells and forwards
-/// are notified. It ends once the connection is marked closed or the session
-/// is dropped.
-fn spawn_monitor(inner: &Arc<Inner>) {
-    const TICK: Duration = Duration::from_millis(250);
+/// The proxy's answer says little about the network (some answer before they connect), so the
+/// first hop's round trip is measured through the tunnel in the background instead of blocking
+/// `connect()`.
+fn spawn_proxy_ping(inner: &Arc<Inner>) {
+    let (first_handle, first_shared) = inner.jumps.first().map_or_else(
+        || (Arc::clone(&inner.handle), Arc::clone(&inner.shared)),
+        |j| (Arc::clone(&j.handle), Arc::clone(&j.shared)),
+    );
+    let session_shared = Arc::clone(&inner.shared);
+    let cancel = inner.bg_cancel.clone();
     let weak = Arc::downgrade(inner);
     tokio::spawn(async move {
-        let mut suspected = false;
-        loop {
-            tokio::time::sleep(TICK).await;
-            let Some(inner) = weak.upgrade() else { return };
-            if inner.shared.is_closed() {
-                return;
-            }
-            let jump_down = inner.jumps.iter().find(|j| j.handle.is_closed());
-            if jump_down.is_none() && !inner.handle.is_closed() {
-                suspected = false;
-                continue;
-            }
-            // Give the handler one tick to report the precise reason first.
-            if !suspected {
-                suspected = true;
-                continue;
-            }
-            let err = match jump_down {
-                Some(j) => {
-                    let cause = match j.shared.reason() {
-                        Some(CloseReason::Error(e)) => e.message,
-                        Some(CloseReason::Remote(m)) => m,
-                        _ => "connection closed".to_owned(),
-                    };
-                    SshError::disconnected(format!(
-                        "the connection through jump host {} was lost: {cause}",
-                        j.label
-                    ))
+        let mut first_closed = first_shared.subscribe();
+        let mut session_closed = session_shared.subscribe();
+        let started = Instant::now();
+        let measured = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            _ = first_closed.wait_for(|c| *c) => None,
+            _ = session_closed.wait_for(|c| *c) => None,
+            res = tokio::time::timeout(PROXY_PING_TIMEOUT, first_handle.send_ping()) => {
+                // russh's `send_ping()` returns `Ok(())` even when the transport closes while
+                // awaiting the pong, so confirm the hop is still open.
+                match res {
+                    Ok(Ok(()))
+                        if !first_shared.is_closed()
+                            && !first_handle.is_closed()
+                            && !session_shared.is_closed() =>
+                    {
+                        Some(ceil_ms(started.elapsed()))
+                    }
+                    _ => None,
                 }
-                None => SshError::disconnected("connection closed"),
-            };
-            inner.shared.mark_closed(CloseReason::Error(err));
+            }
+        };
+        let Some(inner) = weak.upgrade() else {
             return;
+        };
+        inner.latency.send_modify(|s| {
+            if let Some(ms) = measured {
+                s.ms = ms;
+            }
+            s.pending = false;
+        });
+    });
+}
+
+/// Watches the jump hosts of a tunnelled connection and marks the inner session closed as soon as
+/// any jump host ends, with zero polling timers. Direct connections need no monitor because
+/// [`ClientHandler`]'s `Drop` marks the session closed even when russh exits before calling
+/// `Handler::disconnected`.
+fn spawn_jump_monitor(inner: &Arc<Inner>) {
+    if inner.jumps.is_empty() {
+        return;
+    }
+    let jumps: Vec<(String, Arc<SessionShared>)> = inner
+        .jumps
+        .iter()
+        .map(|j| (j.label.clone(), Arc::clone(&j.shared)))
+        .collect();
+    let shared = Arc::clone(&inner.shared);
+    let handle = Arc::clone(&inner.handle);
+    let cancel = inner.bg_cancel.clone();
+    tokio::spawn(async move {
+        if watch_jumps(jumps, &shared, &cancel).await {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
         }
     });
 }
 
+/// Waits for `cancel`, `shared` closing, or any jump host closing. When a jump host closes first,
+/// marks `shared` closed with the jump's cause and returns `true`.
+async fn watch_jumps(
+    jumps: Vec<(String, Arc<SessionShared>)>,
+    shared: &SessionShared,
+    cancel: &CancellationToken,
+) -> bool {
+    if jumps.is_empty() {
+        return false;
+    }
+    let mut inner_closed = shared.subscribe();
+    let waiters: Vec<_> = jumps
+        .into_iter()
+        .map(|(label, jump_shared)| {
+            Box::pin(async move {
+                let mut rx = jump_shared.subscribe();
+                let _ = rx.wait_for(|c| *c).await;
+                (label, jump_shared)
+            })
+        })
+        .collect();
+    let any_jump_closed = futures::future::select_all(waiters);
+    let (label, jump_shared) = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return false,
+        _ = inner_closed.wait_for(|c| *c) => return false,
+        ((label, jump_shared), _, _) = any_jump_closed => (label, jump_shared),
+    };
+    let cause = match jump_shared.reason() {
+        Some(CloseReason::Error(e)) => e.message,
+        Some(CloseReason::Remote(m)) => m,
+        _ => "connection closed".to_owned(),
+    };
+    let err = SshError::disconnected(format!(
+        "the connection through jump host {label} was lost: {cause}"
+    ));
+    shared.mark_closed(CloseReason::Error(err));
+    true
+}
+
 struct Inner {
-    handle: Handle<ClientHandler>,
+    handle: Arc<Handle<ClientHandler>>,
     jumps: Vec<JumpConn>,
     shared: Arc<SessionShared>,
     exec: ExecChannels,
-    latency_ms: u32,
+    latency: watch::Sender<LatencyState>,
+    bg_cancel: CancellationToken,
     host: String,
     port: u16,
     username: String,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.bg_cancel.cancel();
+    }
 }
 
 /// The exec channels of a connection that [`SshSession::exec_output`] holds or is opening. A
@@ -529,7 +570,6 @@ struct Inner {
 #[derive(Default)]
 struct ExecChannels {
     state: Mutex<ExecState>,
-    /// Woken whenever the state changes.
     changed: Notify,
     /// Taken by a command that opens a second channel beside its first
     /// ([`SshSession::exec_pair_turn`]).
@@ -540,9 +580,7 @@ struct ExecChannels {
 struct ExecState {
     open: usize,
     opening: usize,
-    /// How many have closed so far.
     closes: u64,
-    /// When one last closed.
     closed_at: Option<Instant>,
 }
 
@@ -557,7 +595,6 @@ impl ExecChannels {
     }
 }
 
-/// An exec channel being opened, counted in [`ExecChannels`] until it opened or failed.
 struct Opening(Option<SshSession>);
 
 impl Opening {
@@ -566,7 +603,6 @@ impl Opening {
         Self(Some(session.clone()))
     }
 
-    /// The channel opened: it counts as open until the slot drops.
     fn opened(mut self) -> ExecSlot {
         let session = self.0.take().expect("an opening is taken once");
         session.inner.exec.update(|s| {
@@ -585,8 +621,6 @@ impl Drop for Opening {
     }
 }
 
-/// Counts an open exec channel in [`ExecChannels`] until it drops, which is when the call is done
-/// with the channel.
 pub(crate) struct ExecSlot(SshSession);
 
 impl Drop for ExecSlot {
@@ -599,28 +633,21 @@ impl Drop for ExecSlot {
     }
 }
 
-/// Why an exec channel did not open.
 enum OpenFailure {
-    /// The server refused the channel.
     Refused(SshError),
-    /// Anything else, such as a closed connection.
     Failed(SshError),
 }
 
-/// Result of [`SshSession::exec_output`].
 #[derive(Debug, Clone, Default)]
 pub struct ExecOutput {
-    /// Exit status, `None` if the command was killed by a signal.
+    /// `None` if the command was killed by a signal.
     pub exit_status: Option<u32>,
-    /// Everything the command wrote to stdout.
     pub stdout: Vec<u8>,
-    /// Everything the command wrote to stderr.
     pub stderr: Vec<u8>,
 }
 
-/// An authenticated SSH connection. Cheap to clone (reference counted);
-/// the connection closes when the last clone, shell, SFTP client and
-/// forward are gone, or on [`disconnect`](Self::disconnect).
+/// The connection closes when the last clone, shell, SFTP client and forward are gone, or on
+/// [`disconnect`](Self::disconnect).
 #[derive(Clone)]
 pub struct SshSession {
     inner: Arc<Inner>,
@@ -638,23 +665,35 @@ impl fmt::Debug for SshSession {
 }
 
 impl SshSession {
-    /// TCP connect round-trip time of the first hop, in milliseconds
-    /// (at least 1). Through a proxy, the round trip of an SSH keepalive to the first hop.
+    /// At least 1. Through a proxy, starts at the proxy handshake duration and updates once the
+    /// background SSH keepalive ping to the first hop answers.
     pub fn latency_ms(&self) -> u32 {
-        self.inner.latency_ms
+        self.inner.latency.borrow().ms
     }
 
-    /// Target host as configured.
+    /// Returns the measured latency once any background proxy ping has settled, or `None` while
+    /// the ping is still in flight.
+    pub fn settled_latency_ms(&self) -> Option<u32> {
+        let state = *self.inner.latency.borrow();
+        (!state.pending).then_some(state.ms)
+    }
+
+    /// Waits for any in-flight background proxy ping to finish (returning immediately for direct
+    /// connections) and yields the settled latency in milliseconds.
+    pub async fn wait_latency_ms(&self) -> u32 {
+        let mut rx = self.inner.latency.subscribe();
+        let _ = rx.wait_for(|s| !s.pending).await;
+        rx.borrow().ms
+    }
+
     pub fn host(&self) -> &str {
         &self.inner.host
     }
 
-    /// Target port.
     pub fn port(&self) -> u16 {
         self.inner.port
     }
 
-    /// Login name used on the target.
     pub fn username(&self) -> &str {
         &self.inner.username
     }
@@ -666,18 +705,14 @@ impl SshSession {
         self.inner.shared.server_id()
     }
 
-    /// The server's operating system, as far as [`server_id`](Self::server_id) tells (see
-    /// [`server_os()`]).
     pub fn server_os(&self) -> Option<ServerOs> {
         self.server_id().and_then(server_os)
     }
 
-    /// `true` once the connection has ended for any reason.
     pub fn is_closed(&self) -> bool {
         self.inner.shared.is_closed() || self.inner.handle.is_closed()
     }
 
-    /// Completes when the connection ends and returns why.
     pub async fn closed(&self) -> SshError {
         let mut rx = self.inner.shared.subscribe();
         let _ = rx.wait_for(|closed| *closed).await;
@@ -692,7 +727,6 @@ impl SshSession {
         &self.inner.handle
     }
 
-    /// Describes why the connection ended as an error.
     pub(crate) fn close_error(&self) -> SshError {
         match self.inner.shared.reason() {
             Some(CloseReason::Error(e)) => e,
@@ -702,8 +736,6 @@ impl SshSession {
         }
     }
 
-    /// Sends a disconnect message and tears the connection down (including
-    /// any jump hops).
     pub async fn disconnect(&self) {
         self.inner.shared.mark_closed(CloseReason::Local);
         let _ = self
@@ -730,11 +762,10 @@ impl SshSession {
             .map_err(SshError::from)
     }
 
-    /// Opens an interactive login shell on a PTY.
-    ///
-    /// Output arrives batched (every 8 ms or 32 KB) on the returned receiver;
-    /// the receiver is bounded (about 4 MB in flight) and stops reading from
-    /// the SSH channel when it is full.
+    /// Output arrives batched (every 8 ms or 32 KB) on the returned receiver. When the consumer
+    /// falls behind, the shell task keeps draining the SSH channel into a bounded buffer, so a
+    /// stalled tab cannot block other channels on the shared connection, and reports the output it
+    /// drops as `ShellEvent::Skipped`.
     pub async fn open_shell(
         &self,
         opts: ShellOptions,
@@ -743,10 +774,8 @@ impl SshSession {
         shell::start(self, channel, opts).await
     }
 
-    /// Starts sampling the server's resource usage from `/proc` every `interval` (whole
-    /// seconds, 1 to 60) on a new exec channel (TERM-12). A server whose identification string
-    /// names a system other than Linux gets [`StatsEvent::Unsupported`] without anything being
-    /// run on it.
+    /// A server whose identification string names a system other than Linux gets
+    /// [`StatsEvent::Unsupported`] without anything being run on it.
     pub async fn open_stats(
         &self,
         interval: Duration,
@@ -755,7 +784,7 @@ impl SshSession {
     }
 
     /// Like [`open_stats`](Self::open_stats), with every mounted filesystem in
-    /// [`ServerStats::mounts`] as well, read every fifth reading (the dashboard, HOST-14).
+    /// [`ServerStats::mounts`] as well, read every fifth reading.
     pub async fn open_dashboard_stats(
         &self,
         interval: Duration,
@@ -779,9 +808,8 @@ impl SshSession {
         }
     }
 
-    /// What command suggestions take from the server (TERM-16), read over an exec channel that
-    /// closes once it has answered. `None` for a server whose identification string names FreeBSD,
-    /// NetBSD or Windows, on which nothing is run.
+    /// Read over an exec channel that closes once it has answered. `None` for a server whose
+    /// identification string names FreeBSD, NetBSD or Windows, on which nothing is run.
     pub async fn suggestions(&self) -> Result<Option<ServerSuggestions>, SshError> {
         match self.server_os() {
             Some(ServerOs::FreeBsd | ServerOs::NetBsd | ServerOs::Windows) => Ok(None),
@@ -789,7 +817,6 @@ impl SshSession {
         }
     }
 
-    /// Starts the `sftp` subsystem on a new channel of this connection.
     pub async fn sftp(&self) -> Result<SftpClient, SshError> {
         let mut channel = self.open_channel().await?;
         channel
@@ -802,21 +829,15 @@ impl SshSession {
         SftpClient::start(self.clone(), channel.into_stream()).await
     }
 
-    /// Listens on a local TCP port and forwards every connection through the
-    /// SSH server to `fwd.dest_host:fwd.dest_port` (`ssh -L`).
     pub async fn local_forward(&self, fwd: LocalForward) -> Result<ForwardHandle, SshError> {
         forward::start_local(self.clone(), fwd).await
     }
 
-    /// Asks the server to listen on `fwd.bind_address:fwd.bind_port` and connects every
-    /// connection it accepts there to `fwd.dest_host:fwd.dest_port` from this computer
-    /// (`ssh -R`). Fails when the server refuses to listen there.
+    /// Fails when the server refuses to listen there.
     pub async fn remote_forward(&self, fwd: RemoteForward) -> Result<ForwardHandle, SshError> {
         forward::start_remote(self.clone(), fwd).await
     }
 
-    /// Listens on a local TCP port as a SOCKS 4, 4a and 5 proxy whose connections the SSH
-    /// server opens (`ssh -D`).
     pub async fn dynamic_forward(&self, fwd: DynamicForward) -> Result<ForwardHandle, SshError> {
         forward::start_dynamic(self.clone(), fwd).await
     }
@@ -835,8 +856,6 @@ impl SshSession {
         Ok((out.exit_status.unwrap_or(255), out.stdout))
     }
 
-    /// Like [`exec`](Self::exec) but also returns stderr and distinguishes
-    /// "killed by a signal" (`exit_status == None`).
     pub async fn exec_output(
         &self,
         command: &str,
@@ -1020,7 +1039,6 @@ impl ExecWriter {
         self.half.as_ref().expect("taken only when dropped")
     }
 
-    /// The server closed the channel, or the connection is gone: nothing to close.
     pub(crate) fn ended(&self) {
         self.ended.store(true, Ordering::Relaxed);
     }
@@ -1040,7 +1058,6 @@ impl Drop for ExecWriter {
     }
 }
 
-/// Waits for the server's reply to a `want_reply` channel request.
 pub(crate) async fn wait_request_reply(
     channel: &mut Channel<Msg>,
     what: &str,
@@ -1090,8 +1107,13 @@ mod tests {
         );
         assert_eq!(keys[2], Algorithm::Rsa { hash: None });
         let defaults = russh::Preferred::default();
-        assert_eq!(&keys[3..], &defaults.key[..4]);
-        assert_eq!(keys.len(), defaults.key.len());
+        let others: Vec<_> = defaults
+            .key
+            .iter()
+            .filter(|algorithm| !matches!(algorithm, Algorithm::Rsa { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(&keys[3..], others.as_slice());
         assert_eq!(
             cfg.preferred.kex,
             russh_config(&config(), &[]).preferred.kex
@@ -1124,6 +1146,52 @@ mod tests {
         }
     }
 
+    /// The other tests compare with `Preferred::default()`, which loses the same algorithms when a
+    /// russh feature is left out of `Cargo.toml`.
+    #[test]
+    fn the_feature_set_provides_the_algorithms_servers_expect() {
+        let cfg = russh_config(&config(), &[]);
+        let preferred = &cfg.preferred;
+        let ciphers: Vec<&str> = preferred.cipher.iter().map(AsRef::as_ref).collect();
+        for cipher in [
+            "chacha20-poly1305@openssh.com",
+            "aes256-gcm@openssh.com",
+            "aes256-ctr",
+        ] {
+            assert!(
+                ciphers.contains(&cipher),
+                "{cipher} missing from {ciphers:?}"
+            );
+        }
+        let exchanges: Vec<&str> = preferred.kex.iter().map(AsRef::as_ref).collect();
+        for exchange in [
+            "mlkem768x25519-sha256",
+            "curve25519-sha256",
+            "ecdh-sha2-nistp256",
+            "diffie-hellman-group14-sha256",
+        ] {
+            assert!(
+                exchanges.contains(&exchange),
+                "{exchange} missing from {exchanges:?}"
+            );
+        }
+        let keys: Vec<&str> = preferred.key.iter().map(Algorithm::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "ssh-ed25519",
+                "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+                "rsa-sha2-512",
+                "rsa-sha2-256",
+                "ssh-rsa",
+                "ssh-mldsa44-ed25519",
+                "ssh-mldsa87-p384",
+            ]
+        );
+    }
+
     #[test]
     fn multiple_known_types_keep_their_relative_default_order() {
         let known = vec!["ssh-rsa".to_owned(), "ssh-ed25519".to_owned()];
@@ -1135,5 +1203,66 @@ mod tests {
                 hash: Some(HashAlg::Sha512)
             }
         );
+    }
+
+    #[tokio::test]
+    async fn watch_jumps_marks_inner_closed_when_any_jump_dies() {
+        let jump_a = SessionShared::new();
+        let jump_b = SessionShared::new();
+        let inner = SessionShared::new();
+        let cancel = CancellationToken::new();
+
+        let jumps = vec![
+            ("bastion-1:22".to_owned(), Arc::clone(&jump_a)),
+            ("bastion-2:2222".to_owned(), Arc::clone(&jump_b)),
+        ];
+        let s = Arc::clone(&inner);
+        let c = cancel.clone();
+        let task = tokio::spawn(async move { watch_jumps(jumps, &s, &c).await });
+
+        jump_b.mark_closed(CloseReason::Remote("jump rebooting".to_owned()));
+
+        let jump_triggered = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("watch_jumps should wake immediately")
+            .unwrap();
+        assert!(jump_triggered);
+        assert!(inner.is_closed());
+        match inner.reason() {
+            Some(CloseReason::Error(err)) => {
+                assert_eq!(err.kind, SshErrorKind::Disconnected);
+                assert!(err.message.contains("bastion-2:2222"), "{err}");
+                assert!(err.message.contains("jump rebooting"), "{err}");
+            }
+            other => panic!("expected jump-host disconnect error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn watch_jumps_exits_without_overwriting_when_inner_closes_or_cancelled() {
+        let jump = SessionShared::new();
+        let inner = SessionShared::new();
+        let cancel = CancellationToken::new();
+
+        let jumps = vec![("bastion:22".to_owned(), Arc::clone(&jump))];
+        let s = Arc::clone(&inner);
+        let c = cancel.clone();
+        let task = tokio::spawn(async move { watch_jumps(jumps, &s, &c).await });
+
+        inner.mark_closed(CloseReason::Local);
+        assert!(!task.await.unwrap());
+        assert!(matches!(inner.reason(), Some(CloseReason::Local)));
+
+        let jump = SessionShared::new();
+        let inner = SessionShared::new();
+        let cancel = CancellationToken::new();
+        let jumps = vec![("bastion:22".to_owned(), Arc::clone(&jump))];
+        let s = Arc::clone(&inner);
+        let c = cancel.clone();
+        let task = tokio::spawn(async move { watch_jumps(jumps, &s, &c).await });
+
+        cancel.cancel();
+        assert!(!task.await.unwrap());
+        assert!(!inner.is_closed());
     }
 }

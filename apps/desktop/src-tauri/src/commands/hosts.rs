@@ -1,5 +1,3 @@
-//! Hosts, groups, tags and reachability probes (spec §8.2).
-
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
@@ -11,13 +9,13 @@ use hatoba_core::model::{
 use hatoba_core::vault::Vault;
 use zeroize::Zeroizing;
 
-use crate::convert::{group_view, host_view};
+use crate::convert::{group_view, group_views, host_view, host_views};
 use crate::dto::{
-    AuthKind, GroupInput, GroupView, HostInput, HostView, LocalPrefs, ProbeResult, ProxyMode,
-    TagCount,
+    AuthKind, GroupInput, GroupView, HostInput, HostView, ProbeResult, ProxyMode, TagCount,
+    WorkspaceSnapshot,
 };
 use crate::error::{AppError, AppResult};
-use crate::state::AppState;
+use crate::state::{AppState, blocking};
 use crate::sync;
 
 fn find_host(vault: &Vault, id: &str) -> AppResult<Host> {
@@ -28,10 +26,8 @@ fn find_host(vault: &Vault, id: &str) -> AppResult<Host> {
         .ok_or_else(|| AppError::not_found("host"))
 }
 
-/// The longest host name, in characters (HOST-01).
 pub(crate) const MAX_NAME_CHARS: usize = 128;
 
-/// The proxy a host's form chose (SSH-13).
 pub(crate) fn proxy_from_input(
     mode: ProxyMode,
     proxy_id: Option<&str>,
@@ -52,7 +48,6 @@ pub(crate) fn proxy_from_input(
     })
 }
 
-/// A host's tags as the form gave them: trimmed, without empty ones or repeats.
 pub(crate) fn tags_from_input(input: &[String]) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
     for tag in input {
@@ -64,7 +59,6 @@ pub(crate) fn tags_from_input(input: &[String]) -> Vec<String> {
     tags
 }
 
-/// Validates the form (spec §9 "field validation errors") and builds the stored model.
 pub fn host_from_input(
     input: &HostInput,
     existing: Option<&Host>,
@@ -124,7 +118,7 @@ pub fn host_from_input(
             (Some(pw), _) => HostAuth::Password {
                 password: Zeroizing::new(pw.clone()),
             },
-            // HOST-08: keep the saved password; it is never sent to the WebView.
+            // Keep the saved password; it is never sent to the WebView.
             (None, Some(HostAuth::Password { password })) => HostAuth::Password {
                 password: password.clone(),
             },
@@ -147,8 +141,8 @@ pub fn host_from_input(
     };
     let tags = tags_from_input(&input.tags);
     Ok(Host {
-        // HOST-01: a host without a name is named after its address, cut to the name's limit so
-        // the host saves again as it is.
+        // A host without a name is named after its address, cut to the name's limit so the host
+        // saves again as it is.
         name: if name.is_empty() {
             address.chars().take(MAX_NAME_CHARS).collect()
         } else {
@@ -173,62 +167,66 @@ pub fn host_from_input(
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn hosts_list(state: State<'_, AppState>) -> AppResult<Vec<HostView>> {
-    state.with_unlocked(|v| {
-        let mut hosts: Vec<HostView> = v
-            .hosts()
-            .iter()
-            .map(|(id, h)| host_view(id, h, v))
-            .collect();
-        hosts.sort_by_cached_key(|h| h.name.to_lowercase());
-        Ok(hosts)
+pub async fn workspace_snapshot(state: State<'_, AppState>) -> AppResult<WorkspaceSnapshot> {
+    state
+        .with_unlocked_blocking(|v| Ok(crate::convert::workspace_snapshot(v)))
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn hosts_list(state: State<'_, AppState>) -> AppResult<Vec<HostView>> {
+    state
+        .with_unlocked_blocking(|v| {
+            let mut hosts = host_views(v);
+            hosts.sort_by_cached_key(|h| h.name.to_lowercase());
+            Ok(hosts)
+        })
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn host_get(state: State<'_, AppState>, id: String) -> AppResult<HostView> {
+    state
+        .with_unlocked_blocking(move |v| Ok(host_view(&id, &find_host(v, &id)?, v)))
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn host_save(app: AppHandle, input: HostInput) -> AppResult<HostView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let existing = match &input.id {
+                Some(id) => Some(find_host(v, id)?),
+                None => None,
+            };
+            let mut host = host_from_input(&input, existing.as_ref(), v)?;
+            if existing.is_none() {
+                host.sort = v.place_new_host(None)?;
+            }
+            let item = Item::Host(host);
+            check_item_size(v, &item)?;
+            let id = v.put(input.id.as_deref(), item)?;
+            Ok(host_view(&id, &find_host(v, &id)?, v))
+        })?;
+        sync::local_change(&app);
+        Ok(view)
     })
+    .await
 }
 
+/// Writes only the hosts whose places change; ids that name no host are skipped.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn host_get(state: State<'_, AppState>, id: String) -> AppResult<HostView> {
-    state.with_unlocked(|v| Ok(host_view(&id, &find_host(v, &id)?, v)))
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn host_save(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    input: HostInput,
-) -> AppResult<HostView> {
-    let view = state.with_unlocked(|v| {
-        let existing = match &input.id {
-            Some(id) => Some(find_host(v, id)?),
-            None => None,
-        };
-        let mut host = host_from_input(&input, existing.as_ref(), v)?;
-        if existing.is_none() {
-            host.sort = v.place_new_host(None)?;
-        }
-        let item = Item::Host(host);
-        check_item_size(v, &item)?;
-        let id = v.put(input.id.as_deref(), item)?;
-        Ok(host_view(&id, &find_host(v, &id)?, v))
-    })?;
-    sync::local_change(&app);
-    Ok(view)
-}
-
-/// Puts the hosts and Telnet hosts in this order on the hosts page (HOST-16): every host, in the
-/// custom order the user made. Writes only the hosts whose places change; ids that name no host
-/// are skipped.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn hosts_arrange(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    order: Vec<String>,
-) -> AppResult<()> {
-    state.with_unlocked(|v| Ok(v.arrange_hosts(&order)?))?;
-    sync::local_change(&app);
-    Ok(())
+pub async fn hosts_arrange(app: AppHandle, order: Vec<String>) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| Ok(v.arrange_hosts(&order)?))?;
+        sync::local_change(&app);
+        Ok(())
+    })
+    .await
 }
 
 /// With sync on, refuses a host too large to sync: the Worker and D1 would reject its envelope on
@@ -243,197 +241,299 @@ pub(crate) fn check_item_size(vault: &Vault, item: &Item) -> AppResult<()> {
     Ok(())
 }
 
-/// Whether sync is on and `item` is larger than it sends (§6.2).
 pub(crate) fn too_large_to_sync(vault: &Vault, item: &Item) -> AppResult<bool> {
     Ok(vault.sync_config()?.is_some() && item.plaintext_len()? > MAX_ITEM_PLAINTEXT_BYTES)
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn host_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        find_host(v, &id)?;
-        // Hosts that jumped through this one now connect directly; its forwards go with it.
-        v.delete_host(&id)?;
+pub async fn host_delete(app: AppHandle, id: String) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| {
+            find_host(v, &id)?;
+            // Hosts that jumped through this one now connect directly; its forwards go with it.
+            v.delete_host(&id)?;
+            Ok(())
+        })?;
+        sync::local_change(&app);
+        // And stop where they run.
+        crate::connection::forget_hosts(&app, std::slice::from_ref(&id));
         Ok(())
-    })?;
-    sync::local_change(&app);
-    // FWD-05: and stop where they run.
-    crate::connection::forget_host(&app, &id);
-    Ok(())
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn host_duplicate(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> AppResult<HostView> {
-    let view = state.with_unlocked(|v| {
-        let mut host = find_host(v, &id)?;
-        let names: HashSet<String> = v.hosts().into_iter().map(|(_, h)| h.name).collect();
-        let base = format!("{}-copy", host.name);
-        host.name = (1..)
-            .map(|n| {
-                if n == 1 {
-                    base.clone()
-                } else {
-                    format!("{base}-{n}")
-                }
-            })
-            .find(|n| !names.contains(n))
-            .unwrap_or(base);
-        host.favorite = false;
-        host.sort = v.place_new_host(Some(&id))?;
-        let new_id = v.put(None, Item::Host(host))?;
-        Ok(host_view(&new_id, &find_host(v, &new_id)?, v))
-    })?;
-    sync::local_change(&app);
-    Ok(view)
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn host_set_favorite(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    favorite: bool,
-) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        let mut host = find_host(v, &id)?;
-        if host.favorite != favorite {
-            host.favorite = favorite;
-            v.put(Some(&id), Item::Host(host))?;
-        }
-        Ok(())
-    })?;
-    sync::local_change(&app);
-    Ok(())
-}
-
-/// Turns the resource usage in a host's terminals on or off on this device (TERM-12).
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn host_set_show_stats(state: State<'_, AppState>, id: String, on: bool) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        find_host(v, &id)?;
-        Ok(v.set_host_show_stats(&id, on)?)
     })
+    .await
 }
 
-/// Leaves a host or a group out of the dashboard on this device, or brings it back (HOST-14).
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn dashboard_set_shown(state: State<'_, AppState>, id: String, shown: bool) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        match v.get(&id) {
-            Some(Item::Host(_) | Item::Group(_)) => {}
-            _ => return Err(AppError::not_found("host or group")),
-        }
-        Ok(v.set_dashboard_shown(&id, shown)?)
+pub async fn host_duplicate(app: AppHandle, id: String) -> AppResult<HostView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let mut host = find_host(v, &id)?;
+            let names: HashSet<String> = v.hosts().into_iter().map(|(_, h)| h.name).collect();
+            let base = format!("{}-copy", host.name);
+            host.name = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        base.clone()
+                    } else {
+                        format!("{base}-{n}")
+                    }
+                })
+                .find(|n| !names.contains(n))
+                .unwrap_or(base);
+            host.favorite = false;
+            host.sort = v.place_new_host(Some(&id))?;
+            let new_id = v.put(None, Item::Host(host))?;
+            Ok(host_view(&new_id, &find_host(v, &new_id)?, v))
+        })?;
+        sync::local_change(&app);
+        Ok(view)
     })
+    .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn groups_list(state: State<'_, AppState>) -> AppResult<Vec<GroupView>> {
-    state.with_unlocked(|v| {
-        let mut groups: Vec<GroupView> = v
-            .groups()
-            .iter()
-            .map(|(id, g)| group_view(id, g, v))
-            .collect();
-        groups.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name)));
-        Ok(groups)
-    })
+/// What a write to several hosts did. Each host is written on its own, so the hosts written before
+/// a failure stay written, and the first failure is reported once every host was tried.
+#[derive(Default)]
+struct Batch {
+    changed: bool,
+    failed: Option<AppError>,
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn group_save(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    input: GroupInput,
-) -> AppResult<GroupView> {
-    let view = state.with_unlocked(|v| {
-        let name = input.name.trim();
-        if name.is_empty() {
-            return Err(AppError::invalid("name", "name is required"));
+impl Batch {
+    /// One change notification for the whole batch, so the UI reads the vault once.
+    fn finish(self, app: &AppHandle) -> AppResult<()> {
+        if self.changed {
+            sync::local_change(app);
         }
-        // MVP: one level of nesting (HOST-02).
-        if let Some(parent) = &input.parent_id {
-            let parent_group = v
-                .get(parent)
-                .and_then(Item::as_group)
-                .ok_or_else(|| AppError::invalid("parent_id", "group not found"))?;
-            if parent_group.parent_id.is_some() || input.id.as_deref() == Some(parent.as_str()) {
-                return Err(AppError::invalid(
-                    "parent_id",
-                    "groups can only be nested one level",
-                ));
-            }
-        }
-        let group = Group {
-            name: name.to_owned(),
-            parent_id: input.parent_id.clone(),
-            sort: input.sort.into(),
-            updated_at: 0,
+        self.failed.map_or(Ok(()), Err)
+    }
+}
+
+/// Runs `write` on each SSH or Telnet host, which returns whether it changed the vault.
+fn each_host(
+    v: &mut Vault,
+    ids: &[String],
+    mut write: impl FnMut(&mut Vault, &str, Item) -> AppResult<bool>,
+) -> Batch {
+    let mut batch = Batch::default();
+    for id in ids {
+        let result = match v.get(id).cloned() {
+            Some(item @ (Item::Host(_) | Item::TelnetHost(_))) => write(v, id, item),
+            _ => Err(AppError::not_found("host")),
         };
-        let id = v.put(input.id.as_deref(), Item::Group(group))?;
-        let saved = v
-            .get(&id)
-            .and_then(Item::as_group)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("group"))?;
-        Ok(group_view(&id, &saved, v))
-    })?;
-    sync::local_change(&app);
-    Ok(view)
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn group_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        v.get(&id)
-            .and_then(Item::as_group)
-            .ok_or_else(|| AppError::not_found("group"))?;
-        // Its hosts and child groups move to the top level.
-        v.delete_group(&id)?;
-        Ok(())
-    })?;
-    sync::local_change(&app);
-    Ok(())
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn tags_list(state: State<'_, AppState>) -> AppResult<Vec<TagCount>> {
-    state.with_unlocked(|v| {
-        let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-        let telnet = v.telnet_hosts().into_iter().map(|(_, h)| h.tags);
-        for tags in v.hosts().into_iter().map(|(_, h)| h.tags).chain(telnet) {
-            for tag in tags {
-                *counts.entry(tag).or_default() += 1;
+        match result {
+            Ok(changed) => batch.changed |= changed,
+            Err(e) => {
+                batch.failed.get_or_insert(e);
             }
         }
-        let mut tags: Vec<TagCount> = counts
-            .into_iter()
-            .map(|(name, count)| TagCount { name, count })
-            .collect();
-        tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-        Ok(tags)
+    }
+    batch
+}
+
+fn set_favorites(v: &mut Vault, ids: &[String], favorite: bool) -> Batch {
+    each_host(v, ids, |v, id, item| {
+        let item = match item {
+            Item::Host(mut host) if host.favorite != favorite => {
+                host.favorite = favorite;
+                Item::Host(host)
+            }
+            Item::TelnetHost(mut host) if host.favorite != favorite => {
+                host.favorite = favorite;
+                Item::TelnetHost(host)
+            }
+            _ => return Ok(false),
+        };
+        v.put(Some(id), item)?;
+        Ok(true)
     })
 }
 
-/// Where a host probe connects: the address, the port, and the proxy on the way.
+/// Also returns the SSH hosts it deleted.
+fn delete_hosts(v: &mut Vault, ids: &[String]) -> (Batch, Vec<String>) {
+    let mut ssh = Vec::new();
+    let batch = each_host(v, ids, |v, id, item| {
+        if let Item::Host(_) = item {
+            // Hosts that jumped through this one now connect directly; its forwards go with it.
+            v.delete_host(id)?;
+            ssh.push(id.to_owned());
+        } else {
+            v.delete_telnet_host(id)?;
+        }
+        Ok(true)
+    });
+    (batch, ssh)
+}
+
+/// Favorites or unfavorites SSH and Telnet hosts alike.
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn hosts_set_favorite(app: AppHandle, ids: Vec<String>, favorite: bool) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app)
+            .with_unlocked(|v| Ok(set_favorites(v, &ids, favorite)))?
+            .finish(&app)
+    })
+    .await
+}
+
+/// Deletes SSH and Telnet hosts alike, and stops the forwards of the SSH hosts it deleted.
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn hosts_delete(app: AppHandle, ids: Vec<String>) -> AppResult<()> {
+    blocking(move || {
+        let (batch, ssh) =
+            crate::state::state(&app).with_unlocked(|v| Ok(delete_hosts(v, &ids)))?;
+        let result = batch.finish(&app);
+        if !ssh.is_empty() {
+            crate::connection::forget_hosts(&app, &ssh);
+        }
+        result
+    })
+    .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn host_set_show_stats(
+    state: State<'_, AppState>,
+    id: String,
+    on: bool,
+) -> AppResult<()> {
+    state
+        .with_unlocked_blocking(move |v| {
+            find_host(v, &id)?;
+            Ok(v.set_host_show_stats(&id, on)?)
+        })
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn dashboard_set_shown(
+    state: State<'_, AppState>,
+    id: String,
+    shown: bool,
+) -> AppResult<()> {
+    state
+        .with_unlocked_blocking(move |v| {
+            match v.get(&id) {
+                Some(Item::Host(_) | Item::Group(_)) => {}
+                _ => return Err(AppError::not_found("host or group")),
+            }
+            Ok(v.set_dashboard_shown(&id, shown)?)
+        })
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn groups_list(state: State<'_, AppState>) -> AppResult<Vec<GroupView>> {
+    state
+        .with_unlocked_blocking(|v| {
+            let mut groups = group_views(v);
+            groups.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name)));
+            Ok(groups)
+        })
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn group_save(app: AppHandle, input: GroupInput) -> AppResult<GroupView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let name = input.name.trim();
+            if name.is_empty() {
+                return Err(AppError::invalid("name", "name is required"));
+            }
+            // MVP: one level of nesting.
+            if let Some(parent) = &input.parent_id {
+                let parent_group = v
+                    .get(parent)
+                    .and_then(Item::as_group)
+                    .ok_or_else(|| AppError::invalid("parent_id", "group not found"))?;
+                if parent_group.parent_id.is_some() || input.id.as_deref() == Some(parent.as_str())
+                {
+                    return Err(AppError::invalid(
+                        "parent_id",
+                        "groups can only be nested one level",
+                    ));
+                }
+            }
+            let group = Group {
+                name: name.to_owned(),
+                parent_id: input.parent_id.clone(),
+                sort: input.sort.into(),
+                updated_at: 0,
+            };
+            let id = v.put(input.id.as_deref(), Item::Group(group))?;
+            let saved = v
+                .get(&id)
+                .and_then(Item::as_group)
+                .cloned()
+                .ok_or_else(|| AppError::not_found("group"))?;
+            Ok(group_view(&id, &saved, v))
+        })?;
+        sync::local_change(&app);
+        Ok(view)
+    })
+    .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn group_delete(app: AppHandle, id: String) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| {
+            v.get(&id)
+                .and_then(Item::as_group)
+                .ok_or_else(|| AppError::not_found("group"))?;
+            // Its hosts and child groups move to the top level.
+            v.delete_group(&id)?;
+            Ok(())
+        })?;
+        sync::local_change(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn tags_list(state: State<'_, AppState>) -> AppResult<Vec<TagCount>> {
+    state
+        .with_unlocked_blocking(|v| {
+            let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+            for (_, item) in v.items() {
+                let tags = match item {
+                    Item::Host(h) => h.tags.as_slice(),
+                    Item::TelnetHost(h) => h.tags.as_slice(),
+                    _ => continue,
+                };
+                for tag in tags {
+                    *counts.entry(tag.as_str()).or_default() += 1;
+                }
+            }
+            let mut tags: Vec<TagCount> = counts
+                .into_iter()
+                .map(|(name, count)| TagCount {
+                    name: name.to_owned(),
+                    count,
+                })
+                .collect();
+            tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+            Ok(tags)
+        })
+        .await
+}
+
 type ProbeTarget = (String, u16, Option<hatoba_ssh::ProxyConfig>);
 
-/// The probe target of each existing host among `ids`. SSH-13: the probe goes through the proxy
-/// the connection would use, never around it, so a host whose proxy was deleted gets `None` and
-/// is reported offline (the list keeps the last result of a host it is not told about).
+/// The probe goes through the proxy the connection would use, never around it, so a host whose
+/// proxy was deleted gets `None` and is reported offline (the list keeps the last result of a host
+/// it is not told about).
 fn probe_targets(v: &Vault, ids: &[String]) -> Vec<(String, Option<ProbeTarget>)> {
     ids.iter()
         .take(500)
@@ -442,7 +542,6 @@ fn probe_targets(v: &Vault, ids: &[String]) -> Vec<(String, Option<ProbeTarget>)
                 Item::Host(h) => crate::ssh::connection_proxy(v, h)
                     .ok()
                     .map(|proxy| (h.address.clone(), h.port, proxy)),
-                // TELNET-01: a Telnet host goes through its own proxy.
                 Item::TelnetHost(h) => crate::ssh::resolve_proxy(v, &h.proxy)
                     .ok()
                     .map(|proxy| (h.address.clone(), h.port, proxy)),
@@ -453,7 +552,7 @@ fn probe_targets(v: &Vault, ids: &[String]) -> Vec<(String, Option<ProbeTarget>)
         .collect()
 }
 
-/// HOST-10: TCP connect only (no authentication), 3 s timeout, probed concurrently.
+/// TCP connect only (no authentication), 3 s timeout, probed concurrently.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn hosts_probe(
@@ -479,16 +578,12 @@ pub async fn hosts_probe(
     Ok(futures::future::join_all(probes).await)
 }
 
-/// SEC-08: copies a saved host password to the clipboard from Rust (it never reaches the WebView)
-/// and clears it after the device's delay (90 s by default; 0 never clears it) if the clipboard
-/// still holds it.
+/// Copies from Rust, so the password never reaches the WebView, and clears it after the device's
+/// delay (90 s by default; 0 never clears it) if the clipboard still holds it.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub async fn host_copy_password(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> AppResult<()> {
+pub async fn host_copy_password(app: AppHandle, id: String) -> AppResult<()> {
+    let state = crate::state::state(&app);
     let password = state.with_unlocked(|v| match find_host(v, &id)?.auth {
         HostAuth::Password { password } if !password.is_empty() => Ok(password),
         _ => Err(AppError::invalid(
@@ -499,19 +594,14 @@ pub async fn host_copy_password(
     copy_secret(&app, &state, password).await
 }
 
-/// Copies a secret to the clipboard and clears it after the device's delay if the clipboard still
-/// holds it (SEC-08).
 pub(crate) async fn copy_secret(
     app: &AppHandle,
     state: &AppState,
     password: Zeroizing<String>,
 ) -> AppResult<()> {
-    let prefs = state.with_unlocked(|v| Ok(v.local_prefs()?))?;
+    let prefs = state.with_unlocked(|vault| crate::prefs::read(vault))?;
     let app = app.clone();
-    let clear_secs = prefs
-        .map(|json| LocalPrefs::from_stored(&json))
-        .unwrap_or_default()
-        .clipboard_clear_secs;
+    let clear_secs = prefs.clipboard_clear_secs;
     crate::host::clipboard::write_text(&app, password.as_str()).await?;
     if clear_secs == 0 {
         return Ok(());
@@ -535,7 +625,6 @@ mod tests {
     use super::*;
     use crate::dto::HostEnvVar;
 
-    /// An unlocked vault in memory. Its master password is made up for each run.
     fn vault() -> Vault {
         let mut v = Vault::open_in_memory().unwrap();
         v.create_with_params(&hatoba_core::new_id(), KdfParams::for_tests())
@@ -583,7 +672,6 @@ mod tests {
         let mut v = vault();
         let host = host_from_input(&input(String::new()), None, &v).unwrap();
         let id = v.put(None, Item::Host(host)).unwrap();
-        // This device's default proxy was deleted on another device.
         v.set_local_prefs(r#"{"default_proxy_id":"gone"}"#).unwrap();
         let ids = vec![id.clone(), "no-such-host".to_owned()];
         let targets = probe_targets(&v, &ids);
@@ -603,7 +691,6 @@ mod tests {
     #[test]
     fn env_is_saved_with_the_host_and_checked() {
         let mut v = vault();
-        // SSH-14: names are trimmed, values kept as typed.
         let host = host_from_input(
             &env_input(&[(" TZ ", "Asia/Tokyo"), ("GREETING", " hi ")]),
             None,
@@ -677,7 +764,6 @@ mod tests {
         let named = host_from_input(&input(String::new()), None, &v).unwrap();
         assert_eq!(named.name, "prod-db");
 
-        // A long address gives a name within the limit, which the host editor saves again.
         let long = format!("{}.example.com", "a".repeat(200));
         let unnamed = HostInput {
             name: String::new(),
@@ -696,7 +782,6 @@ mod tests {
     #[test]
     fn ai_notes_are_saved_with_the_host_up_to_their_limit() {
         let mut v = vault();
-        // AI-37: kept as typed, line breaks and placeholders included.
         let notes = "PostgreSQL 16 primary.\nRestart with `systemctl restart <unit>`.";
         let host = host_from_input(&input(notes.into()), None, &v).unwrap();
         assert_eq!(host.ai_notes, notes);
@@ -710,5 +795,76 @@ mod tests {
         let err =
             host_from_input(&input("x".repeat(MAX_HOST_AI_NOTES_BYTES + 1)), None, &v).unwrap_err();
         assert_eq!(err.field.as_deref(), Some("ai_notes"));
+    }
+
+    fn ssh(v: &mut Vault, favorite: bool) -> String {
+        let host = Host {
+            name: "web".into(),
+            address: "10.0.0.1".into(),
+            favorite,
+            ..Host::default()
+        };
+        v.put(None, Item::Host(host)).unwrap()
+    }
+
+    fn telnet(v: &mut Vault, favorite: bool) -> String {
+        let host = hatoba_core::model::TelnetHost {
+            name: "switch".into(),
+            address: "10.0.0.2".into(),
+            favorite,
+            ..Default::default()
+        };
+        v.put(None, Item::TelnetHost(host)).unwrap()
+    }
+
+    fn favorite(v: &Vault, id: &str) -> bool {
+        match v.get(id).unwrap() {
+            Item::Host(h) => h.favorite,
+            Item::TelnetHost(h) => h.favorite,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_batch_favorite_writes_both_kinds_and_keeps_what_it_wrote_past_a_failure() {
+        let mut v = vault();
+        let (a, b, t) = (ssh(&mut v, false), ssh(&mut v, true), telnet(&mut v, false));
+        let group = v.put(None, Item::Group(Group::default())).unwrap();
+        let ids = [a.clone(), group, "gone".into(), b.clone(), t.clone()];
+
+        let batch = set_favorites(&mut v, &ids, true);
+        assert!(batch.changed);
+        assert_eq!(
+            batch.failed.unwrap().code,
+            crate::error::ErrorCode::NotFound
+        );
+        assert!(favorite(&v, &a) && favorite(&v, &b) && favorite(&v, &t));
+
+        // Nothing to change: no notification.
+        let again = set_favorites(&mut v, &[a, b, t], true);
+        assert!(!again.changed && again.failed.is_none());
+    }
+
+    #[test]
+    fn a_batch_delete_removes_both_kinds_and_keeps_what_it_removed_past_a_failure() {
+        let mut v = vault();
+        let (a, t, kept) = (
+            ssh(&mut v, false),
+            telnet(&mut v, false),
+            ssh(&mut v, false),
+        );
+        let ids = [a.clone(), "gone".into(), t.clone()];
+
+        let (batch, ssh_deleted) = delete_hosts(&mut v, &ids);
+        assert!(batch.changed);
+        assert_eq!(
+            batch.failed.unwrap().code,
+            crate::error::ErrorCode::NotFound
+        );
+        assert_eq!(ssh_deleted, std::slice::from_ref(&a));
+        assert!(v.get(&a).is_none() && v.get(&t).is_none() && v.get(&kept).is_some());
+
+        let (none, ssh_deleted) = delete_hosts(&mut v, &["gone".into()]);
+        assert!(!none.changed && none.failed.is_some() && ssh_deleted.is_empty());
     }
 }

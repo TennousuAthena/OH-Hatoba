@@ -16,8 +16,15 @@ pub mod dashboard;
 #[path = "../../../apps/desktop/src-tauri/src/deploy.rs"]
 pub mod deploy;
 pub use hatoba_assistant::dropped;
-#[path = "../../../apps/desktop/src-tauri/src/dto.rs"]
+#[path = "../../../apps/desktop/src-tauri/src/dto/mod.rs"]
 pub mod dto;
+#[path = "../../../apps/desktop/src-tauri/src/host_chain.rs"]
+pub mod host_chain;
+#[path = "../../../apps/desktop/src-tauri/src/prefs.rs"]
+pub mod prefs;
+#[path = "../../../apps/desktop/src-tauri/src/terminal.rs"]
+pub mod terminal;
+
 pub use hatoba_ipc::error;
 #[path = "../../../apps/desktop/src-tauri/src/import/mod.rs"]
 pub mod import;

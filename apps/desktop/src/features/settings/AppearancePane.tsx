@@ -3,7 +3,7 @@ import { errorMessage } from "@/app/errors";
 import { useApp } from "@/app/store";
 import { setAiTextSize } from "@/app/zoomKeys";
 import { useAi } from "@/features/ai/store";
-import { AI_TEXT_SIZE_MAX, AI_TEXT_SIZE_MIN } from "@/features/ai/textSize";
+import { AI_TEXT_SIZE_MAX, AI_TEXT_SIZE_MIN } from "@/lib/ai/textSize";
 import { useT } from "@/i18n";
 import type { LocalPrefs } from "@/ipc/types";
 import { cx } from "@/lib/cx";
@@ -13,7 +13,6 @@ import s from "./AppearancePane.module.css";
 
 type Appearance = LocalPrefs["appearance"];
 
-/** Settings → Appearance: theme thumbnails, density and zoom, and the AI panel's text size (TERM-13). */
 export function AppearancePane() {
   const t = useT();
   const [prefs, setPrefs] = usePrefs();
@@ -93,7 +92,7 @@ export function AppearancePane() {
   );
 }
 
-/** Miniature window used as the appearance picker (colors are fixed illustrations, not theme tokens). */
+/** Colors are fixed illustrations, not theme tokens. */
 function Thumb({
   kind,
   label,

@@ -41,11 +41,24 @@ impl ProbeReport {
 pub fn probe() -> ProbeReport {
     let crypto = (|| {
         let key = random_key()?;
-        let envelope = seal(&key, b"oh-hatoba/probe/v1", b"OH-Hatoba probe")?;
-        let decoded = open(&key, b"oh-hatoba/probe/v1", &envelope)?;
+        let envelope = seal(
+            &key,
+            &hatoba_core::crypto::Aad::harmony_native_secret("probe"),
+            b"OH-Hatoba probe",
+        )?;
+        let decoded = open(
+            &key,
+            &hatoba_core::crypto::Aad::harmony_native_secret("probe"),
+            &envelope,
+        )?;
         Ok::<_, hatoba_core::Error>(
             decoded.as_slice() == b"OH-Hatoba probe"
-                && open(&key, b"oh-hatoba/wrong-domain/v1", &envelope).is_err(),
+                && open(
+                    &key,
+                    &hatoba_core::crypto::Aad::harmony_native_secret("wrong-domain"),
+                    &envelope,
+                )
+                .is_err(),
         )
     })();
     let sqlite = hatoba_core::store::Store::open_in_memory().is_ok();
@@ -59,8 +72,9 @@ pub fn probe() -> ProbeReport {
         .is_ok();
     let ai = hatoba_ai::provider::validate_base_url("https://example.com/v1").is_ok()
         && hatoba_ai::provider::validate_base_url("file:///private/secret").is_err();
-    let baseline: serde_json::Value = serde_json::from_str(include_str!("../../upstream.json"))
-        .expect("checked-in upstream baseline must be valid JSON");
+    let baseline: serde_json::Value =
+        serde_json::from_str(include_str!("../../upstream.candidate.json"))
+            .expect("checked-in upstream baseline must be valid JSON");
     ProbeReport {
         host_protocol: HOST_PROTOCOL,
         upstream_version: env!("CARGO_PKG_VERSION"),

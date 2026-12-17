@@ -1,27 +1,20 @@
 // Checks that no comment line in the Rust sources is longer than 100 characters, the width
-// rustfmt keeps the code within. rustfmt leaves comments alone: `wrap_comments` is nightly-only.
-// Usage: node scripts/ci/comment-width.mjs
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+// rustfmt keeps the code within. rustfmt leaves comments alone: `wrap_comments` is
+// nightly-only.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT } from "../release/version.mjs";
+import { ROOT, lsFiles } from "../lib/git.mjs";
 
 export const MAX_WIDTH = 100;
 
 const isIdent = (char) => char !== undefined && /[\p{XID_Continue}]/u.test(char);
 
-/**
- * The 1-based numbers of the lines in Rust source `text` that hold comment text, whether the
- * comment fills the line or trails code. Comment markers inside string and char literals do not
- * count.
- */
 export function commentLines(text) {
   const chars = [...text.replaceAll("\r\n", "\n")];
   const lines = new Set();
   let line = 1;
   let i = 0;
-  // Steps over one character, counting the lines it ends.
   const step = () => {
     if (chars[i] === "\n") line++;
     i++;
@@ -81,7 +74,6 @@ export function commentLines(text) {
   return lines;
 }
 
-/** The lines in `text` that hold comment text and are longer than MAX_WIDTH. */
 export function longComments(text) {
   const comments = commentLines(text);
   const found = [];
@@ -93,18 +85,8 @@ export function longComments(text) {
   return found;
 }
 
-/** The Rust files in the working tree that git tracks or would track. */
-function rustFiles(root) {
-  const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.rs"], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  return output.split("\0").filter((path) => path && existsSync(join(root, path)));
-}
-
 function main() {
-  const files = rustFiles(ROOT);
+  const files = lsFiles("*.rs", ROOT);
   const found = files.flatMap((path) =>
     longComments(readFileSync(join(ROOT, path), "utf8")).map((long) => ({ path, ...long })),
   );

@@ -36,11 +36,11 @@ impl EnvelopeSecretStore {
             serial: Mutex::new(()),
         })
     }
-    fn location(&self, key: &str) -> Result<(PathBuf, Vec<u8>)> {
+    fn location(&self, key: &str) -> Result<(PathBuf, crypto::Aad)> {
         if key.is_empty() || key.len() > 256 || key == secret_keys::BIOMETRIC_VAULT_KEY {
             return Err(invalid());
         }
-        let aad = serde_json::to_vec(&("oh-hatoba/native-secret/v1", key))?;
+        let aad = crypto::Aad::harmony_native_secret(key);
         Ok((self.directory.join(crypto::sha256_hex(key.as_bytes())), aad))
     }
     fn regular(path: &Path) -> Result<bool> {
@@ -127,6 +127,14 @@ mod tests {
         fs::create_dir(&path).unwrap();
         path
     }
+    #[test]
+    fn legacy_native_secret_domains_are_byte_compatible() {
+        for id in ["sync/session", "generated/含引號\"", "test\nkey"] {
+            let legacy = serde_json::to_vec(&("oh-hatoba/native-secret/v1", id)).unwrap();
+            assert_eq!(crypto::Aad::harmony_native_secret(id).as_bytes(), legacy);
+        }
+    }
+
     #[test]
     fn persists_large_values_without_plaintext_and_rejects_record_substitution() {
         let path = directory();

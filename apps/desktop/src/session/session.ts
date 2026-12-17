@@ -1,5 +1,6 @@
+import { OutputCreditTracker } from "./outputCredits";
 import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
+import type { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
@@ -16,6 +17,7 @@ import {
   FRAME_DATA,
   FRAME_ERROR,
   FRAME_SESSION,
+  FRAME_SKIPPED,
   type AppError,
   type AuthBanner,
   type HostView,
@@ -25,46 +27,21 @@ import {
 import { openExternal, readClipboard, writeClipboard } from "@/lib/clipboard";
 import { isMac } from "@/lib/platform";
 import { editSessionChanged } from "./edits";
-import {
-  addToHistory,
-  dropServerLists,
-  dropTabHistory,
-  historyOf,
-  historyOwner,
-  listedHistory,
-  onHistoryChange,
-  removeFromHistory,
-  serverListsOf,
-  setServerLists,
-} from "./history";
-import { clearInfo, getInfo, patchInfo } from "./info";
+import { SessionFinder } from "./find";
+import { dropTabHistory, historyOwner } from "./history";
+import { clearInfo, patchInfo } from "./info";
+import { osc52Text } from "./osc52";
 import { confirmMultilinePaste } from "./paste";
-import { PathLister } from "./pathSuggest";
 import { askPassword, askSecret, cancelSessionPrompts, pushAuthBanner, stopWaiting } from "./prompts";
 import { useRecentTargets } from "./recent";
-import { searchColors } from "./schemes";
-import { InputTracker, commandNameFor, nextWord, suggestionFor } from "./suggest";
-import { resolveScheme, terminalOptions, useTermSettings } from "./theme";
+import { SessionSuggestions, type CellBox, type Suggestion } from "./sessionSuggest";
+import { skippedNotice } from "./skipped";
+import { terminalOptions, useTermSettings } from "./theme";
 import { useTransfers } from "./transfers";
 
-/** TERM-14: the dimmed rest of a command after the cursor, at the cursor's cell of the view. */
-export interface Suggestion {
-  rest: string;
-  x: number;
-  y: number;
-}
+export type { CellBox, Suggestion };
 
-/** A screen cell in window coordinates. */
-export interface CellBox {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  /** The right edge of the terminal's screen. */
-  screenRight: number;
-}
-
-/** One-off credentials for a connection attempt (SSH-03). They are passed to `ssh_connect` and dropped. */
+/** They are passed to `ssh_connect` and dropped. */
 export interface Credentials {
   password: string | null;
   passphrase: string | null;
@@ -72,9 +49,22 @@ export interface Credentials {
 
 const decoder = new TextDecoder();
 
+/** Output as text, or the number of bytes an SSH shell dropped at this point. */
+export type TerminalOutput = string | { skipped: number };
+
+const logged = new WeakSet<object>();
+
+/** Errors that would repeat with every frame are logged once for each place they come from. */
+function logOnce(source: object, error: unknown) {
+  if (logged.has(source)) return;
+  logged.add(source);
+  console.error(error);
+}
+
+export { OUTPUT_ACK_BATCH_BYTES } from "./outputCredits";
+
 const byTab = new Map<string, LiveSession>();
 const bySession = new Map<string, LiveSession>();
-/** State events that arrived before `ssh_connect` told us the session id. */
 const earlyEvents = new Map<string, SessionStateEvent[]>();
 
 export function getSession(tabId: string): LiveSession | undefined {
@@ -82,8 +72,8 @@ export function getSession(tabId: string): LiveSession | undefined {
 }
 
 /**
- * The live session behind a tab, created on first use. Returns null when the tab is gone, so a
- * late re-render of a closed tab can never resurrect (and reconnect) a session.
+ * Returns null when the tab is gone, so a late re-render of a closed tab can never resurrect (and
+ * reconnect) a session.
  */
 export function ensureSession(tabId: string): LiveSession | null {
   const existing = byTab.get(tabId);
@@ -102,7 +92,6 @@ export function ensureSession(tabId: string): LiveSession | null {
   return session;
 }
 
-/** The backend sessions of the tabs connected to a saved host. */
 export function hostSessionIds(hostId: string): string[] {
   return [...byTab.values()].flatMap((x) => (x.hostId === hostId && x.sessionId ? [x.sessionId] : []));
 }
@@ -125,7 +114,6 @@ export function routeAuthBanner(ev: AuthBanner) {
   pushAuthBanner(ev);
 }
 
-/** Route an `ssh://state` event to the tab that owns the session. */
 export function routeStateEvent(ev: SessionStateEvent) {
   const session = bySession.get(ev.session_id);
   if (session) {
@@ -140,7 +128,6 @@ export function routeStateEvent(ev: SessionStateEvent) {
 
 useTermSettings.subscribe(() => byTab.forEach((s) => s.applySettings()));
 
-/** How a tab's input, size and end reach its backend session: an SSH shell, a local PTY (§7.5) or a Telnet connection (§7.6). */
 interface SessionIo {
   write(sid: string, data: string): Promise<void>;
   writeBytes(sid: string, data: number[]): Promise<void>;
@@ -173,19 +160,18 @@ export function needsPassphrase(err: AppError): boolean {
   return err.code === "key_parse" && (err.key_kind === "passphrase_required" || err.key_kind === "wrong_passphrase");
 }
 
-/** An "ask every time" host connected without its password (SSH-03). */
 export function needsPassword(err: AppError): boolean {
   return err.code === "invalid_input" && err.field === "password";
 }
 
 /**
- * Everything about one terminal tab that must outlive React renders: the xterm instance, the
- * backend session and its frame handler. React only attaches/detaches the DOM (so StrictMode's
- * double mount and tab switches never reconnect).
+ * React only attaches/detaches the DOM (so StrictMode's double mount and tab switches never
+ * reconnect).
  */
 export class LiveSession {
   readonly term: Terminal;
-  readonly search = new SearchAddon();
+  private readonly finder: SessionFinder;
+  readonly search: SearchAddon;
   private readonly fit = new FitAddon();
   private webgl: WebglAddon | null = null;
 
@@ -193,37 +179,25 @@ export class LiveSession {
   status: TabStatus = "connecting";
 
   private lastSessionId: string | null = null;
-  /** The backend session id of the connection attempt in progress (FRAME_SESSION). */
   private pendingSessionId: string | null = null;
   private creds: Credentials | null = null;
   private started = false;
   private opened = false;
   private disposed = false;
   private active = false;
+  private needsFit = false;
   private gen = 0;
   private attempts = 0;
   private sent = { cols: 0, rows: 0 };
   private container: HTMLElement | null = null;
   private observer: ResizeObserver | null = null;
   private fitTimer: number | undefined;
-  private readonly outputListeners = new Set<(text: string) => void>();
+  private readonly outputListeners = new Set<(output: TerminalOutput) => void>();
   private readonly outputDecoder = new TextDecoder();
   private readonly consumedWrites = new Set<() => void>();
-  /** TERM-14, TERM-15: where the input starts on the current prompt. */
-  private readonly tracker = new InputTracker();
-  /** The suggestion showing after the cursor; null while none does. */
-  suggestion: Suggestion | null = null;
-  private readonly suggestionListeners = new Set<() => void>();
-  private suggestFrame = 0;
-  private composing = false;
-  /** Input went to the shell and its echo has not come back: the screen does not show it yet. */
-  private awaitingEcho = false;
-  private readonly stopHistory: () => void;
-  /** TERM-16: false once the server refused the exec channel. */
-  private asksServer = true;
-  /** TERM-16: the server names a system that is not asked (HOST-11), through SFTP neither. */
-  private otherSystem = false;
-  private readonly paths = new PathLister(() => this.scheduleSuggestion());
+  private readonly suggest: SessionSuggestions;
+  readonly subscribeSuggestion: (listener: () => void) => () => void;
+  readonly commandHistory: () => readonly string[];
 
   constructor(
     readonly tabId: string,
@@ -234,52 +208,70 @@ export class LiveSession {
       allowProposedApi: true, // search decorations
       scrollOnUserInput: true,
       macOptionIsMeta: true,
+      // xterm takes Shift elsewhere: the drag selects here, not in a program that tracks the mouse.
+      macOptionClickForcesSelection: true,
     });
+    this.finder = new SessionFinder(tabId, this.term);
+    this.search = this.finder.addon;
+    this.suggest = new SessionSuggestions({
+      tabId,
+      term: this.term,
+      history: () => this.history,
+      isConnected: () => this.status === "connected",
+      isOpened: () => this.opened,
+      isDisposed: () => this.disposed,
+      isSsh: () => !this.local && !this.telnet,
+      sessionId: () => this.sessionId,
+      write: (data) => this.write(data),
+    });
+    this.subscribeSuggestion = this.suggest.subscribe;
+    this.commandHistory = this.suggest.commandHistory;
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.search);
     this.term.loadAddon(
       new WebLinksAddon((event, uri) => {
-        // TERM-08: links open on Ctrl+click only, so a stray click while selecting never navigates.
+        // Links open on Ctrl+click only, so a stray click while selecting never navigates.
         if (event.ctrlKey || event.metaKey) void openExternal(uri);
       }),
     );
     this.term.attachCustomKeyEventHandler(this.handleKey);
+    // A program copies with OSC 52 where it cannot reach this computer's clipboard.
+    this.term.parser.registerOscHandler(52, (data) => {
+      const text = osc52Text(data);
+      if (text !== null) void writeClipboard(text).catch(() => toast(t("terminal.clipboardDenied"), "error"));
+      return true;
+    });
     this.term.onData((data) => this.write(data));
     this.term.onBinary((data) => this.writeBinary(data));
     this.term.onResize(() => {
       this.sendResize();
-      this.scheduleSuggestion();
+      this.suggest.schedule();
     });
-    this.term.onWriteParsed(() => {
-      this.awaitingEcho = false;
-      this.scheduleSuggestion();
-    });
-    this.term.onCursorMove(() => this.scheduleSuggestion());
-    this.term.onScroll(() => this.scheduleSuggestion());
-    this.stopHistory = onHistoryChange(() => this.scheduleSuggestion());
+    this.term.onWriteParsed(() => this.suggest.onWriteParsed());
+    this.term.onCursorMove(() => this.suggest.schedule());
+    this.term.onScroll(() => this.suggest.schedule());
   }
 
-  /** Whose command history the tab reads and adds to (TERM-15). */
   private get history() {
     return historyOwner(this.tabId, this.source);
   }
 
-  /** The saved host; null for a quick connection. */
+  get suggestion(): Suggestion | null {
+    return this.suggest.current;
+  }
+
   get hostId(): string | null {
     return this.source.hostId;
   }
 
-  /** What a quick connection connects to (HOST-12); null for a saved host. */
   get target(): QuickTarget | null {
     return this.source.target;
   }
 
-  /** The shell a local tab runs (§7.5); null for an SSH tab. */
   get local(): LocalShell | null {
     return this.source.local ?? null;
   }
 
-  /** What a Telnet tab connects to (§7.6); null for the other tabs. */
   get telnet(): TelnetSource | null {
     return this.source.telnet ?? null;
   }
@@ -290,13 +282,11 @@ export class LiveSession {
 
   /** A quick connection whose target is now a saved host connects as that host from here on. */
   adoptHost(host: HostView) {
-    // The tab's own history goes; the host's history takes over (TERM-15).
+    // The tab's own history goes; the host's history takes over.
     dropTabHistory(this.tabId);
     this.source = { hostId: host.id, target: null };
     useTabs.getState().adoptHost(this.tabId, host.id, host.name);
   }
-
-  // ───────────── DOM attachment (called by the React view) ─────────────
 
   attach(container: HTMLElement) {
     if (this.disposed) return;
@@ -304,19 +294,21 @@ export class LiveSession {
     if (!this.opened) {
       this.term.open(container);
       this.opened = true;
-      // Capture phase: we own pasting so multi-line content can be confirmed first (TERM-04).
+      // Capture phase: we own pasting so multi-line content can be confirmed first.
       this.term.element?.addEventListener("paste", this.onPasteEvent, true);
-      // TERM-14: no suggestion while an input method composes.
-      this.term.textarea?.addEventListener("compositionstart", this.onComposition);
-      this.term.textarea?.addEventListener("compositionend", this.onComposition);
-      void document.fonts?.ready.then(() => this.fitNow());
+      // No suggestion while an input method composes.
+      this.term.textarea?.addEventListener("compositionstart", this.suggest.onComposition);
+      this.term.textarea?.addEventListener("compositionend", this.suggest.onComposition);
+      void document.fonts?.ready.then(() => this.fitWhenActive());
     } else if (this.term.element && this.term.element.parentElement !== container) {
       container.appendChild(this.term.element);
     }
     this.observer?.disconnect();
     this.observer = new ResizeObserver(() => this.scheduleFit());
     this.observer.observe(container);
-    this.fitNow();
+    // Measure before the first connect (attach runs before setActive); later hidden re-attaches wait until shown.
+    if (!this.started || this.active) this.fitNow();
+    else this.needsFit = true;
     if (this.active) this.loadWebgl();
     if (!this.started) void this.start();
   }
@@ -326,18 +318,27 @@ export class LiveSession {
     this.observer?.disconnect();
     this.observer = null;
     this.container = null;
-    window.clearTimeout(this.fitTimer);
+    if (this.fitTimer !== undefined) {
+      window.clearTimeout(this.fitTimer);
+      this.fitTimer = undefined;
+      this.needsFit = true;
+    }
   }
 
-  /** The tab became visible / hidden. Only the visible terminal pays for a WebGL context. */
+  /** Only the visible terminal pays for a WebGL context and reflows on resize. */
   setActive(active: boolean) {
     this.active = active;
     if (this.disposed || !this.opened) return;
     if (active) {
       this.loadWebgl();
-      this.fitNow();
+      if (this.needsFit) this.fitNow();
       this.term.focus();
     } else {
+      if (this.fitTimer !== undefined) {
+        window.clearTimeout(this.fitTimer);
+        this.fitTimer = undefined;
+        this.needsFit = true;
+      }
       this.unloadWebgl();
     }
   }
@@ -349,28 +350,50 @@ export class LiveSession {
   applySettings() {
     if (this.disposed) return;
     Object.assign(this.term.options, terminalOptions(useTermSettings.getState().settings));
-    this.scheduleSuggestion();
-    requestAnimationFrame(() => this.fitNow());
-    // The search addon keeps the colours it drew matches with, so a new scheme redraws them. Searching
-    // again scrolls to a match; the view stays where the user left it.
-    if (this.findQuery && JSON.stringify(this.findColors()) !== this.findDrawn) {
-      const top = this.term.buffer.active.viewportY;
-      this.search.clearDecorations();
-      this.find(this.findQuery, "next", true);
-      this.term.scrollToLine(top);
+    this.suggest.schedule();
+    if (this.active) {
+      requestAnimationFrame(() => this.fitWhenActive());
+    } else {
+      this.needsFit = true;
     }
+    this.finder.redrawOnSchemeChange();
   }
 
   private scheduleFit() {
+    if (!this.active) {
+      this.needsFit = true;
+      return;
+    }
     window.clearTimeout(this.fitTimer);
-    this.fitTimer = window.setTimeout(() => this.fitNow(), 50);
+    this.fitTimer = window.setTimeout(() => {
+      this.fitTimer = undefined;
+      this.fitWhenActive();
+    }, 50);
   }
 
-  /** TERM-03: refit to the container; `onResize` then tells the PTY, only when cols/rows changed. */
+  private fitWhenActive() {
+    if (this.disposed) return;
+    if (!this.active) {
+      this.needsFit = true;
+      return;
+    }
+    this.fitNow();
+  }
+
   fitNow() {
-    if (this.disposed || !this.opened || !this.container?.clientWidth) return;
+    window.clearTimeout(this.fitTimer);
+    this.fitTimer = undefined;
+    if (this.disposed || !this.opened) return;
+    if (!this.container?.clientWidth) {
+      this.needsFit = true;
+      return;
+    }
     const dims = this.fit.proposeDimensions();
-    if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return;
+    if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) {
+      this.needsFit = true;
+      return;
+    }
+    this.needsFit = false;
     if (dims.cols !== this.term.cols || dims.rows !== this.term.rows) this.fit.fit();
   }
 
@@ -393,8 +416,6 @@ export class LiveSession {
     this.webgl?.dispose();
     this.webgl = null;
   }
-
-  // ───────────── connection lifecycle ─────────────
 
   setCredentials(creds: Credentials | null) {
     this.creds = creds;
@@ -422,7 +443,7 @@ export class LiveSession {
     patchInfo(this.tabId, { error: null, errorAt: null, reason: null, latencyMs: null, attempts: this.attempts });
     this.sessionId = null;
     this.pendingSessionId = null;
-    this.tracker.reset();
+    this.suggest.resetPrompt();
     this.term.write("\x1b[?25h"); // show the cursor again (hidden while failed / disconnected)
     this.setStatus("connecting");
     if (this.source.local) {
@@ -439,7 +460,8 @@ export class LiveSession {
     for (let round = 0; ; round++) {
       const sentSize = { cols: this.term.cols, rows: this.term.rows };
       const options = { cols: sentSize.cols, rows: sentSize.rows, password, passphrase };
-      const onFrame = (frame: Uint8Array) => this.onFrame(frame, gen);
+      const credits = new OutputCreditTracker(api);
+      const onFrame = (frame: Uint8Array) => this.onFrame(frame, gen, credits);
       const source = this.source;
       try {
         // A quick connection asks for its password while authenticating (an `ssh://auth-prompt`).
@@ -451,6 +473,7 @@ export class LiveSession {
           void api.ssh_disconnect(sid).catch(() => {});
           return;
         }
+        credits.setSession(sid);
         this.onConnected(sid, sentSize);
         return;
       } catch (e) {
@@ -458,7 +481,7 @@ export class LiveSession {
         const err = toAppError(e);
         const host = hostById(this.hostId);
         if (needsPassword(err) && password === null && host?.auth_kind === "ask" && round < 3) {
-          // SSH-16: the host's connection closed after the tab skipped asking for its password.
+          // The host's connection closed after the tab skipped asking for its password.
           const answer = await askPassword(host);
           if (gen !== this.gen || this.disposed) return;
           if (answer !== null) {
@@ -486,15 +509,16 @@ export class LiveSession {
     }
   }
 
-  /** LOCAL-01: starts the tab's shell in a PTY of the terminal's size. */
   private async startLocal(gen: number, shell: LocalShell) {
     const sentSize = { cols: this.term.cols, rows: this.term.rows };
+    const credits = new OutputCreditTracker(api);
     try {
-      const sid = await api.local_open(shell.id, sentSize, (frame) => this.onFrame(frame, gen));
+      const sid = await api.local_open(shell.id, sentSize, (frame) => this.onFrame(frame, gen, credits));
       if (gen !== this.gen || this.disposed) {
         void api.local_close(sid).catch(() => {});
         return;
       }
+      credits.setSession(sid);
       this.onConnected(sid, sentSize);
     } catch (e) {
       if (gen !== this.gen || this.disposed) return;
@@ -502,10 +526,10 @@ export class LiveSession {
     }
   }
 
-  /** TELNET-02: connects the tab to its Telnet host, or a quick-connect target, with the terminal's size. */
   private async startTelnet(gen: number, telnet: TelnetSource) {
     const sentSize = { cols: this.term.cols, rows: this.term.rows };
-    const onFrame = (frame: Uint8Array) => this.onFrame(frame, gen);
+    const credits = new OutputCreditTracker(api);
+    const onFrame = (frame: Uint8Array) => this.onFrame(frame, gen, credits);
     try {
       const sid =
         telnet.hostId !== null
@@ -515,6 +539,7 @@ export class LiveSession {
         void api.telnet_close(sid).catch(() => {});
         return;
       }
+      credits.setSession(sid);
       this.onConnected(sid, sentSize);
     } catch (e) {
       if (gen !== this.gen || this.disposed) return;
@@ -530,7 +555,7 @@ export class LiveSession {
     bySession.set(sid, this);
     this.setStatus("connected");
     if (!this.local) {
-      // SFTP-05: saves of the tab's edited files that waited for the connection upload.
+      // Saves of the tab's edited files that waited for the connection upload.
       editSessionChanged(this.tabId, sid);
       // A saved host's last connected time and server OS; a quick connection's recent targets.
       if (this.target) void useRecentTargets.getState().load();
@@ -541,51 +566,17 @@ export class LiveSession {
           .catch(() => {});
     }
     this.sendResize(); // the view may have been resized while connecting
-    historyOf(this.history); // TERM-15: read before the first suggestion is needed
-    this.readServerLists(sid);
+    this.suggest.onConnected(sid);
     const early = earlyEvents.get(sid);
     earlyEvents.delete(sid);
     early?.forEach((ev) => this.onState(ev));
     if (this.active && this.status === "connected") this.term.focus();
   }
 
-  /** TERM-16: what an SSH tab's server offers suggestions, read once per connection. */
-  private readServerLists(sid: string) {
-    // The previous connection's: the host may since name another server.
-    dropServerLists(this.tabId);
-    this.paths.connected(null);
-    if (this.local || this.telnet || this.otherSystem) return;
-    if (!this.asksServer) {
-      this.paths.connected(sid);
-      return;
-    }
-    // The answer tells whether the server is one to list paths on as well.
-    api.ssh_suggestions(sid).then(
-      (lists) => {
-        if (this.disposed || sid !== this.sessionId) return;
-        if (lists) {
-          setServerLists(this.tabId, lists);
-          this.paths.connected(sid);
-        } else {
-          this.otherSystem = true;
-        }
-      },
-      (e: unknown) => {
-        if (this.disposed || sid !== this.sessionId) return;
-        // A refusal stays for the tab; a timeout or a lost connection says nothing about the next connection.
-        if (toAppError(e).ssh_kind === "channel") this.asksServer = false;
-        this.paths.connected(sid);
-        this.scheduleSuggestion(); // a path typed while waiting
-      },
-    );
-  }
-
-  /** Whether this tab is connecting as backend session `sid`. */
   connectingAs(sid: string): boolean {
     return this.isConnecting && this.pendingSessionId === sid;
   }
 
-  /** A message the server sent while signing in, printed on a line of its own. */
   printBanner(text: string) {
     const atLineStart = this.term.buffer.active.cursorX === 0;
     this.term.write(`${atLineStart ? "" : "\r\n"}${text.replaceAll("\n", "\r\n")}\r\n`);
@@ -600,7 +591,6 @@ export class LiveSession {
     this.setStatus("failed");
   }
 
-  /** Connection ended (remote closed, network drop, or the user disconnected). */
   private markDisconnected(reason: string | null, weak = false) {
     if (this.status === "disconnected") {
       // A later state event may know better than the bare "closed" frame.
@@ -614,15 +604,15 @@ export class LiveSession {
     patchInfo(this.tabId, { reason });
     this.term.write("\x1b[?25l");
     this.setStatus("disconnected");
-    this.scheduleSuggestion();
+    this.suggest.schedule();
   }
 
   onState(ev: SessionStateEvent) {
     if (this.disposed) return;
     if (ev.latency_ms != null) patchInfo(this.tabId, { latencyMs: ev.latency_ms });
     if (ev.state === "disconnected" || ev.state === "failed") {
-      // LOCAL-01: a shell that exits cleanly closes its tab, as in other terminals; one that fails
-      // stays open with its status, to read what it printed and restart it.
+      // A shell that exits cleanly closes its tab, as in other terminals; one that fails stays open with its
+      // status, to read what it printed and restart it.
       if (this.local && ev.exit_status === 0 && !ev.error && this.lastSessionId === ev.session_id) {
         useTabs.getState().closeTab(this.tabId);
         void this.dispose();
@@ -640,38 +630,74 @@ export class LiveSession {
     return null;
   }
 
-  private onFrame(frame: Uint8Array, gen: number) {
-    if (gen !== this.gen || this.disposed || frame.length === 0) return;
-    switch (frame[0]) {
-      case FRAME_DATA:
-        if (frame.length > 1) {
-          const data = frame.subarray(1);
-          if (this.outputListeners.size > 0) {
-            const text = this.outputDecoder.decode(data, { stream: true });
-            this.outputListeners.forEach((listener) => listener(text));
-          }
-          return new Promise<void>((resolve) => {
-            this.consumedWrites.add(resolve);
-            this.term.write(data, () => {
-              this.consumedWrites.delete(resolve);
-              resolve();
+  private onFrame(frame: Uint8Array, gen: number, credits: OutputCreditTracker) {
+    if (frame.length === 0) return;
+    if (frame[0] === FRAME_SESSION) {
+      const sid = decoder.decode(frame.subarray(1));
+      credits.setSession(sid);
+      if (gen === this.gen && !this.disposed) this.pendingSessionId = sid;
+      return;
+    }
+    if (gen !== this.gen || this.disposed) {
+      // Frames dropped here never reach xterm, so return their credits immediately.
+      if (frame[0] === FRAME_DATA && frame.length > 1) credits.release(frame.length - 1);
+      return;
+    }
+    // `@tauri-apps/api` advances a channel's index only after `onmessage` returns, so an uncaught
+    // throw here stalls every later frame on the tab.
+    try {
+      switch (frame[0]) {
+        case FRAME_DATA:
+          if (frame.length > 1) {
+            const data = frame.subarray(1);
+            const len = data.length;
+            if (this.outputListeners.size > 0) this.emitOutput(this.outputDecoder.decode(data, { stream: true }));
+            return new Promise<void>((resolve) => {
+              const release = () => {
+                if (!this.consumedWrites.delete(release)) return;
+                credits.release(len);
+                resolve();
+              };
+              this.consumedWrites.add(release);
+              try {
+                this.term.write(data, release);
+              } catch {
+                release();
+              }
             });
-          });
+          }
+          break;
+        case FRAME_CLOSED:
+          this.markDisconnected(decoder.decode(frame.subarray(1)).trim() || null, true);
+          break;
+        case FRAME_ERROR:
+          this.term.write(`\r\n\x1b[31m${decoder.decode(frame.subarray(1))}\x1b[0m\r\n`);
+          break;
+        case FRAME_SKIPPED: {
+          const bytes = Number(decoder.decode(frame.subarray(1)));
+          // A character the drop cut would come out as U+FFFD.
+          this.outputDecoder.decode();
+          if (this.outputListeners.size > 0) this.emitOutput({ skipped: bytes });
+          this.term.write(skippedNotice(bytes));
+          break;
         }
-        break;
-      case FRAME_CLOSED:
-        this.markDisconnected(decoder.decode(frame.subarray(1)).trim() || null, true);
-        break;
-      case FRAME_ERROR:
-        this.term.write(`\r\n\x1b[31m${decoder.decode(frame.subarray(1))}\x1b[0m\r\n`);
-        break;
-      case FRAME_SESSION:
-        this.pendingSessionId = decoder.decode(frame.subarray(1));
-        break;
+      }
+    } catch (e) {
+      logOnce(this, e);
     }
   }
 
-  /** Forget the previous backend session id (after a disconnect, before reconnecting or disposing). */
+  /** A listener that throws gets later output all the same, and costs the terminal nothing. */
+  private emitOutput(output: TerminalOutput) {
+    this.outputListeners.forEach((listener) => {
+      try {
+        listener(output);
+      } catch (e) {
+        logOnce(listener, e);
+      }
+    });
+  }
+
   private releaseSession() {
     if (this.lastSessionId) {
       bySession.delete(this.lastSessionId);
@@ -680,7 +706,7 @@ export class LiveSession {
     }
   }
 
-  /** Reconnect in this tab (SSH-07: always user-initiated, never an automatic loop). */
+  /** Always user-initiated, never an automatic loop. */
   async reconnect(collect: () => Promise<Credentials | null>) {
     if (this.disposed || this.isConnecting) return;
     const missing = this.telnet
@@ -706,7 +732,6 @@ export class LiveSession {
     await this.connect(creds);
   }
 
-  /** User-requested disconnect; the tab stays open showing the "reconnect" banner. */
   async disconnect() {
     const sid = this.sessionId;
     if (!sid) return;
@@ -715,7 +740,6 @@ export class LiveSession {
     await this.io.close(sid).catch(() => {});
   }
 
-  /** Close everything: backend session, xterm, listeners. */
   async dispose() {
     if (this.disposed) return;
     this.disposed = true;
@@ -730,11 +754,8 @@ export class LiveSession {
     if (sid) useTransfers.getState().purge(sid);
     this.releaseSession();
     window.clearTimeout(this.fitTimer);
-    cancelAnimationFrame(this.suggestFrame);
-    this.stopHistory();
-    if (!this.history.saved) dropTabHistory(this.tabId);
-    dropServerLists(this.tabId);
-    this.paths.connected(null);
+    this.fitTimer = undefined;
+    this.suggest.dispose();
     this.observer?.disconnect();
     this.term.element?.removeEventListener("paste", this.onPasteEvent, true);
     this.unloadWebgl();
@@ -744,23 +765,16 @@ export class LiveSession {
     await closing;
   }
 
-  // ───────────── input, resize, clipboard ─────────────
-
   private write(data: string) {
-    const sid = this.sessionId;
-    if (!sid || this.status !== "connected") return;
-    // TERM-15: Enter at a prompt adds the command, read from the screen before the shell answers.
-    const { command } = this.tracker.onInput(data, this.term.buffer.active);
-    if (command !== null) addToHistory(this.history, command);
+    let sid = this.status === "connected" ? this.sessionId : null;
+    // ConPTY waits for the answer to its cursor position request before it starts the shell, and xterm
+    // answers once it parses the request, which can be before local_open resolves.
+    if (this.local && this.isConnecting) sid = this.pendingSessionId;
+    if (!sid) return;
+    // Enter at a prompt adds the command, read from the screen before the shell answers.
+    this.suggest.onInput(data);
     void this.io.write(sid, data).catch(() => {});
-    // Until the shell echoes the input, a suggestion read from the screen would be stale: another → would
-    // type the same rest again.
-    this.awaitingEcho = true;
-    if (this.suggestion) {
-      this.suggestion = null;
-      this.suggestionListeners.forEach((listener) => listener());
-    }
-    this.scheduleSuggestion();
+    this.suggest.afterInputSent(data);
   }
 
   /**
@@ -774,7 +788,6 @@ export class LiveSession {
     void this.io.writeBytes(sid, bytes).catch(() => {});
   }
 
-  /** Types `data` into the shell through the same path as the keyboard (AI-13). Rejects when not connected. */
   async sendInput(data: string): Promise<void> {
     const sid = this.sessionId;
     if (!sid || this.status !== "connected") throw toAppError(new Error("the session is not connected"));
@@ -782,8 +795,7 @@ export class LiveSession {
     await this.io.write(sid, data);
   }
 
-  /** Calls `listener` with the output as it arrives, decoded to text (AI-13). Returns the unsubscribe function. */
-  onOutput(listener: (text: string) => void): () => void {
+  onOutput(listener: (output: TerminalOutput) => void): () => void {
     this.outputListeners.add(listener);
     return () => {
       this.outputListeners.delete(listener);
@@ -820,7 +832,6 @@ export class LiveSession {
     }
   }
 
-  /** Paste text as the user's input (bracketed when the remote asked for it), confirming multi-line pastes. */
   async paste(text: string) {
     const trimmed = text.replace(/[\r\n]+$/, "");
     if (!/[\r\n]/.test(trimmed)) text = trimmed;
@@ -849,155 +860,42 @@ export class LiveSession {
     return this.term.modes.mouseTrackingMode !== "none";
   }
 
-  // ───────────── search ─────────────
-
-  /** The find bar's query while it highlights matches, and the colours they were drawn with (JSON). */
-  private findQuery = "";
-  private findDrawn = "";
-
-  private findColors() {
-    return searchColors(resolveScheme(useTermSettings.getState().settings));
-  }
-
   find(query: string, direction: "next" | "prev", incremental = false): boolean {
-    this.findQuery = query;
-    if (!query) {
-      this.search.clearDecorations();
-      return false;
-    }
-    const decorations = this.findColors();
-    this.findDrawn = JSON.stringify(decorations);
-    const options = { incremental, decorations };
-    return direction === "next" ? this.search.findNext(query, options) : this.search.findPrevious(query, options);
+    return this.finder.find(query, direction, incremental);
   }
 
-  /** The find bar closed: drop the highlights. */
   endFind() {
-    this.findQuery = "";
-    this.search.clearDecorations();
+    this.finder.end();
   }
 
   requestFind() {
-    patchInfo(this.tabId, { findTick: getInfo(this.tabId).findTick + 1 });
+    this.finder.request();
   }
 
-  // ───────────── command suggestions (TERM-14) ─────────────
-
-  /** Calls `listener` when the suggestion changes. Returns the unsubscribe function. */
-  subscribeSuggestion = (listener: () => void): (() => void) => {
-    this.suggestionListeners.add(listener);
-    return () => {
-      this.suggestionListeners.delete(listener);
-    };
-  };
-
-  private onComposition = (e: CompositionEvent) => {
-    this.composing = e.type === "compositionstart";
-    this.scheduleSuggestion();
-  };
-
-  private scheduleSuggestion() {
-    if (this.disposed || this.suggestFrame) return;
-    this.suggestFrame = requestAnimationFrame(() => {
-      this.suggestFrame = 0;
-      const next = this.findSuggestion();
-      const now = this.suggestion;
-      if (next?.rest === now?.rest && next?.x === now?.x && next?.y === now?.y) return;
-      this.suggestion = next;
-      this.suggestionListeners.forEach((listener) => listener());
-    });
-  }
-
-  /**
-   * What continues what is typed at a prompt, while one can show: the newest command of the tab's history,
-   * or else of its server's history, or else a command name or a path on the server (TERM-16).
-   */
-  private findSuggestion(): Suggestion | null {
-    if (this.disposed || !this.opened || this.status !== "connected" || this.composing || this.awaitingEcho) {
-      return null;
-    }
-    if (!useTermSettings.getState().settings.suggest_commands) return null;
-    const buf = this.term.buffer.active;
-    if (buf.type === "alternate" || buf.viewportY !== buf.baseY) return null;
-    const typed = this.tracker.typedAtEnd(buf);
-    if (!typed) return null;
-    const server = serverListsOf(this.tabId);
-    const rest =
-      suggestionFor(typed, historyOf(this.history)) ??
-      suggestionFor(typed, server.history) ??
-      commandNameFor(typed, server.commands) ??
-      this.paths.rest(typed);
-    return rest === null ? null : { rest, x: buf.cursorX, y: buf.cursorY };
-  }
-
-  /** The screen cell at column `x`, row `y` of the view, in window coordinates; null before the terminal opens. */
   cellBox(x: number, y: number): CellBox | null {
-    const screen = this.term.element?.querySelector<HTMLElement>(".xterm-screen");
-    if (!screen || !this.term.cols || !this.term.rows) return null;
-    const r = screen.getBoundingClientRect();
-    const width = r.width / this.term.cols;
-    const height = r.height / this.term.rows;
-    return { left: r.left + x * width, top: r.top + y * height, width, height, screenRight: r.right };
+    return this.suggest.cellBox(x, y);
   }
 
-  /** What the list of commands opens with (TERM-14): what is typed and the cursor's cell. */
   listContext(): { typed: string; cursor: CellBox | null } {
-    const buf = this.term.buffer.active;
-    return { typed: this.tracker.typedAtEnd(buf) ?? "", cursor: this.cellBox(buf.cursorX, buf.cursorY) };
+    return this.suggest.listContext();
   }
 
-  /** The commands the list shows (TERM-14, TERM-16), the same list until it changes. */
-  commandHistory = (): readonly string[] => listedHistory(this.tabId, this.history);
-
-  /** Types `command` from the list in place of what is typed, without running it. */
   acceptListed(command: string) {
-    const right = this.term.modes.applicationCursorKeysMode ? "\x1bOC" : "\x1b[C";
-    this.write(this.tracker.clearKeys(this.term.buffer.active, right) + command);
-    this.term.focus();
+    this.suggest.acceptListed(command);
   }
 
-  /** Shift+Delete in the list. */
   removeListed(command: string) {
-    removeFromHistory(this.tabId, this.history, command);
+    this.suggest.removeListed(command);
   }
 
   /**
-   * →, End and Ctrl+→ (⌥→ on macOS) take the suggestion while one shows, and Ctrl+Shift+Space
-   * (⌘⇧Space) opens the list. True when the key was taken.
-   */
-  private suggestionKey(e: KeyboardEvent, mac: boolean): boolean {
-    if (e.isComposing) return false;
-    const down = e.type === "keydown";
-    const listKey =
-      e.code === "Space" && e.shiftKey && !e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
-    if (listKey) {
-      e.preventDefault();
-      if (down && this.status === "connected") {
-        patchInfo(this.tabId, { suggestTick: getInfo(this.tabId).suggestTick + 1 });
-      }
-      return true;
-    }
-    const shown = this.suggestion;
-    if (!shown || (e.key !== "ArrowRight" && e.key !== "End")) return false;
-    const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
-    const word =
-      e.key === "ArrowRight" && !e.shiftKey && !e.metaKey && (mac ? e.altKey && !e.ctrlKey : e.ctrlKey && !e.altKey);
-    if (!plain && !word) return false;
-    e.preventDefault();
-    if (down) this.write(word ? nextWord(shown.rest) : shown.rest);
-    return true;
-  }
-
-  // ───────────── keyboard (WIN-04, WIN-05) ─────────────
-
-  /**
-   * Decides whether xterm handles a key. Returning false leaves the key to the browser / app.
-   * Plain Ctrl+letter always reaches the remote; app shortcuts (Ctrl+Shift+…) never do.
+   * Returning false leaves the key to the browser / app. Plain Ctrl+letter always reaches the remote;
+   * app shortcuts (Ctrl+Shift+…) never do.
    */
   private handleKey = (e: KeyboardEvent): boolean => {
     const platform = useApp.getState().info.platform;
     if (isAppShortcut(e, platform)) return false;
-    if (this.suggestionKey(e, isMac(platform))) return false;
+    if (this.suggest.handleKey(e, isMac(platform))) return false;
     const down = e.type === "keydown";
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
@@ -1023,7 +921,7 @@ export class LiveSession {
 
     if (e.ctrlKey && !e.altKey && !e.metaKey) {
       if (key === "c" && !e.shiftKey) {
-        // With a selection Ctrl+C copies; otherwise it is ^C for the remote (WIN-05).
+        // With a selection Ctrl+C copies; otherwise it is ^C for the remote.
         if (!this.term.hasSelection()) return true;
         if (down) void this.copySelection(true);
         return false;
@@ -1044,7 +942,7 @@ export class LiveSession {
         return false;
       }
     }
-    if (key === "Insert" && e.shiftKey && !e.ctrlKey && !e.altKey) return false; // Shift+Insert pastes
+    if (key === "Insert" && e.shiftKey && !e.ctrlKey && !e.altKey) return false;
     return true;
   };
 }

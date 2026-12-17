@@ -31,9 +31,9 @@ between your devices, and puts an AI assistant beside each terminal.
   leaves, so a leaked Worker, D1 database, or even the whole Cloudflare account
   exposes only ciphertext.
 - **Local first.** Everything works offline, and sync is optional.
-- **Windows first.** A custom title bar with Snap Layouts, Mica, Segoe UI and
-  Cascadia fonts, and Windows input methods. Each release also has Linux
-  packages and an experimental macOS build.
+- **At home on every platform.** Windows gets Snap Layouts, Mica, and Windows
+  Hello, macOS gets its traffic lights and Touch ID, and Linux gets a rounded
+  window that still snaps and tiles. Every release ships for all three.
 
 ## Features
 
@@ -45,10 +45,12 @@ between your devices, and puts an AI assistant beside each terminal.
   proxies, plus `~/.ssh/config` import and ProxyJump for SSH. Type
   `ssh user@host` or `telnet host` in the search box to connect without saving
   a host.
-- **Coding agents**: Claude Code, Codex, and scripts run commands and copy
-  files on your saved hosts with the `hatoba` command, while passwords and keys
-  stay in Hatoba. The [hatoba-cli skill](skills/hatoba-cli/SKILL.md) shows
-  agents how.
+- **Coding agents**: Claude Code, Codex, DeepSeek Harness, and scripts run
+  commands and copy files on your saved hosts with the `hatoba` command, while
+  passwords and keys stay in Hatoba. The
+  [hatoba-cli skill](skills/hatoba-cli/SKILL.md) shows agents how, and
+  [hatoba-agent-plugin](packaging/agent-plugin/README.md) adds it to Claude
+  Code, Codex, and DeepSeek Harness as a plugin.
 - **Resource usage**: the CPU, memory, disks, and network of every saved host,
   read over SSH with nothing to install on the servers.
 - **Terminal**: tabs, truecolor, CJK input methods, search, and clickable
@@ -58,8 +60,9 @@ between your devices, and puts an AI assistant beside each terminal.
   download, and remote files edited in your own editor, uploaded on every save.
 - **Port forwarding**: local, remote, and SOCKS forwards that can start with
   the connection or run without a terminal.
-- **Authentication**: passwords, Ed25519, ECDSA, and RSA keys, ssh-agent, and
-  2FA, with OpenSSH, PEM, and PuTTY key import and key generation.
+- **Authentication**: passwords, Ed25519, ECDSA, RSA, and post-quantum ML-DSA
+  hybrid keys, ssh-agent, and 2FA, with OpenSSH, PEM, and PuTTY key import and
+  key generation.
 - **Security**: host key verification, a master password with a recovery code,
   and auto-lock.
 - **Sync**: incremental sync between your devices, with conflicts you can
@@ -73,14 +76,20 @@ The [documentation](https://hatoba.fog.moe/docs/) covers each one in detail.
 
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDBoMTF2MTFIMHpNMTMgMGgxMXYxMUgxM3pNMCAxM2gxMXYxMUgxM3oiLz48L3N2Zz4=)](https://hatoba.fog.moe/download/#windows)
 [![Download for Linux](https://img.shields.io/badge/Download-Linux%20x64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://hatoba.fog.moe/download/#linux)
-[![Download for macOS](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon%20%28experimental%29-000000?style=for-the-badge&logo=apple&logoColor=white)](https://hatoba.fog.moe/download/#macos)
+[![Download for macOS](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white)](https://hatoba.fog.moe/download/#macos)
 
 The [download page](https://hatoba.fog.moe/download/) offers the newest
 release for your system, with its checksums and install steps, and
 [Releases](https://github.com/scarletkc/Hatoba/releases) has every version.
 
-Package managers can install and update it too. On Windows, from the Extras
-bucket of [Scoop](https://scoop.sh):
+Package managers can install and update it too. On Windows, with
+[winget](https://learn.microsoft.com/windows/package-manager/winget/):
+
+```powershell
+winget install ScarletKc.Hatoba
+```
+
+Or from the Extras bucket of [Scoop](https://scoop.sh):
 
 ```powershell
 scoop bucket add extras
@@ -132,8 +141,8 @@ connecting Hatoba, and covers upgrades, resets, and backups.
 
 - [User documentation](https://hatoba.fog.moe/docs/): hosts, the terminal, SFTP, keys and the vault, sync, the AI assistant, and troubleshooting
 - [Deploy the sync Worker](workers/sync/README.md): deployment, upgrades, resets, and backups
-- [Architecture and requirements](docs/hatoba-spec.md): architecture, security model, data formats, the sync protocol and Worker API, and requirements
-- [AI assistant architecture and requirements](docs/ai-assistant.md): providers, tools, permission modes, history, skills, MCP servers, and memory
+- [Architecture and requirements](docs/hatoba-spec.md): core principles, security model, data formats, the sync protocol and Worker API, and scope
+- [AI assistant architecture and requirements](docs/ai-assistant.md): the assistant's security rules, permission modes, and stored formats
 - [Development guide](docs/development.md): building, running, and testing
 - [Contributing](CONTRIBUTING.md): issues, branches, commits, and pull requests
 - [Security policy](SECURITY.md): reporting a vulnerability privately

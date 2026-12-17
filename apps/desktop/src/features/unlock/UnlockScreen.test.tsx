@@ -4,14 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/i18n";
 import type { VaultStatus } from "@/ipc/types";
 
-vi.mock("@/app/TitleBar", () => ({ WindowChrome: () => null }));
+vi.mock("@/app/WindowChrome", () => ({ WindowChrome: () => null }));
 
-/** What the screen asked the backend for, and how the PIN answers. */
 const backend = vi.hoisted(() => ({
   calls: [] as string[],
   status: null as unknown,
   pinError: null as unknown,
   biometricError: null as unknown,
+  enterError: null as unknown,
 }));
 vi.mock("@/ipc/api", async (importActual) => ({
   ...(await importActual<typeof import("@/ipc/api")>()),
@@ -33,7 +33,13 @@ vi.mock("@/ipc/api", async (importActual) => ({
     },
   },
 }));
-vi.mock("@/app/boot", () => ({ enterUnlocked: async () => void backend.calls.push("unlocked") }));
+vi.mock("@/app/boot", () => ({
+  enterUnlocked: async () => {
+    backend.calls.push("unlocked");
+    if (backend.enterError) throw backend.enterError;
+  },
+}));
+vi.mock("@/app/parts", () => ({ workspace: { preload: () => void backend.calls.push("preload") } }));
 // The app store follows the system theme from its first import; jsdom has no matchMedia.
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
@@ -52,10 +58,10 @@ afterEach(() => {
   backend.status = null;
   backend.pinError = null;
   backend.biometricError = null;
+  backend.enterError = null;
   vi.restoreAllMocks();
 });
 
-/** A locked vault with these unlock methods. */
 function locked(status: Partial<VaultStatus>, lockReason: "manual" | "idle" | "sleep" | null = null) {
   const vault = {
     state: "locked",
@@ -68,13 +74,11 @@ function locked(status: Partial<VaultStatus>, lockReason: "manual" | "idle" | "s
   useApp.setState({ vault, lockReason });
 }
 
-/** The window in front, as when the user is at it. */
 function focused(on = true) {
   vi.spyOn(document, "hasFocus").mockReturnValue(on);
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 }
 
-/** Types into the field the way React sees it. */
 function type(field: HTMLInputElement, value: string) {
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
@@ -110,6 +114,43 @@ function show() {
   return { field, reveal };
 }
 
+describe("loading the workspace", () => {
+  it("starts with the master password, before the vault opens", async () => {
+    locked({});
+    show();
+    type(field(), "correct horse");
+    await submit();
+    expect(backend.calls).toEqual(["preload", "password", "unlocked"]);
+  });
+
+  it("starts with Windows Hello, also when it is cancelled", async () => {
+    focused();
+    locked({ biometric_enabled: true });
+    await act(async () => void show());
+    expect(backend.calls).toEqual(["preload", "hello"]);
+  });
+
+  it("stays ready for the next unlock when the vault locks while the workspace loads", async () => {
+    locked({});
+    backend.enterError = { code: "cancelled", detail: "locked" };
+    show();
+    type(field(), "correct horse");
+    await submit();
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe("");
+    backend.enterError = null;
+    type(field(), "correct horse");
+    await submit();
+    expect(backend.calls).toEqual(["preload", "password", "unlocked", "preload", "password", "unlocked"]);
+  });
+
+  it("waits for an unlock: the lock screen alone loads nothing", () => {
+    locked({});
+    show();
+    type(field(), "correct horse");
+    expect(backend.calls).toEqual([]);
+  });
+});
+
 describe("PIN unlock", () => {
   it("asks for the PIN while it can unlock, and for the master password on request", async () => {
     locked({ pin_unlock: true });
@@ -118,7 +159,7 @@ describe("PIN unlock", () => {
     expect(link("vault.unlock.forgot")).toBeUndefined();
     type(field(), "2468");
     await submit();
-    expect(backend.calls).toEqual(["pin:2468", "unlocked"]);
+    expect(backend.calls).toEqual(["preload", "pin:2468", "unlocked"]);
 
     act(() => link("vault.unlock.usePassword")!.click());
     expect(field().getAttribute("aria-label")).toBe(t("vault.unlock.field"));
@@ -181,6 +222,20 @@ describe("Windows Hello on its own", () => {
     await fire("pointerdown");
     expect(hello()).toBe(0);
     await fire("focus");
+    expect(hello()).toBe(1);
+  });
+
+  it("asks when the window shows again after it took the focus hidden", async () => {
+    focused();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    locked({ biometric_enabled: true }, "manual");
+    await act(async () => void show());
+    await fire("focus");
+    expect(hello()).toBe(0);
+    visibility.mockReturnValue("visible");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     expect(hello()).toBe(1);
   });
 

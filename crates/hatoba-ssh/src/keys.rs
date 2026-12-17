@@ -1,9 +1,4 @@
-//! Private key import, generation and fingerprints (KEY-01, KEY-02, WIN-09).
-//!
-//! Supported input formats: OpenSSH (plain or encrypted), PEM (PKCS#1 RSA,
-//! SEC1 EC, PKCS#8, encrypted PKCS#8, legacy `Proc-Type: 4,ENCRYPTED`
-//! PKCS#1/SEC1 with AES-CBC) and PuTTY `.ppk` v2/v3. Everything but OpenSSH
-//! input is re-encoded as an unencrypted OpenSSH private key.
+//! Everything but OpenSSH input is re-encoded as an unencrypted OpenSSH private key.
 
 use std::fmt;
 
@@ -15,67 +10,54 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::error::SshError;
 use crate::ppk;
 
-/// Key family, serialized as `"ed25519" | "ecdsa" | "rsa"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum KeyAlgorithm {
-    /// Ed25519.
     Ed25519,
-    /// ECDSA (NIST P-256 / P-384 / P-521).
     Ecdsa,
-    /// RSA.
     Rsa,
+    Mldsa44Ed25519,
+    Mldsa87P384,
 }
 
-/// Which kind of key [`generate_key`] should create.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerateKind {
-    /// Ed25519 (recommended).
     Ed25519,
-    /// RSA with a 4096-bit modulus (slow to generate).
+    /// Slow to generate.
     Rsa4096,
+    Mldsa44Ed25519,
 }
 
-/// Why a private key could not be parsed. Drives the messages for KEY-01.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
-    /// The text is not a private key format this crate understands.
     #[error("unsupported key format")]
     UnsupportedFormat,
-    /// The key is encrypted and no passphrase was supplied.
     #[error("the key is encrypted and needs a passphrase")]
     PassphraseRequired,
-    /// A passphrase was supplied but it does not decrypt the key.
     #[error("wrong passphrase")]
     WrongPassphrase,
-    /// The key (or cipher/KDF) uses an algorithm that is not supported.
     #[error("unsupported key algorithm: {0}")]
     UnsupportedAlgorithm(String),
-    /// The data looks like a key of a known format but is corrupt.
     #[error("invalid key: {0}")]
     Invalid(String),
 }
 
-/// A validated private key plus the metadata the vault stores about it.
 #[derive(Clone)]
 pub struct ParsedKey {
-    /// Key family.
     pub algorithm: KeyAlgorithm,
-    /// Key size in bits (256 for Ed25519, curve size for ECDSA, modulus size for RSA).
+    /// Key size in bits as `ssh-keygen -l` prints it: 256 for Ed25519, the curve size for ECDSA,
+    /// the modulus size for RSA, 512 for MLDSA44-Ed25519 and 640 for MLDSA87-P384.
     pub bits: u32,
     /// OpenSSH private key PEM. For OpenSSH input this is the original text
     /// (possibly passphrase-encrypted, see `encrypted`); for every other
     /// format it is the re-encoded, unencrypted key.
     pub openssh_private: Zeroizing<String>,
-    /// Whether `openssh_private` still needs the passphrase.
     pub encrypted: bool,
-    /// `ssh-ed25519 AAAA... comment`
     pub public_openssh: String,
-    /// `SHA256:...` fingerprint (unpadded base64, same as `ssh-keygen -l`).
     pub fingerprint: String,
-    /// Comment stored in the key (may be empty).
     pub comment: String,
 }
 
@@ -93,12 +75,10 @@ impl fmt::Debug for ParsedKey {
     }
 }
 
-/// How the input text is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
     OpenSsh,
     Ppk,
-    /// PKCS#1 / SEC1 / PKCS#8 PEM, possibly encrypted.
     Pem {
         legacy_encrypted: bool,
         pkcs8_encrypted: bool,
@@ -132,13 +112,10 @@ fn detect(text: &str) -> Result<Format, KeyError> {
     }
 }
 
-/// An empty passphrase is treated as "no passphrase".
 fn normalize_passphrase(passphrase: Option<&str>) -> Option<&str> {
     passphrase.filter(|p| !p.is_empty())
 }
 
-/// Decodes any supported private key text. Returns the key and whether the
-/// input was passphrase-protected.
 fn decode(text: &str, passphrase: Option<&str>) -> Result<(PrivateKey, Format, bool), KeyError> {
     let passphrase = normalize_passphrase(passphrase);
     let format = detect(text)?;
@@ -205,8 +182,6 @@ fn map_russh_key_error(e: russh::keys::Error, encrypted: bool) -> KeyError {
     }
 }
 
-/// Decrypts a legacy OpenSSL-style encrypted PEM (`Proc-Type: 4,ENCRYPTED` /
-/// `DEK-Info`) and returns the same PEM without the encryption headers.
 fn decrypt_legacy_pem(text: &str, passphrase: &str) -> Result<Zeroizing<String>, KeyError> {
     use aes::cipher::block_padding::Pkcs7;
     use aes::cipher::{BlockModeDecrypt, KeyIvInit};
@@ -314,7 +289,6 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, KeyError> {
         .collect()
 }
 
-/// Family and size of a decoded key, or [`KeyError::UnsupportedAlgorithm`].
 fn describe(key: &PrivateKey) -> Result<(KeyAlgorithm, u32), KeyError> {
     match key.algorithm() {
         Algorithm::Ed25519 => Ok((KeyAlgorithm::Ed25519, 256)),
@@ -335,6 +309,9 @@ fn describe(key: &PrivateKey) -> Result<(KeyAlgorithm, u32), KeyError> {
                 .unwrap_or(0);
             Ok((KeyAlgorithm::Rsa, bits))
         }
+        // The sizes `ssh-keygen -l` prints for these hybrids.
+        Algorithm::MlDsa44Ed25519 => Ok((KeyAlgorithm::Mldsa44Ed25519, 512)),
+        Algorithm::MlDsa87P384 => Ok((KeyAlgorithm::Mldsa87P384, 640)),
         other => Err(KeyError::UnsupportedAlgorithm(other.to_string())),
     }
 }
@@ -359,11 +336,7 @@ fn build_parsed(
     })
 }
 
-/// Parses a private key in any supported format.
-///
-/// `passphrase` is required for encrypted keys; an empty string counts as
-/// "none". Errors tell the user what to fix: [`KeyError::PassphraseRequired`],
-/// [`KeyError::WrongPassphrase`], [`KeyError::UnsupportedFormat`], ...
+/// `passphrase` is required for encrypted keys; an empty string counts as "none".
 pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<ParsedKey, KeyError> {
     let (key, format, was_encrypted) = decode(text, passphrase)?;
     if format == Format::OpenSsh {
@@ -383,16 +356,38 @@ pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<ParsedK
     build_parsed(&key, pem, false)
 }
 
-/// Loads the key used to authenticate a connection (any supported format).
-pub(crate) fn load_for_auth(text: &str, passphrase: Option<&str>) -> Result<PrivateKey, KeyError> {
-    decode(text, passphrase).map(|(key, ..)| key)
+/// Loads a private key for SSH authentication, offloading passphrase KDF/decryption
+/// (bcrypt-pbkdf, Argon2, PBKDF2/scrypt) to a blocking thread so async workers stay free.
+pub(crate) async fn load_for_auth(
+    text: &str,
+    passphrase: Option<&str>,
+) -> Result<PrivateKey, SshError> {
+    // Without a passphrase `decode` stops at `PassphraseRequired` before any KDF runs, so this
+    // inline call is cheap and only an encrypted key goes to the blocking thread.
+    match decode(text, None) {
+        Err(KeyError::PassphraseRequired) => {}
+        other => return Ok(other?.0),
+    }
+    let pw = Zeroizing::new(
+        normalize_passphrase(passphrase)
+            .ok_or(KeyError::PassphraseRequired)?
+            .to_owned(),
+    );
+    let raw = Zeroizing::new(text.to_owned());
+    run_blocking(move || decode(raw.as_str(), Some(pw.as_str())).map(|(key, ..)| key)).await
 }
 
-/// Generates a new key pair (KEY-02). RSA 4096 can take seconds to minutes;
-/// call from `spawn_blocking`.
-///
-/// With a passphrase the private key is encrypted (AES-256-CTR, bcrypt-pbkdf)
-/// and [`ParsedKey::encrypted`] is `true`.
+async fn run_blocking<F>(f: F) -> Result<PrivateKey, SshError>
+where
+    F: FnOnce() -> Result<PrivateKey, KeyError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| SshError::other(format!("key decryption task failed: {e}")))?
+        .map_err(SshError::from)
+}
+
+/// RSA 4096 can take seconds to minutes; call from `spawn_blocking`.
 pub fn generate_key(
     kind: GenerateKind,
     comment: &str,
@@ -408,6 +403,8 @@ pub fn generate_key(
             PrivateKey::new(KeypairData::from(pair), "")
                 .map_err(|e| KeyError::Invalid(e.to_string()))?
         }
+        GenerateKind::Mldsa44Ed25519 => PrivateKey::random(&mut rng, Algorithm::MlDsa44Ed25519)
+            .map_err(|e| KeyError::Invalid(e.to_string()))?,
     };
     key.set_comment(comment);
 
@@ -426,15 +423,12 @@ pub fn generate_key(
     build_parsed(&key, pem, passphrase.is_some())
 }
 
-/// SHA-256 fingerprint (`SHA256:...`, unpadded base64) of a public key given
-/// either as an OpenSSH line (`ssh-ed25519 AAAA... comment`) or as the bare
-/// base64 blob. Returns an empty string if the input is not a valid key blob;
-/// use [`try_fingerprint_sha256`] to detect that.
+/// Returns an empty string if the input is not a valid key blob; use [`try_fingerprint_sha256`] to
+/// detect that.
 pub fn fingerprint_sha256(public_openssh_line_or_blob: &str) -> String {
     try_fingerprint_sha256(public_openssh_line_or_blob).unwrap_or_default()
 }
 
-/// Fallible variant of [`fingerprint_sha256`].
 pub fn try_fingerprint_sha256(public_openssh_line_or_blob: &str) -> Result<String, KeyError> {
     let mut tokens = public_openssh_line_or_blob.split_whitespace();
     let first = tokens.next().ok_or(KeyError::UnsupportedFormat)?;
@@ -452,4 +446,89 @@ pub fn try_fingerprint_sha256(public_openssh_line_or_blob: &str) -> Result<Strin
     }
     let digest = Sha256::digest(&blob);
     Ok(format!("SHA256:{}", STANDARD_NO_PAD.encode(digest)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::error::SshErrorKind;
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/keys")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    fn fixture_pass() -> String {
+        fixture("pass.txt").trim().to_owned()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn encrypted_keys_decrypt_off_async_worker_thread() {
+        let pass = fixture_pass();
+        for name in ["ed25519_enc", "ed25519_v3_enc.ppk"] {
+            let text = fixture(name);
+            let expected = parse_private_key(&text, Some(&pass)).unwrap().fingerprint;
+
+            // On a single-threaded runtime, `probe` can only run before `decrypt_done` is set
+            // if `load_for_auth` actually suspends at `spawn_blocking` instead of blocking the
+            // worker thread synchronously.
+            let decrypt_done = Arc::new(AtomicBool::new(false));
+            let saw_in_flight = Arc::new(AtomicBool::new(false));
+            let d = Arc::clone(&decrypt_done);
+            let s = Arc::clone(&saw_in_flight);
+            let probe = tokio::spawn(async move {
+                if !d.load(Ordering::SeqCst) {
+                    s.store(true, Ordering::SeqCst);
+                }
+            });
+
+            let key = load_for_auth(&text, Some(&pass)).await.unwrap();
+            decrypt_done.store(true, Ordering::SeqCst);
+            probe.await.unwrap();
+
+            assert!(
+                saw_in_flight.load(Ordering::SeqCst),
+                "{name} decryption blocked the async worker thread"
+            );
+            assert_eq!(key.fingerprint(HashAlg::Sha256).to_string(), expected);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn load_for_auth_handles_unencrypted_pem_and_error_cases() {
+        let plain = fixture("ed25519");
+        let expected = parse_private_key(&plain, None).unwrap().fingerprint;
+        let key = load_for_auth(&plain, None).await.unwrap();
+        assert_eq!(key.fingerprint(HashAlg::Sha256).to_string(), expected);
+
+        let pass = fixture_pass();
+        for name in ["ed25519_pkcs8_enc", "rsa_pkcs1_enc"] {
+            let text = fixture(name);
+            let expected = parse_private_key(&text, Some(&pass)).unwrap().fingerprint;
+            let key = load_for_auth(&text, Some(&pass)).await.unwrap();
+            assert_eq!(key.fingerprint(HashAlg::Sha256).to_string(), expected);
+        }
+
+        let enc = fixture("ed25519_enc");
+        let missing = load_for_auth(&enc, None).await.unwrap_err();
+        assert_eq!(missing.kind, SshErrorKind::KeyParse);
+        assert_eq!(missing.message, KeyError::PassphraseRequired.to_string());
+
+        let empty = load_for_auth(&enc, Some("")).await.unwrap_err();
+        assert_eq!(empty.kind, SshErrorKind::KeyParse);
+        assert_eq!(empty.message, KeyError::PassphraseRequired.to_string());
+
+        let wrong = load_for_auth(&enc, Some("wrong-passphrase"))
+            .await
+            .unwrap_err();
+        assert_eq!(wrong.kind, SshErrorKind::KeyParse);
+        assert_eq!(wrong.message, KeyError::WrongPassphrase.to_string());
+    }
 }

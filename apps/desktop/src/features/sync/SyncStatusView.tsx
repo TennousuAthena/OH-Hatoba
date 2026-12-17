@@ -30,7 +30,6 @@ import { countsLine, deviceIcon, isStale, refreshSyncStatus, type T } from "./sy
 import { UpgradeDialog } from "./UpgradeDialog";
 import s from "./Sync.module.css";
 
-/** Icon, tint and copy for each sync state; titles reuse the rail's Sync strings. */
 function present(t: T, st: SyncStatus) {
   if (st.state === "syncing")
     return {
@@ -62,7 +61,7 @@ function present(t: T, st: SyncStatus) {
     return {
       icon: "cloud-warning",
       color: "var(--orange)",
-      title: t(st.worker_update?.kind === "app_required" ? "sync.footer.appUpdate" : "sync.footer.workerUpdate"),
+      title: t(st.worker?.update?.kind === "app_required" ? "sync.footer.appUpdate" : "sync.footer.workerUpdate"),
       sub: st.pending > 0 ? t("sync.footer.paused_sub", { n: st.pending }) : t("sync.footer.paused_sub_none"),
     };
   const last = st.last_synced_at
@@ -86,8 +85,11 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
   const syncing = status.state === "syncing" || busy;
   // The Worker version "Update Worker" deploys; the dialog stays open after the notice goes.
   const [upgradeTo, setUpgradeTo] = useState<string | null>(null);
+  const { worker } = status;
+  // The notice carries "Update Worker" until it is dismissed; then the version's row does.
+  const dismissedUpdate = worker?.update?.dismissed ? worker.update.bundled : null;
 
-  // §6.7 Upgrades: the Worker's version is read again whenever this page opens.
+  // The Worker's version is read again whenever this page opens.
   useEffect(() => {
     void api.sync_check_worker().catch(() => {});
   }, []);
@@ -139,7 +141,9 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
 
           {status.state === "auth_failed" && <ReloginForm />}
 
-          {status.worker_update && <WorkerUpdateNotice update={status.worker_update} onUpdate={setUpgradeTo} />}
+          {worker?.update && !worker.update.dismissed && (
+            <WorkerUpdateNotice version={worker.version} update={worker.update} onUpdate={setUpgradeTo} />
+          )}
           {upgradeTo && <UpgradeDialog bundled={upgradeTo} onClose={() => setUpgradeTo(null)} />}
 
           {status.conflicts > 0 && status.state !== "syncing" && (
@@ -164,6 +168,14 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
                   <RowValue mono>{status.endpoint}</RowValue>
                 </Row>
               )}
+              {worker && (
+                <Row label={t("sync.row.workerVersion")}>
+                  <RowValue>{worker.version}</RowValue>
+                  {dismissedUpdate && (
+                    <LinkButton onClick={() => setUpgradeTo(dismissedUpdate)}>{t("sync.wu.update")}</LinkButton>
+                  )}
+                </Row>
+              )}
               {status.database && (
                 <Row label={t("sync.row.database")}>
                   <RowValue>{status.database}</RowValue>
@@ -183,8 +195,15 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
   );
 }
 
-/** §6.7 Upgrades: "Worker update available" (dismissible), "Worker update required", or a Worker that needs a newer Hatoba. */
-function WorkerUpdateNotice({ update, onUpdate }: { update: WorkerUpdate; onUpdate: (bundled: string) => void }) {
+function WorkerUpdateNotice({
+  version,
+  update,
+  onUpdate,
+}: {
+  version: string;
+  update: WorkerUpdate;
+  onUpdate: (bundled: string) => void;
+}) {
   const t = useT();
   const openSettings = useApp((st) => st.openSettings);
   const { bundled } = update;
@@ -200,10 +219,10 @@ function WorkerUpdateNotice({ update, onUpdate }: { update: WorkerUpdate; onUpda
 
   const text =
     update.kind === "available"
-      ? t("sync.wu.available", { version: update.version, bundled: bundled ?? "" })
+      ? t("sync.wu.available", { version, bundled: bundled ?? "" })
       : update.kind === "required"
-        ? t("sync.wu.required", { version: update.version })
-        : t("sync.wu.app", { version: update.version });
+        ? t("sync.wu.required", { version })
+        : t("sync.wu.app", { version });
 
   return (
     <div className={cx(s.banner, available && s.bannerInfo)} role="status">
@@ -225,7 +244,6 @@ function WorkerUpdateNotice({ update, onUpdate }: { update: WorkerUpdate; onUpda
   );
 }
 
-/** §6.3: an item too large to sync stays pending; names it and what to shorten. */
 function TooLargeNotice({ item }: { item: TooLargeItem }) {
   const t = useT();
   const navigate = useApp((st) => st.navigate);

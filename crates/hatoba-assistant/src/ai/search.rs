@@ -1,14 +1,10 @@
-//! The search tools on the tab's host (AI-48, AI-49): `glob` and `grep` over an exec channel of
-//! the tab's connection. The patterns and the results are in `hatoba_ai::search`, the scripts in
-//! `hatoba_ssh::remote_search`.
-
 use std::future::Future;
 use std::time::Duration;
 
 use super::conn::Conn;
 use hatoba_ai::entry::ToolStatus;
 use hatoba_ai::search::{self, Found, MAX_OUTPUT_BYTES, Search};
-use hatoba_ai::tools::{self, GlobArgs, GrepArgs, GrepOutput};
+use hatoba_ai::tools::{BuiltinTool, GlobArgs, GrepArgs, GrepOutput};
 use hatoba_ssh::remote_search::{GrepMode, GrepQuery, RemoteSearchError, Scope, SearchOutput};
 use tokio_util::sync::CancellationToken;
 
@@ -18,19 +14,16 @@ use super::parse;
 /// How long a search may take, here and on the host, which ends it should the channel stay open.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A call of a search tool, with its arguments.
 pub(super) enum SearchJob {
     Grep(GrepArgs),
     Glob(GlobArgs),
 }
 
 impl SearchJob {
-    /// `Some` for a search tool's name: its arguments, or the message for arguments that do not
-    /// parse.
-    pub(super) fn parse(name: &str, arguments: &str) -> Option<Result<Self, String>> {
-        Some(match name {
-            tools::GREP => parse(arguments).map(Self::Grep),
-            tools::GLOB => parse(arguments).map(Self::Glob),
+    pub(super) fn parse(tool: BuiltinTool, arguments: &str) -> Option<Result<Self, String>> {
+        Some(match tool {
+            BuiltinTool::Grep => parse(arguments).map(Self::Grep),
+            BuiltinTool::Glob => parse(arguments).map(Self::Glob),
             _ => return None,
         })
     }
@@ -59,8 +52,8 @@ pub(super) async fn run(
 }
 
 async fn search(session: &Conn, mut job: SearchJob) -> Result<String, String> {
-    // On Windows itself a glob takes `\` between directories, as its paths do (§7.5); Windows
-    // names have no `*` or `?` to escape.
+    // On Windows itself a glob takes `\` between directories, as its paths do; Windows names
+    // have no `*` or `?` to escape.
     if session.windows_paths() {
         match &mut job {
             SearchJob::Glob(args) => args.pattern = args.pattern.replace('\\', "/"),
@@ -76,7 +69,7 @@ async fn search(session: &Conn, mut job: SearchJob) -> Result<String, String> {
             let target = Search::glob(args.path.as_deref(), &args.pattern)?;
             let out = within(
                 &target,
-                tools::GLOB,
+                BuiltinTool::Glob,
                 None,
                 session.glob(&scope(&target), MAX_OUTPUT_BYTES, TIMEOUT),
             )
@@ -106,7 +99,7 @@ async fn search(session: &Conn, mut job: SearchJob) -> Result<String, String> {
             };
             let out = within(
                 &target,
-                tools::GREP,
+                BuiltinTool::Grep,
                 pattern.extended.as_ref().err().copied(),
                 session.grep(&query, MAX_OUTPUT_BYTES, TIMEOUT),
             )
@@ -135,11 +128,9 @@ fn found(out: &SearchOutput) -> Found<'_> {
     }
 }
 
-/// The search's output within [`TIMEOUT`], or the message for the model. `rg_only` says what
-/// only `rg` can run, for grep.
 async fn within(
     target: &Search,
-    tool: &str,
+    tool: BuiltinTool,
     rg_only: Option<&str>,
     search: impl Future<Output = Result<SearchOutput, RemoteSearchError>>,
 ) -> Result<SearchOutput, String> {
@@ -149,7 +140,7 @@ async fn within(
         Err(_) => Err(format!(
             "The search did not finish within 30 seconds, so Hatoba closed its channel. Search a \
              smaller directory, or narrow it with {}.",
-            if tool == tools::GREP {
+            if tool == BuiltinTool::Grep {
                 "glob"
             } else {
                 "a pattern that names the directories to search"
@@ -158,10 +149,9 @@ async fn within(
     }
 }
 
-/// The message for the model when a search did not run.
 fn describe(
     target: &Search,
-    tool: &str,
+    tool: BuiltinTool,
     rg_only: Option<&str>,
     error: RemoteSearchError,
 ) -> String {
@@ -186,7 +176,8 @@ fn describe(
         RemoteSearchError::PermissionDenied => format!(
             "Permission denied: the user this tab is logged in as cannot read {path}. {tool} \
              never uses sudo. To go on, use send_input to run the search with sudo in the \
-             terminal's shell, where the user can enter a password, or ask the user."
+             terminal's shell, where the user can enter a password, or ask the user.",
+            tool = tool.name()
         ),
         RemoteSearchError::BadPattern { rg: true, message } => {
             format!("rg on the host refused the pattern, so nothing was searched: {message}.")
@@ -213,14 +204,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jobs_parse_by_name() {
-        assert!(SearchJob::parse(tools::READ_FILE, "{}").is_none());
+    fn jobs_parse_by_tool() {
+        assert!(SearchJob::parse(BuiltinTool::ReadFile, "{}").is_none());
         assert!(matches!(
-            SearchJob::parse(tools::GREP, r#"{"pattern":"x","path":"/etc"}"#),
+            SearchJob::parse(BuiltinTool::Grep, r#"{"pattern":"x","path":"/etc"}"#),
             Some(Ok(SearchJob::Grep(GrepArgs { .. })))
         ));
         assert!(matches!(
-            SearchJob::parse(tools::GLOB, ""),
+            SearchJob::parse(BuiltinTool::Glob, ""),
             Some(Err(message)) if message.starts_with("The arguments are not valid")
         ));
     }
@@ -231,7 +222,7 @@ mod tests {
         assert_eq!(
             describe(
                 &at("/etc", "x/*"),
-                tools::GLOB,
+                BuiltinTool::Glob,
                 None,
                 RemoteSearchError::NotFound
             ),
@@ -240,7 +231,7 @@ mod tests {
         assert!(
             describe(
                 &at("/root", ""),
-                tools::GREP,
+                BuiltinTool::Grep,
                 None,
                 RemoteSearchError::PermissionDenied
             )
@@ -248,7 +239,7 @@ mod tests {
         );
         let bad = describe(
             &at("~", ""),
-            tools::GREP,
+            BuiltinTool::Grep,
             None,
             RemoteSearchError::BadPattern {
                 rg: false,
@@ -258,7 +249,7 @@ mod tests {
         assert!(bad.contains("refused the pattern as Hatoba translated it, so nothing was"));
         let file = describe(
             &at("/etc/hosts", "conf.d/*"),
-            tools::GLOB,
+            BuiltinTool::Glob,
             None,
             RemoteSearchError::NotDirectory("/etc/hosts".into()),
         );
@@ -267,7 +258,7 @@ mod tests {
         assert_eq!(
             describe(
                 &at("~", ""),
-                tools::GREP,
+                BuiltinTool::Grep,
                 multiline,
                 RemoteSearchError::NeedsRg
             ),

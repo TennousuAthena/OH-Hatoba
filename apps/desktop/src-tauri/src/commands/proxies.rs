@@ -1,30 +1,19 @@
-//! Saved SOCKS5 and HTTP proxies, and the default proxy of this device (SSH-13).
-
 use crate::host::{AppHandle, State};
-use hatoba_core::model::{HostProxy, Item, Proxy, ProxyKind as CoreKind};
+use hatoba_core::model::{HostProxy, Item, Proxy};
 use hatoba_core::vault::Vault;
 use zeroize::Zeroizing;
 
-use crate::convert::proxy_view;
+use crate::convert::{proxy_view, proxy_views};
 use crate::dto::{LocalPrefs, ProxyInput, ProxyKind, ProxyView};
 use crate::error::{AppError, AppResult};
-use crate::state::AppState;
+use crate::state::{AppState, blocking};
 use crate::sync;
 
 /// The longest SOCKS5 username or password (RFC 1929); HTTP proxies get the same limit.
 pub(crate) const MAX_CREDENTIAL_BYTES: usize = 255;
 
-pub fn core_kind(kind: ProxyKind) -> CoreKind {
-    match kind {
-        ProxyKind::Socks5 => CoreKind::Socks5,
-        ProxyKind::Http => CoreKind::Http,
-    }
-}
-
-/// The id of this device's default proxy, from the device-local preferences.
 pub fn device_default(vault: &Vault) -> Option<String> {
-    let json = vault.local_prefs().ok().flatten()?;
-    LocalPrefs::from_stored(&json).default_proxy_id
+    crate::prefs::read(vault).ok()?.default_proxy_id
 }
 
 fn find_proxy(vault: &Vault, id: &str) -> AppResult<Proxy> {
@@ -35,8 +24,7 @@ fn find_proxy(vault: &Vault, id: &str) -> AppResult<Proxy> {
         .ok_or_else(|| AppError::not_found("proxy"))
 }
 
-/// Validates the proxy form and builds the stored model. `None` as the password keeps the
-/// saved one (as HOST-08 does for hosts); an empty one removes it.
+/// `None` as the password keeps the saved one; an empty one removes it.
 pub fn proxy_from_input(input: &ProxyInput, existing: Option<&Proxy>) -> AppResult<Proxy> {
     let bad = |c: char| c.is_whitespace() || c.is_control();
     let name = input.name.trim();
@@ -96,7 +84,7 @@ pub fn proxy_from_input(input: &ProxyInput, existing: Option<&Proxy>) -> AppResu
     }
     Ok(Proxy {
         name: name.to_owned(),
-        kind: core_kind(input.kind),
+        kind: input.kind.into(),
         address: address.to_owned(),
         port: input.port,
         username: username.to_owned(),
@@ -107,52 +95,50 @@ pub fn proxy_from_input(input: &ProxyInput, existing: Option<&Proxy>) -> AppResu
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn proxies_list(state: State<'_, AppState>) -> AppResult<Vec<ProxyView>> {
-    state.with_unlocked(|v| {
-        let mut proxies: Vec<ProxyView> = v
-            .proxies()
-            .iter()
-            .map(|(id, p)| proxy_view(id, p, v))
-            .collect();
-        proxies.sort_by_cached_key(|p| p.name.to_lowercase());
-        Ok(proxies)
-    })
+pub async fn proxies_list(state: State<'_, AppState>) -> AppResult<Vec<ProxyView>> {
+    state
+        .with_unlocked_blocking(|v| {
+            let mut proxies = proxy_views(v);
+            proxies.sort_by_cached_key(|p| p.name.to_lowercase());
+            Ok(proxies)
+        })
+        .await
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn proxy_save(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    input: ProxyInput,
-) -> AppResult<ProxyView> {
-    let view = state.with_unlocked(|v| {
-        let existing = match &input.id {
-            Some(id) => Some(find_proxy(v, id)?),
-            None => None,
-        };
-        let proxy = proxy_from_input(&input, existing.as_ref())?;
-        let id = v.put(input.id.as_deref(), Item::Proxy(proxy))?;
-        Ok(proxy_view(&id, &find_proxy(v, &id)?, v))
-    })?;
-    sync::local_change(&app);
-    crate::app_proxy::refresh(&app);
-    Ok(view)
+pub async fn proxy_save(app: AppHandle, input: ProxyInput) -> AppResult<ProxyView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let existing = match &input.id {
+                Some(id) => Some(find_proxy(v, id)?),
+                None => None,
+            };
+            let proxy = proxy_from_input(&input, existing.as_ref())?;
+            let id = v.put(input.id.as_deref(), Item::Proxy(proxy))?;
+            Ok(proxy_view(&id, &find_proxy(v, &id)?, v))
+        })?;
+        sync::local_change(&app);
+        crate::app_proxy::refresh(&app);
+        Ok(view)
+    })
+    .await
 }
 
 /// Hosts that named the proxy go back to the device default; this device stops using it as its
 /// default and for its own connections.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn proxy_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.with_unlocked(|v| remove(v, &id))?;
-    sync::local_change(&app);
-    crate::app_proxy::refresh(&app);
-    Ok(())
+pub async fn proxy_delete(app: AppHandle, id: String) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| remove(v, &id))?;
+        sync::local_change(&app);
+        crate::app_proxy::refresh(&app);
+        Ok(())
+    })
+    .await
 }
 
-/// Deletes a proxy. Hosts that used it go back to the device default, and this device stops
-/// using it as its default and for its own connections.
 fn remove(v: &mut Vault, id: &str) -> AppResult<()> {
     find_proxy(v, id)?;
     for (host_id, mut host) in v.hosts() {
@@ -215,7 +201,7 @@ mod tests {
         );
         assert_eq!(proxy.password.as_str(), "pw");
 
-        // HOST-08: no password in the input keeps the saved one; an empty one removes it.
+        // No password in the input keeps the saved one; an empty one removes it.
         let kept =
             proxy_from_input(&input(ProxyKind::Socks5, "alice", None), Some(&proxy)).unwrap();
         assert_eq!(kept.password.as_str(), "pw");
@@ -252,7 +238,6 @@ mod tests {
     #[test]
     fn deleting_a_proxy_resets_the_hosts_and_the_device_proxies() {
         let mut v = Vault::open_in_memory().unwrap();
-        // The master password is made up for each run.
         v.create_with_params(&hatoba_core::new_id(), KdfParams::for_tests())
             .unwrap();
         assert_eq!(device_default(&v), None);
@@ -285,7 +270,6 @@ mod tests {
         assert_eq!(proxy_of(&uses), HostProxy::DeviceDefault);
         assert_eq!(proxy_of(&keeps).proxy_id(), Some(other.as_str()));
         assert_eq!(device_default(&v), None);
-        // The other prefs stay.
         let prefs = LocalPrefs::from_stored(&v.local_prefs().unwrap().unwrap());
         assert_eq!(prefs.app_proxy_id, None);
         assert_eq!(prefs.language, crate::dto::Language::Ja);

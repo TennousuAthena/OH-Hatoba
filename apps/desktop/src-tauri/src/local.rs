@@ -1,54 +1,70 @@
-//! Local terminal tabs (spec §7.5): the shells of this computer, each in a PTY, by session id.
 //! Their ids are UUIDv7 like the SSH sessions', so one id never names both.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use hatoba_local::LocalSession;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
+use crate::terminal::{OutputCredits, SessionRegistry};
 
-#[derive(Default)]
-pub struct LocalManager {
-    sessions: Mutex<HashMap<String, Arc<LocalSession>>>,
+pub struct LocalLive {
+    pub session: Arc<LocalSession>,
+    pub credits: Arc<OutputCredits>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-impl LocalManager {
-    pub fn insert(&self, id: String, session: Arc<LocalSession>) {
-        lock(&self.sessions).insert(id, session);
-    }
-
-    pub fn get(&self, id: &str) -> AppResult<Arc<LocalSession>> {
-        lock(&self.sessions)
-            .get(id)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("session"))
-    }
-
-    /// The session with `id`, when one is open.
-    pub fn find(&self, id: &str) -> Option<Arc<LocalSession>> {
-        lock(&self.sessions).get(id).cloned()
-    }
-
-    /// Removes the session only if it is still the given instance.
-    pub fn remove_if_same(&self, id: &str, live: &Arc<LocalSession>) {
-        let mut sessions = lock(&self.sessions);
-        if sessions.get(id).is_some_and(|s| Arc::ptr_eq(s, live)) {
-            sessions.remove(id);
+impl LocalLive {
+    pub fn new(session: Arc<LocalSession>) -> Self {
+        Self {
+            session,
+            credits: Arc::new(OutputCredits::new()),
         }
     }
 
-    pub fn take(&self, id: &str) -> Option<Arc<LocalSession>> {
-        lock(&self.sessions).remove(id)
+    pub fn close(&self) {
+        self.credits.close();
+        self.session.close();
     }
 
-    /// SEC-03 "lock disconnects sessions", and quitting: takes every session out, by id.
-    pub fn take_all(&self) -> Vec<(String, Arc<LocalSession>)> {
-        lock(&self.sessions).drain().collect()
+    pub fn is_closed(&self) -> bool {
+        self.session.is_closed()
+    }
+}
+
+pub struct LocalManager {
+    sessions: SessionRegistry<LocalLive>,
+}
+
+impl Default for LocalManager {
+    fn default() -> Self {
+        Self {
+            sessions: SessionRegistry::new(|live| live.credits.close()),
+        }
+    }
+}
+
+impl LocalManager {
+    pub fn insert(&self, id: String, live: Arc<LocalLive>) {
+        self.sessions.insert(id, live);
+    }
+
+    pub fn get(&self, id: &str) -> AppResult<Arc<LocalLive>> {
+        self.sessions.get(id)
+    }
+
+    pub fn find(&self, id: &str) -> Option<Arc<LocalLive>> {
+        self.sessions.find(id)
+    }
+
+    pub fn remove_if_same(&self, id: &str, live: &Arc<LocalLive>) {
+        self.sessions.remove_if_same(id, live);
+    }
+
+    pub fn take(&self, id: &str) -> Option<Arc<LocalLive>> {
+        self.sessions.take(id)
+    }
+
+    pub fn take_all(&self) -> Vec<(String, Arc<LocalLive>)> {
+        self.sessions.take_all()
     }
 }
 

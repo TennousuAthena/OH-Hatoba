@@ -1,7 +1,6 @@
 import { isTauri, isHarmonyOS } from "@/ipc/api";
 import { hostService } from "@/lib/hostServices";
 
-/** Clipboard access: the Tauri plugin in the app, the async clipboard API in a browser. */
 export async function writeClipboard(text: string): Promise<void> {
   if (isHarmonyOS()) return hostService("clipboard_write", { text });
   if (isTauri()) {
@@ -21,7 +20,7 @@ export async function readClipboard(): Promise<string> {
   return navigator.clipboard.readText();
 }
 
-/** TERM-08: open a clicked link in the system browser. Only http(s) links are ever opened. */
+/** Only http(s) links are ever opened. */
 export async function openExternal(uri: string): Promise<void> {
   if (!/^https?:\/\//i.test(uri)) return;
   if (isHarmonyOS()) return hostService("open_url", { url: uri });

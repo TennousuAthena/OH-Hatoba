@@ -21,8 +21,8 @@ describe("HarmonyOS transport", () => {
     const port = new Port();
     const bridge = new HostBridge(port as unknown as MessagePort);
     const api = await createHarmonyApi(bridge);
-    const result = api.host_set_favorite("h1", true);
-    expect(port.messages[0]).toMatchObject({ command: "host_set_favorite", args: { id: "h1", favorite: true } });
+    const result = api.hosts_set_favorite(["h1"], true);
+    expect(port.messages[0]).toMatchObject({ command: "hosts_set_favorite", args: { ids: ["h1"], favorite: true } });
     port.reply(null);
     await expect(result).resolves.toBeNull();
     const missing = api.host_get("gone");

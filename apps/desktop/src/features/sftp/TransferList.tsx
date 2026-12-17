@@ -5,7 +5,6 @@ import { cx } from "@/lib/cx";
 import { formatProgress, useTransfers, type TransferItem } from "@/session/transfers";
 import s from "./TransferList.module.css";
 
-/** The "Transfers" section at the bottom of the SFTP panel (SFTP-02). */
 export function TransferList({ sessionId }: { sessionId: string }) {
   const t = useT();
   const all = useTransfers((st) => st.items);
@@ -23,10 +22,14 @@ export function TransferList({ sessionId }: { sessionId: string }) {
 
 function TransferRow({ item }: { item: TransferItem }) {
   const t = useT();
-  const running = item.state === "running";
+  const running = item.state === "running" || item.state === "waiting";
   const failed = item.state === "failed";
   const pct =
-    item.state === "done" ? 100 : item.total > 0 ? Math.min(100, Math.floor((item.bytes / item.total) * 100)) : 0;
+    item.state === "done"
+      ? 100
+      : item.total > 0
+        ? Math.max(0, Math.min(100, Math.floor((item.bytes / item.total) * 100)))
+        : 0;
 
   const eta = () => {
     const sec = Math.ceil((item.total - item.bytes) / item.bytes_per_sec);
@@ -38,6 +41,7 @@ function TransferRow({ item }: { item: TransferItem }) {
   let line: string;
   if (failed) line = item.error ?? "";
   else if (item.state === "cancelled") line = t("sftp.transferCancelled");
+  else if (item.state === "waiting") line = t("sftp.transferWaiting");
   else if (item.state === "done") line = `${t("sftp.transferDone")} · ${formatBytes(item.total)}`;
   else {
     const parts = [formatProgress(item.bytes, item.total)];
@@ -71,7 +75,7 @@ function TransferRow({ item }: { item: TransferItem }) {
         />
       </div>
       <div className={s.track} role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-        <div className={cx(s.fill, failed && s.fillFailed)} style={{ width: `${pct}%` }} />
+        <div className={cx(s.fill, failed && s.fillFailed)} style={{ transform: `translateX(${pct - 100}%)` }} />
       </div>
       <div className={cx(s.line, failed && s.lineFailed)} title={failed ? line : undefined}>
         {line}

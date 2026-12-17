@@ -23,7 +23,7 @@ function fieldEntries(field: TextField, t: (key: MessageKey) => string, platform
   const selected = start !== null && end !== null ? field.value.slice(start, end) : "";
   const editable = !field.readOnly && !field.disabled;
   const secret = field.type === "password";
-  // Choosing an item takes the focus to the menu: put it and the selection back before editing.
+  // The clipboard answers later, by when the focus may be elsewhere: put it and the selection back before editing.
   const restore = () => {
     field.focus();
     if (start !== null && end !== null) field.setSelectionRange(start, end);
@@ -77,11 +77,6 @@ async function paste(field: TextField, restore: () => void) {
   if (field.dispatchEvent(event)) document.execCommand("insertText", false, text);
 }
 
-/**
- * Right-click where the app shows no menu of its own: Cut, Copy, Paste and Select All in a text
- * field, Copy on selected text, and nothing elsewhere, instead of the web view's menu with Back,
- * Reload and Inspect. In development builds, Shift+right-click still opens the web view's menu.
- */
 export function ContextMenuHost({ platform }: { platform: Platform }) {
   const t = useT();
   const locked = useOverlaysLocked();

@@ -1,6 +1,4 @@
-//! Live SSH sessions, host-key verification (SSH-04) and interactive prompts (SSH-08).
-
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,12 +6,12 @@ use std::time::Duration;
 use crate::host::AppHandle;
 use crate::host::Event;
 use async_trait::async_trait;
-use hatoba_core::model::{Host, HostAuth, HostProxy, Item, KnownHost, ProxyKind as CoreProxyKind};
+use hatoba_core::model::{Host, HostAuth, HostProxy, Item, KnownHost};
 use hatoba_core::vault::Vault;
 use hatoba_ssh::{
     AuthMethod, Banner, BannerWait, ConnectConfig, HostKeyInfo, HostKeyVerifier, JumpHop,
-    KeyboardInteractive, PromptRequest, ProxyConfig, ProxyKind, SftpClient, ShellHandle,
-    SshSession, StatsHandle, target_label,
+    KeyboardInteractive, PromptRequest, ProxyConfig, SftpClient, ShellHandle, SshSession,
+    StatsHandle, target_label,
 };
 use tokio::sync::{OnceCell, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -23,37 +21,36 @@ use crate::dto::{
     AuthBanner, AuthPrompt, AuthPromptClosed, AuthPromptField, HostKeyPrompt, HostKeyPromptKind,
 };
 use crate::error::{AppError, AppResult, SshErrorKind};
-use crate::state::{AppState, now_ms, state};
+use crate::host_chain::{ChainStop, first_hop, walk_jumps};
+use crate::state::{AppState, MutexExt, now_ms, state};
+use crate::terminal::{OutputCredits, SessionRegistry};
 use crate::{connection, sync};
 
-/// How long a host-key or 2FA prompt may stay unanswered before the connection gives up.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub struct LiveSession {
     pub session: SshSession,
     pub shell: ShellHandle,
+    pub credits: Arc<OutputCredits>,
     link: Link,
     pub sftp: OnceCell<SftpClient>,
-    /// Resource usage sampling while the terminal shows it (TERM-12), with the id of its start.
+    /// Resource usage sampling while the terminal shows it, with the id of its start.
     stats: Mutex<Option<(u64, StatsHandle)>>,
 }
 
-/// What a terminal's shell runs on.
 enum Link {
-    /// A quick connection's own connection (HOST-12), which closes with the tab.
+    /// A quick connection's own connection, which closes with the tab.
     Own,
-    /// SSH-16: the saved host's connection, shared with its other tabs and its forwards, until the
-    /// tab leaves it.
+    /// The saved host's connection, shared with its other tabs and its forwards, until the tab
+    /// leaves it.
     Shared(Mutex<Option<connection::Tab>>),
 }
 
 impl LiveSession {
-    /// A terminal on its own connection.
     pub fn own(session: SshSession, shell: ShellHandle) -> Self {
         Self::with(session, shell, Link::Own)
     }
 
-    /// A terminal on the saved host's shared connection.
     pub fn shared(tab: connection::Tab, shell: ShellHandle) -> Self {
         let session = tab.connection().session.clone();
         Self::with(session, shell, Link::Shared(Mutex::new(Some(tab))))
@@ -63,6 +60,7 @@ impl LiveSession {
         Self {
             session,
             shell,
+            credits: Arc::new(OutputCredits::new()),
             link,
             sftp: OnceCell::new(),
             stats: Mutex::new(None),
@@ -72,130 +70,128 @@ impl LiveSession {
     /// Keeps the sampling started as `id` in place of an earlier one, which stops. Starts can
     /// finish out of order: one that a later start already replaced is dropped, and so stops.
     pub fn set_stats(&self, id: u64, handle: StatsHandle) {
-        let mut stats = lock(&self.stats);
+        let mut stats = self.stats.lock_unpoisoned();
         if stats.as_ref().is_none_or(|(current, _)| *current < id) {
             *stats = Some((id, handle));
         }
     }
 
-    /// Stops the sampling started as `id`, unless a later one replaced it.
     pub fn stop_stats(&self, id: u64) {
-        let mut stats = lock(&self.stats);
+        let mut stats = self.stats.lock_unpoisoned();
         if stats.as_ref().is_some_and(|(current, _)| *current == id) {
             *stats = None;
         }
     }
 
-    /// Stops sampling and closes the shell and SFTP, which ends the tab's transfers. Its own
-    /// connection closes too; a shared one closes once nothing else is left on it.
     pub async fn close(&self) {
-        lock(&self.stats).take();
+        self.credits.close();
+        self.stats.lock_unpoisoned().take();
         if let Some(sftp) = self.sftp.get() {
             sftp.close().await;
         }
         self.shell.close().await;
         match &self.link {
             Link::Own => self.session.disconnect().await,
-            Link::Shared(tab) => drop(lock(tab).take()),
+            Link::Shared(tab) => drop(tab.lock_unpoisoned().take()),
         }
     }
 }
 
-#[derive(Default)]
 pub struct SshManager {
-    sessions: Mutex<HashMap<String, Arc<LiveSession>>>,
+    sessions: SessionRegistry<LiveSession>,
     hostkey_waiters: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     auth_waiters: Mutex<HashMap<String, oneshot::Sender<Option<Vec<String>>>>>,
     transfers: Mutex<HashMap<String, CancellationToken>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
+impl Default for SshManager {
+    fn default() -> Self {
+        Self {
+            sessions: SessionRegistry::new(|live| live.credits.close()),
+            hostkey_waiters: Mutex::new(HashMap::new()),
+            auth_waiters: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 impl SshManager {
     pub fn insert(&self, id: String, session: Arc<LiveSession>) {
-        lock(&self.sessions).insert(id, session);
+        self.sessions.insert(id, session);
     }
 
     pub fn get(&self, id: &str) -> AppResult<Arc<LiveSession>> {
-        lock(&self.sessions)
-            .get(id)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("session"))
+        self.sessions.get(id)
+    }
+
+    pub fn find(&self, id: &str) -> Option<Arc<LiveSession>> {
+        self.sessions.find(id)
     }
 
     /// Removes the session only if it is still the given instance (a reconnect may have replaced
     /// it). `false` when something else removed it first.
     pub fn remove_if_same(&self, id: &str, live: &Arc<LiveSession>) -> bool {
-        let mut sessions = lock(&self.sessions);
-        if sessions.get(id).is_some_and(|s| Arc::ptr_eq(s, live)) {
-            sessions.remove(id);
-            true
-        } else {
-            false
-        }
+        self.sessions.remove_if_same(id, live)
     }
 
     pub fn take(&self, id: &str) -> Option<Arc<LiveSession>> {
-        lock(&self.sessions).remove(id)
+        self.sessions.take(id)
     }
 
-    /// SEC-03 "lock disconnects sessions": takes every session out, by id, for the lock to close.
     pub fn take_all(&self) -> Vec<(String, Arc<LiveSession>)> {
-        lock(&self.sessions).drain().collect()
+        self.sessions.take_all()
     }
 
     pub fn answer_hostkey(&self, request_id: &str, accept: bool) {
-        if let Some(tx) = lock(&self.hostkey_waiters).remove(request_id) {
+        if let Some(tx) = self.hostkey_waiters.lock_unpoisoned().remove(request_id) {
             let _ = tx.send(accept);
         }
     }
 
     pub fn answer_auth(&self, request_id: &str, answers: Option<Vec<String>>) {
-        if let Some(tx) = lock(&self.auth_waiters).remove(request_id) {
+        if let Some(tx) = self.auth_waiters.lock_unpoisoned().remove(request_id) {
             let _ = tx.send(answers);
         }
     }
 
     pub fn add_transfer(&self, id: String, token: CancellationToken) {
-        lock(&self.transfers).insert(id, token);
+        self.transfers.lock_unpoisoned().insert(id, token);
     }
 
     pub fn finish_transfer(&self, id: &str) {
-        lock(&self.transfers).remove(id);
+        self.transfers.lock_unpoisoned().remove(id);
     }
 
     pub fn cancel_transfer(&self, id: &str) {
-        if let Some(token) = lock(&self.transfers).get(id) {
+        if let Some(token) = self.transfers.lock_unpoisoned().get(id) {
             token.cancel();
         }
     }
 }
 
-/// One-shot credentials for this connection only (SSH-03); never stored.
+/// One-shot credentials for this connection only; never stored.
 #[derive(Default)]
 pub struct Overrides {
     pub password: Option<Zeroizing<String>>,
     pub passphrase: Option<Zeroizing<String>>,
     /// Without a password given or saved, the host signs in as quick connect does: with the
-    /// server's keyboard-interactive prompts, or a password asked once (`hatoba exec`, HOST-15).
+    /// server's keyboard-interactive prompts, or a password asked once (`hatoba exec`).
     pub ask_password: bool,
 }
 
-/// What a connection asks the user in the window: to check a host key (SSH-04), or to answer the
-/// server's prompts (SSH-08). `target` is `host:port`, or `user@host:port` when it is known.
+/// What a connection asks the user in the window: to check a host key, or to answer the server's
+/// prompts. `target` is `host:port`, or `user@host:port` when it is known.
 pub enum Asking {
     HostKey { target: String },
     SignIn { target: String },
 }
 
 /// Called before each question a connection puts to the user, for someone who waits on it
-/// elsewhere (HOST-15).
+/// elsewhere.
 pub type OnAsk = Arc<dyn Fn(Asking) + Send + Sync>;
 
 /// Shows the text of a message the server sent while signing in, where the connection's output
-/// goes: the `hatoba` command prints it as `ssh` does (HOST-15).
+/// goes: the `hatoba` command prints it as `ssh` does.
 pub type OnBanner = Arc<dyn Fn(&str) + Send + Sync>;
 
 fn auth_method(
@@ -256,8 +252,7 @@ fn hop_target(host: &Host) -> (String, u16, String) {
     (host.address.clone(), host.port, host.username.clone())
 }
 
-/// The proxy a connection whose first hop chose `choice` goes through (SSH-13). A proxy that was
-/// deleted fails the connection instead of connecting around it.
+/// A proxy that was deleted fails the connection instead of connecting around it.
 pub fn resolve_proxy(vault: &Vault, choice: &HostProxy) -> AppResult<Option<ProxyConfig>> {
     let (id, missing) = match choice {
         HostProxy::Direct => return Ok(None),
@@ -272,10 +267,7 @@ pub fn resolve_proxy(vault: &Vault, choice: &HostProxy) -> AppResult<Option<Prox
         .and_then(Item::as_proxy)
         .ok_or_else(|| AppError::ssh(SshErrorKind::ProxyMissing, missing))?;
     Ok(Some(ProxyConfig {
-        kind: match proxy.kind {
-            CoreProxyKind::Socks5 => ProxyKind::Socks5,
-            CoreProxyKind::Http => ProxyKind::Http,
-        },
+        kind: crate::dto::ProxyKind::from(proxy.kind).into(),
         host: proxy.address.clone(),
         port: proxy.port,
         username: proxy.username.clone(),
@@ -283,52 +275,19 @@ pub fn resolve_proxy(vault: &Vault, choice: &HostProxy) -> AppResult<Option<Prox
     }))
 }
 
-/// The first hop of a connection to `host`: its outermost jump host, or the host itself without
-/// one. A broken jump chain ends where it breaks.
-pub fn first_hop<'a>(vault: &'a Vault, host: &'a Host) -> &'a Host {
-    let mut first = host;
-    let mut seen = HashSet::new();
-    while let Some(jump) = first
-        .jump_host_id
-        .as_deref()
-        .filter(|id| seen.insert(id.to_owned()) && seen.len() <= 8)
-        .and_then(|id| vault.get(id).and_then(Item::as_host))
-    {
-        first = jump;
-    }
-    first
-}
-
-/// The proxy of a connection to `host`: the choice of its first hop.
 pub fn connection_proxy(vault: &Vault, host: &Host) -> AppResult<Option<ProxyConfig>> {
     resolve_proxy(vault, &first_hop(vault, host).proxy)
 }
 
-/// Builds the connection config for `host`, resolving its ProxyJump chain (SSH-10) and the
-/// proxy of the first hop (SSH-13).
 pub fn build_config(
     vault: &Vault,
     host: &Host,
     self_id: Option<&str>,
     overrides: Option<&Overrides>,
 ) -> AppResult<ConnectConfig> {
-    let mut chain: Vec<JumpHop> = Vec::new();
-    let mut seen: HashSet<String> = self_id.into_iter().map(str::to_owned).collect();
-    let mut next = host.jump_host_id.clone();
-    // The first hop is the last jump host reached, or the host itself.
-    let mut first_proxy = &host.proxy;
-    while let Some(jump_id) = next {
-        if !seen.insert(jump_id.clone()) || chain.len() >= 8 {
-            return Err(AppError::invalid(
-                "jump_host_id",
-                "the jump host chain loops",
-            ));
-        }
-        let jump = vault
-            .get(&jump_id)
-            .and_then(Item::as_host)
-            .ok_or_else(|| AppError::invalid("jump_host_id", "jump host not found"))?;
-        first_proxy = &jump.proxy;
+    let walked = walk_jumps(vault, host, self_id);
+    let mut chain = Vec::with_capacity(walked.jumps.len());
+    for (_, jump) in &walked.jumps {
         let (h, p, u) = hop_target(jump);
         chain.push(JumpHop {
             host: h,
@@ -337,8 +296,21 @@ pub fn build_config(
             auth: auth_method(vault, jump, None, true)?,
             agent_sockets: Vec::new(),
         });
-        next = jump.jump_host_id.clone();
     }
+    match walked.stopped {
+        Some(ChainStop::LoopOrDepth) => {
+            return Err(AppError::invalid(
+                "jump_host_id",
+                "the jump host chain loops",
+            ));
+        }
+        Some(ChainStop::MissingJump) => {
+            return Err(AppError::invalid("jump_host_id", "jump host not found"));
+        }
+        None => {}
+    }
+    // The first hop is the last jump host reached, or the host itself.
+    let first_proxy = walked.jumps.last().map_or(&host.proxy, |(_, j)| &j.proxy);
     chain.reverse(); // outermost hop first
     let (h, p, u) = hop_target(host);
     let mut cfg = ConnectConfig::new(h, p, u, auth_method(vault, host, overrides, false)?);
@@ -347,7 +319,6 @@ pub fn build_config(
     Ok(cfg)
 }
 
-/// TOFU host-key check backed by the synced `known_host` items (SSH-04).
 pub struct Verifier {
     pub app: AppHandle,
     pub session_id: Option<String>,
@@ -431,7 +402,11 @@ impl HostKeyVerifier for Verifier {
         let (kind, previous) = host_key_status(&known, key);
         let request_id = uuid::Uuid::now_v7().to_string();
         let (tx, rx) = oneshot::channel();
-        lock(&state.ssh.hostkey_waiters).insert(request_id.clone(), tx);
+        state
+            .ssh
+            .hostkey_waiters
+            .lock_unpoisoned()
+            .insert(request_id.clone(), tx);
         let prompt = HostKeyPrompt {
             request_id: request_id.clone(),
             session_id: self.session_id.clone(),
@@ -452,11 +427,19 @@ impl HostKeyVerifier for Verifier {
             on_ask(Asking::HostKey { target });
         }
         if prompt.emit(&self.app).is_err() {
-            lock(&state.ssh.hostkey_waiters).remove(&request_id);
+            state
+                .ssh
+                .hostkey_waiters
+                .lock_unpoisoned()
+                .remove(&request_id);
             return false;
         }
         let accepted = matches!(tokio::time::timeout(PROMPT_TIMEOUT, rx).await, Ok(Ok(true)));
-        lock(&state.ssh.hostkey_waiters).remove(&request_id);
+        state
+            .ssh
+            .hostkey_waiters
+            .lock_unpoisoned()
+            .remove(&request_id);
         if accepted {
             let saved = state.with_unlocked(|v| save_host_key(v, host, port, key));
             match saved {
@@ -468,12 +451,10 @@ impl HostKeyVerifier for Verifier {
     }
 }
 
-/// keyboard-interactive / 2FA prompts relayed to the WebView (SSH-08), and the server's banners.
 pub struct Interactive {
     pub app: AppHandle,
     pub session_id: Option<String>,
     pub on_ask: Option<OnAsk>,
-    /// Shows the banners instead of the window.
     pub on_banner: Option<OnBanner>,
 }
 
@@ -482,7 +463,11 @@ impl KeyboardInteractive for Interactive {
     async fn respond(&self, request: PromptRequest) -> Option<Vec<Zeroizing<String>>> {
         let request_id = uuid::Uuid::now_v7().to_string();
         let (tx, rx) = oneshot::channel();
-        lock(&state(&self.app).ssh.auth_waiters).insert(request_id.clone(), tx);
+        state(&self.app)
+            .ssh
+            .auth_waiters
+            .lock_unpoisoned()
+            .insert(request_id.clone(), tx);
         let _open = OpenPrompt {
             app: self.app.clone(),
             request_id: request_id.clone(),
@@ -537,7 +522,11 @@ impl KeyboardInteractive for Interactive {
         }
         let request_id = uuid::Uuid::now_v7().to_string();
         let (tx, rx) = oneshot::channel();
-        lock(&state(&self.app).ssh.auth_waiters).insert(request_id.clone(), tx);
+        state(&self.app)
+            .ssh
+            .auth_waiters
+            .lock_unpoisoned()
+            .insert(request_id.clone(), tx);
         let open = OpenPrompt {
             app: self.app.clone(),
             request_id: request_id.clone(),
@@ -557,8 +546,8 @@ impl KeyboardInteractive for Interactive {
 }
 
 /// Asks in the window for the sudo password of `target` (`user@host:port`) on the saved host
-/// `name`, for `hatoba exec --sudo` or `hatoba cp --sudo` (HOST-15); `wrong` says the last one
-/// given was wrong. `None` when the user cancels, or gives no answer within [`PROMPT_TIMEOUT`].
+/// `name`, for `hatoba exec --sudo` or `hatoba cp --sudo`; `wrong` says the last one given was
+/// wrong. `None` when the user cancels, or gives no answer within [`PROMPT_TIMEOUT`].
 pub async fn ask_sudo_password(
     app: &AppHandle,
     name: &str,
@@ -567,7 +556,11 @@ pub async fn ask_sudo_password(
 ) -> Option<Zeroizing<String>> {
     let request_id = uuid::Uuid::now_v7().to_string();
     let (tx, rx) = oneshot::channel();
-    lock(&state(app).ssh.auth_waiters).insert(request_id.clone(), tx);
+    state(app)
+        .ssh
+        .auth_waiters
+        .lock_unpoisoned()
+        .insert(request_id.clone(), tx);
     // Dropped with this future too, when the `hatoba` request stops while it waits.
     let _open = OpenPrompt {
         app: app.clone(),
@@ -611,7 +604,11 @@ struct OpenPrompt {
 
 impl Drop for OpenPrompt {
     fn drop(&mut self) {
-        let waiting = lock(&state(&self.app).ssh.auth_waiters).remove(&self.request_id);
+        let waiting = state(&self.app)
+            .ssh
+            .auth_waiters
+            .lock_unpoisoned()
+            .remove(&self.request_id);
         if waiting.is_some() {
             let request_id = std::mem::take(&mut self.request_id);
             let _ = AuthPromptClosed { request_id }.emit(&self.app);
@@ -619,18 +616,14 @@ impl Drop for OpenPrompt {
     }
 }
 
-/// What stopped a connection made without the user (HOST-14): the host key it could not check,
-/// or a prompt the server wanted answered. Nothing is ever asked.
+/// What stopped a connection made without the user: the host key it could not check, or a prompt
+/// the server wanted answered. Nothing is ever asked.
 #[derive(Default)]
 pub struct Unattended {
     host_key: Mutex<Option<HostKeyPromptKind>>,
-    /// The hops connected to so far, the first one outermost.
     hops: AtomicUsize,
-    /// That hop's host key was trusted, so signing in to it began.
     signing_in: AtomicBool,
     prompted: AtomicBool,
-    /// One of the prompts was a lone password prompt at a hop that signs in with a saved
-    /// password.
     password_prompted: AtomicBool,
     /// Whether each hop, the first one outermost, signs in with a saved password, which answers
     /// the first lone password prompt itself.
@@ -638,12 +631,10 @@ pub struct Unattended {
 }
 
 impl Unattended {
-    /// The host key was not trusted yet (`New`) or differs from the trusted one (`Changed`).
     pub fn host_key(&self) -> Option<HostKeyPromptKind> {
-        *lock(&self.host_key)
+        *self.host_key.lock_unpoisoned()
     }
 
-    /// The server asked for keyboard-interactive answers beyond the saved password (2FA).
     pub fn prompted(&self) -> bool {
         self.prompted.load(Ordering::Relaxed)
     }
@@ -679,7 +670,6 @@ impl Unattended {
     }
 }
 
-/// Accepts only host keys already trusted (SSH-04) and records any other, without asking.
 struct UnattendedVerifier {
     app: AppHandle,
     outcome: Arc<Unattended>,
@@ -719,7 +709,7 @@ impl HostKeyVerifier for UnattendedVerifier {
             return true;
         }
         let (kind, _) = host_key_status(&known, key);
-        *lock(&self.outcome.host_key) = Some(kind);
+        *self.outcome.host_key.lock_unpoisoned() = Some(kind);
         false
     }
 }
@@ -752,9 +742,8 @@ impl KeyboardInteractive for UnattendedPrompts {
     }
 }
 
-/// Connects without the user (HOST-14): a host key that is not trusted yet and a prompt from
-/// the server both fail the connection, and the returned [`Unattended`] says which did. The
-/// server's banners go to `on_banner`.
+/// A host key that is not trusted yet and a prompt from the server both fail the connection, and
+/// the returned [`Unattended`] says which did. The server's banners go to `on_banner`.
 pub async fn connect_unattended(
     app: &AppHandle,
     mut cfg: ConnectConfig,
@@ -786,7 +775,6 @@ pub async fn connect_unattended(
     (result, outcome)
 }
 
-/// Connects to a saved host for a short task (key deploy, connection test).
 pub async fn connect_for_task(
     app: &AppHandle,
     state: &AppState,
@@ -804,7 +792,6 @@ pub async fn connect_for_task(
     connect_with(app, cfg, None).await
 }
 
-/// Every connection goes through here: terminals, quick connect, connection tests and tasks.
 pub async fn connect_with(
     app: &AppHandle,
     cfg: ConnectConfig,
@@ -813,8 +800,6 @@ pub async fn connect_with(
     connect_asking(app, cfg, session_id, None, None).await
 }
 
-/// [`connect_with`], calling `on_ask` before each question to the user, and showing the server's
-/// banners with `on_banner` rather than in the window.
 pub async fn connect_asking(
     app: &AppHandle,
     mut cfg: ConnectConfig,
@@ -843,9 +828,8 @@ pub async fn connect_asking(
     result
 }
 
-/// What the log says about a connection (SEC-04): the target, the user name and the kind of
-/// authentication, and on failure the kind of error. Never a password, key or prompt answer,
-/// and not the error's text, which can quote the server.
+/// The target, the user name and the kind of authentication, and on failure the kind of error.
+/// Never a password, key or prompt answer, and not the error's text, which can quote the server.
 struct Attempt {
     host: String,
     port: u16,
@@ -915,7 +899,6 @@ mod tests {
 
     use super::*;
 
-    /// A writer the test reads back.
     #[derive(Clone, Default)]
     struct Buffer(Arc<Mutex<Vec<u8>>>);
 
@@ -1089,7 +1072,6 @@ mod tests {
                 echo: false,
             }],
         };
-        // A jump host signing in with a saved password, then the destination with a key.
         let outcome = |at: usize| {
             let outcome = Arc::new(Unattended {
                 saved_password: vec![true, false],
@@ -1111,5 +1093,112 @@ mod tests {
             .respond(request())
             .await;
         assert!(at_key.prompted() && !at_key.password_prompted());
+    }
+
+    fn jump_host(address: &str, jump: Option<&str>) -> Item {
+        Item::Host(Host {
+            name: address.to_owned(),
+            address: address.to_owned(),
+            port: 22,
+            username: "deploy".to_owned(),
+            auth: HostAuth::Password {
+                password: Zeroizing::new("pw".to_owned()),
+            },
+            jump_host_id: jump.map(str::to_owned),
+            proxy: HostProxy::Direct,
+            ..Host::default()
+        })
+    }
+
+    fn host_by_id(v: &Vault, id: &str) -> Host {
+        v.get(id).and_then(Item::as_host).cloned().unwrap()
+    }
+
+    #[test]
+    fn first_hop_stops_on_loop_missing_jump_or_depth_limit() {
+        let mut v = Vault::open_in_memory().unwrap();
+        v.create_with_params(&hatoba_core::new_id(), KdfParams::for_tests())
+            .unwrap();
+
+        let a = v.put(None, jump_host("a", None)).unwrap();
+        let b = v.put(None, jump_host("b", Some(&a))).unwrap();
+        let mut ha = host_by_id(&v, &a);
+        ha.jump_host_id = Some(b.clone());
+        v.put(Some(&a), Item::Host(ha)).unwrap();
+        assert_eq!(first_hop(&v, &host_by_id(&v, &b)).address, "b");
+
+        let j1 = v.put(None, jump_host("j1", None)).unwrap();
+        let j2 = v.put(None, jump_host("j2", Some(&j1))).unwrap();
+        let mut hj1 = host_by_id(&v, &j1);
+        hj1.jump_host_id = Some(j2.clone());
+        v.put(Some(&j1), Item::Host(hj1)).unwrap();
+        let h_cycle = v.put(None, jump_host("leaf", Some(&j1))).unwrap();
+        assert_eq!(first_hop(&v, &host_by_id(&v, &h_cycle)).address, "j2");
+
+        let j_ok = v
+            .put(None, jump_host("j-ok", Some("missing-jump")))
+            .unwrap();
+        let h_miss = v.put(None, jump_host("h-miss", Some(&j_ok))).unwrap();
+        assert_eq!(first_hop(&v, &host_by_id(&v, &h_miss)).address, "j-ok");
+        let h_direct_miss = v
+            .put(None, jump_host("h-direct-miss", Some("missing-jump")))
+            .unwrap();
+        assert_eq!(
+            first_hop(&v, &host_by_id(&v, &h_direct_miss)).address,
+            "h-direct-miss"
+        );
+
+        let mut prev: Option<String> = None;
+        for i in (1..=9).rev() {
+            let id = v
+                .put(None, jump_host(&format!("d{i}"), prev.as_deref()))
+                .unwrap();
+            prev = Some(id);
+        }
+        let deep = v.put(None, jump_host("deep", prev.as_deref())).unwrap();
+        assert_eq!(first_hop(&v, &host_by_id(&v, &deep)).address, "d8");
+    }
+
+    #[test]
+    fn build_config_rejects_loop_missing_jump_or_depth_limit() {
+        let mut v = Vault::open_in_memory().unwrap();
+        v.create_with_params(&hatoba_core::new_id(), KdfParams::for_tests())
+            .unwrap();
+
+        let a = v.put(None, jump_host("a", None)).unwrap();
+        let b = v.put(None, jump_host("b", Some(&a))).unwrap();
+        let mut ha = host_by_id(&v, &a);
+        ha.jump_host_id = Some(b.clone());
+        v.put(Some(&a), Item::Host(ha)).unwrap();
+        let err = build_config(&v, &host_by_id(&v, &b), Some(&b), None).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("jump_host_id"));
+        assert!(err.detail.contains("loops"), "{}", err.detail);
+
+        let j_ok = v
+            .put(None, jump_host("j-ok", Some("missing-jump")))
+            .unwrap();
+        let h_miss = v.put(None, jump_host("h-miss", Some(&j_ok))).unwrap();
+        let err = build_config(&v, &host_by_id(&v, &h_miss), Some(&h_miss), None).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("jump_host_id"));
+        assert!(err.detail.contains("not found"), "{}", err.detail);
+
+        let mut prev: Option<String> = None;
+        for i in (1..=9).rev() {
+            let id = v
+                .put(None, jump_host(&format!("c{i}"), prev.as_deref()))
+                .unwrap();
+            prev = Some(id);
+            if i == 2 {
+                let eight = v.put(None, jump_host("eight", prev.as_deref())).unwrap();
+                let cfg = build_config(&v, &host_by_id(&v, &eight), Some(&eight), None).unwrap();
+                assert_eq!(cfg.jump.len(), 8);
+                assert_eq!(cfg.jump[0].host, "c9");
+                assert_eq!(cfg.jump[7].host, "c2");
+            }
+        }
+        let nine = v.put(None, jump_host("nine", prev.as_deref())).unwrap();
+        let err = build_config(&v, &host_by_id(&v, &nine), Some(&nine), None).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("jump_host_id"));
+        assert!(err.detail.contains("loops"), "{}", err.detail);
     }
 }

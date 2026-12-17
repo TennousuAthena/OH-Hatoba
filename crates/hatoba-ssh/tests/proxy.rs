@@ -1,5 +1,4 @@
-//! Connections through SOCKS5 and HTTP CONNECT proxies (SSH-13), against the scripted
-//! in-process SSH server and small proxies written here. No sshd needed.
+//! Runs against the scripted in-process SSH server and small proxies written here. No sshd needed.
 
 mod common;
 
@@ -23,16 +22,13 @@ const SERVER_NAME: &str = "ssh.hatoba.test";
 
 struct TestProxy {
     port: u16,
-    /// Targets asked for, as `host:port`.
     targets: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone, Copy)]
 struct Behaviour {
     kind: ProxyKind,
-    /// Username and password the proxy wants.
     credentials: Option<(&'static str, &'static str)>,
-    /// Confirm before connecting, like proxies that only then try the server.
     confirm_first: bool,
 }
 
@@ -51,7 +47,6 @@ impl TestProxy {
     }
 }
 
-/// A proxy that maps [`SERVER_NAME`] to `127.0.0.1:upstream` and nothing else.
 async fn start_proxy(behaviour: Behaviour, upstream: Option<u16>) -> TestProxy {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -254,6 +249,12 @@ async fn socks5_carries_the_session_and_resolves_the_name() {
         (SERVER_NAME, server.port)
     );
     assert!(session.latency_ms() >= 1);
+    let settled = tokio::time::timeout(Duration::from_secs(5), session.wait_latency_ms())
+        .await
+        .expect("proxy ping should settle");
+    assert!(settled >= 1);
+    assert_eq!(session.latency_ms(), settled);
+    assert_eq!(session.settled_latency_ms(), Some(settled));
     session.disconnect().await;
 }
 
@@ -291,7 +292,6 @@ async fn proxy_credentials() {
         .unwrap_err();
         assert_eq!(err.kind, SshErrorKind::ProxyAuth, "{err}");
     }
-    // The SSH password never went anywhere but the server.
     assert!(server.received().iter().all(|p| p == ASK_PASSWORD));
 }
 
@@ -317,7 +317,6 @@ async fn unreachable_servers_and_proxies() {
     let server = server().await;
     let wrong_port = free_port();
 
-    // The proxy says the server cannot be reached.
     let proxy = start_proxy(socks(None), Some(server.port)).await;
     let err = connect(
         config(wrong_port, proxy.config(ProxyKind::Socks5, None)),
@@ -337,7 +336,6 @@ async fn unreachable_servers_and_proxies() {
     assert_eq!(err.kind, SshErrorKind::Proxy, "{err}");
     assert!(err.message.contains("HTTP 502"), "{err}");
 
-    // A proxy that confirms first, then hangs up because the server is not there.
     let proxy = start_proxy(
         Behaviour {
             confirm_first: true,
@@ -358,14 +356,12 @@ async fn unreachable_servers_and_proxies() {
         "{err}"
     );
 
-    // No proxy listening.
     let nothing = ProxyConfig::new(ProxyKind::Socks5, "127.0.0.1", free_port());
     let err = connect(config(server.port, nothing), Verifier::accepting())
         .await
         .unwrap_err();
     assert_eq!(err.kind, SshErrorKind::ProxyUnreachable, "{err}");
 
-    // The wrong protocol for the proxy.
     let proxy = start_proxy(socks(None), Some(server.port)).await;
     let err = connect(
         config(server.port, proxy.config(ProxyKind::Http, None)),
@@ -387,7 +383,6 @@ async fn probes_go_through_the_proxy_and_wait_for_the_server() {
             .await
             .is_some()
     );
-    // Without the proxy the name does not resolve.
     assert!(
         tcp_probe_via(None, SERVER_NAME, server.port, timeout)
             .await
@@ -414,4 +409,198 @@ async fn probes_go_through_the_proxy_and_wait_for_the_server() {
             .await
             .is_some()
     );
+}
+
+struct PingTestHandler {
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl russh::server::Handler for PingTestHandler {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _user: &str) -> Result<russh::server::Auth, Self::Error> {
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(russh::server::Auth::Accept)
+    }
+}
+
+async fn start_gated_proxy_server() -> (
+    u16,
+    u16,
+    Arc<tokio::sync::Notify>,
+    tokio::sync::watch::Sender<bool>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let key = russh::keys::PrivateKey::random(
+        &mut russh::keys::key::safe_rng(),
+        russh::keys::Algorithm::Ed25519,
+    )
+    .unwrap();
+    let ssh_cfg = Arc::new(russh::server::Config {
+        keys: vec![key],
+        methods: russh::MethodSet::from(&[MethodKind::None][..]),
+        auth_rejection_time: Duration::from_millis(20),
+        auth_rejection_time_initial: Some(Duration::ZERO),
+        ..russh::server::Config::default()
+    });
+    let ssh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_port = ssh_listener.local_addr().unwrap().port();
+    let armed = Arc::new(AtomicBool::new(false));
+    let armed_srv = Arc::clone(&armed);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = ssh_listener.accept().await {
+            let ssh_cfg = Arc::clone(&ssh_cfg);
+            let handler = PingTestHandler {
+                armed: Arc::clone(&armed_srv),
+            };
+            tokio::spawn(async move {
+                if let Ok(running) = russh::server::run_stream(ssh_cfg, stream, handler).await {
+                    let _ = running.await;
+                }
+            });
+        }
+    });
+
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let ping_held = Arc::new(tokio::sync::Notify::new());
+    let ping_held_proxy = Arc::clone(&ping_held);
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = proxy_listener.accept().await {
+            let armed = Arc::clone(&armed);
+            let ping_held = Arc::clone(&ping_held_proxy);
+            let mut release_rx = release_rx.clone();
+            tokio::spawn(async move {
+                let mut head = [0u8; 2];
+                if client.read_exact(&mut head).await.is_err() {
+                    return;
+                }
+                let mut methods = vec![0u8; usize::from(head[1])];
+                if client.read_exact(&mut methods).await.is_err() {
+                    return;
+                }
+                let _ = client.write_all(&[5, 0]).await;
+                let mut req = [0u8; 4];
+                if client.read_exact(&mut req).await.is_err() {
+                    return;
+                }
+                let mut len = [0u8; 1];
+                let _ = client.read_exact(&mut len).await;
+                let mut name = vec![0u8; usize::from(len[0]) + 2];
+                let _ = client.read_exact(&mut name).await;
+                let _ = client.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await;
+                let Ok(upstream) = TcpStream::connect(("127.0.0.1", ssh_port)).await else {
+                    return;
+                };
+                let _ = client.set_nodelay(true);
+                let _ = upstream.set_nodelay(true);
+                let (mut cr, mut cw) = client.into_split();
+                let (mut sr, mut sw) = upstream.into_split();
+
+                let c2s = tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = cr.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if armed.load(Ordering::SeqCst) {
+                            ping_held.notify_one();
+                            if release_rx.wait_for(|&go| go).await.is_err() {
+                                break;
+                            }
+                        }
+                        if sw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = sw.shutdown().await;
+                });
+                let s2c = tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                    let _ = cw.shutdown().await;
+                });
+                let _ = tokio::join!(c2s, s2c);
+            });
+        }
+    });
+
+    (ssh_port, proxy_port, ping_held, release_tx)
+}
+
+#[tokio::test]
+async fn proxied_connect_does_not_block_on_ping_and_updates_latency() {
+    let (ssh_port, proxy_port, ping_held, release_tx) = start_gated_proxy_server().await;
+    let mut cfg = ConnectConfig::new(SERVER_NAME, ssh_port, "alice", AuthMethod::None);
+    cfg.proxy = Some(ProxyConfig::new(ProxyKind::Socks5, "127.0.0.1", proxy_port));
+    cfg.connect_timeout = Duration::from_secs(5);
+
+    // The proxy holds the post-auth keepalive ping until `release_tx` opens, so a blocking ping
+    // inside `connect()` would time out here instead of returning immediately.
+    let session = tokio::time::timeout(Duration::from_secs(5), connect(cfg, Verifier::accepting()))
+        .await
+        .expect("connect() must not block waiting for the proxy keepalive ping")
+        .expect("proxied connect should succeed");
+
+    assert!(session.latency_ms() >= 1);
+    assert_eq!(session.settled_latency_ms(), None);
+
+    tokio::time::timeout(Duration::from_secs(2), ping_held.notified())
+        .await
+        .expect("background proxy ping should be sent");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let _ = release_tx.send(true);
+
+    let settled = tokio::time::timeout(Duration::from_secs(5), session.wait_latency_ms())
+        .await
+        .expect("wait_latency_ms should resolve once the ping answers");
+    assert!(
+        settled >= 100,
+        "expected latency to update to the measured ping RTT (>= 100 ms), got {settled} ms"
+    );
+    assert_eq!(session.latency_ms(), settled);
+    assert_eq!(session.settled_latency_ms(), Some(settled));
+
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn direct_connect_has_settled_latency_immediately() {
+    let (ssh_port, _proxy_port, _ping_held, _release_tx) = start_gated_proxy_server().await;
+    let cfg = ConnectConfig::new("127.0.0.1", ssh_port, "alice", AuthMethod::None);
+    let session = connect(cfg, Verifier::accepting()).await.unwrap();
+    let latency = session.latency_ms();
+    assert!(latency >= 1);
+    assert_eq!(session.settled_latency_ms(), Some(latency));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), session.wait_latency_ms())
+            .await
+            .unwrap(),
+        latency
+    );
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn disconnect_while_proxy_ping_is_in_flight_settles_immediately() {
+    let (ssh_port, proxy_port, ping_held, _release_tx) = start_gated_proxy_server().await;
+    let mut cfg = ConnectConfig::new(SERVER_NAME, ssh_port, "alice", AuthMethod::None);
+    cfg.proxy = Some(ProxyConfig::new(ProxyKind::Socks5, "127.0.0.1", proxy_port));
+    cfg.connect_timeout = Duration::from_secs(5);
+
+    let session = connect(cfg, Verifier::accepting()).await.unwrap();
+    let fallback = session.latency_ms();
+    assert!(fallback >= 1);
+    tokio::time::timeout(Duration::from_secs(2), ping_held.notified())
+        .await
+        .expect("background proxy ping should be sent");
+
+    session.disconnect().await;
+    let settled = tokio::time::timeout(Duration::from_secs(1), session.wait_latency_ms())
+        .await
+        .expect("disconnecting must settle wait_latency_ms without waiting for ping timeout");
+    assert_eq!(settled, fallback);
+    assert_eq!(session.settled_latency_ms(), Some(fallback));
 }

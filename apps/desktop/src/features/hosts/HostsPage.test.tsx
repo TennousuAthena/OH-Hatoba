@@ -1,23 +1,79 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ServerStatsView } from "@/ipc/types";
 
-// No Tauri here, so the page lists the mock backend's sample hosts.
 // The app store follows the system theme from its first import; jsdom has no matchMedia.
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
-const { t } = await import("@/i18n");
+// Every host row and card draws one icon, so its renders count the hosts that rendered.
+const icons = vi.hoisted(() => ({ renders: 0 }));
+vi.mock("@/lib/OsIcon", async (importActual) => {
+  const actual = await importActual<typeof import("@/lib/OsIcon")>();
+  return {
+    OsIcon: (props: Parameters<typeof actual.OsIcon>[0]) => {
+      icons.renders++;
+      return actual.OsIcon(props);
+    },
+  };
+});
+vi.mock("@/i18n", async (importActual) => {
+  const actual = await importActual<typeof import("@/i18n")>();
+  return { ...actual, formatRelative: vi.fn(actual.formatRelative) };
+});
+// Readings come only from the tests, so a tick is the one thing that changes. Every command is
+// counted.
+const calls = vi.hoisted(() => [] as string[]);
+vi.mock("@/ipc/api", async (importActual) => {
+  const actual = await importActual<typeof import("@/ipc/api")>();
+  const watch = { dashboard_watch: async () => 1, dashboard_unwatch: async () => {} };
+  return {
+    ...actual,
+    api: new Proxy(actual.api, {
+      get: (target, prop) => {
+        const value: unknown = Reflect.get(prop in watch ? watch : target, prop);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          calls.push(String(prop));
+          return (value as (...a: unknown[]) => unknown)(...args);
+        };
+      },
+    }),
+  };
+});
+vi.mock("@hatoba/ui", async (importActual) => {
+  const actual = await importActual<typeof import("@hatoba/ui")>();
+  return { ...actual, toast: vi.fn(actual.toast) };
+});
+
+const { t, formatRelative } = await import("@/i18n");
 const { useVaultData } = await import("@/app/data");
-const { ConfirmHost } = await import("@hatoba/ui");
+const { useApp } = await import("@/app/store");
+const { clearReadouts, dispatchDashboardEvent } = await import("@/features/dashboard/readings");
+const { ConfirmHost, toast } = await import("@hatoba/ui");
+const { api } = await import("@/ipc/api");
 const { HostsPage } = await import("./HostsPage");
 const { useHostsUi } = await import("./ui");
+const { PROBE_INTERVAL_MS } = await import("./useHostProbe");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// As the app does: a write's change event reads the vault again.
+await api.listen("vault://changed", ({ scope }) => {
+  if (scope === "all") void useVaultData.getState().reload();
+});
 
 let unmount: (() => void) | null = null;
 beforeEach(async () => {
   await act(() => useVaultData.getState().reload());
   useHostsUi.setState({ selection: [] });
+});
+afterEach(() => {
+  act(() => unmount?.());
+  unmount = null;
+});
+
+function mount() {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -33,13 +89,8 @@ beforeEach(async () => {
     root.unmount();
     host.remove();
   };
-});
-afterEach(() => {
-  act(() => unmount?.());
-  unmount = null;
-});
+}
 
-/** Lets the mock backend answer until `find` returns something. */
 async function until<T>(find: () => T | null | undefined): Promise<T> {
   for (let i = 0; i < 200; i++) {
     const found = find();
@@ -70,6 +121,8 @@ function rightClick(el: Element) {
 }
 
 describe("HostsPage selection", () => {
+  beforeEach(mount);
+
   it("selects no host until one is clicked, and none again after a click beside the rows", () => {
     expect(rows().length).toBeGreaterThan(4);
     expect(selected()).toEqual([]);
@@ -109,7 +162,6 @@ describe("HostsPage selection", () => {
     expect(menuItems()).not.toContain(t("hosts.menu.edit"));
     expect(selected()).toEqual([all[0], all[1]]);
 
-    // A right-click on a host outside the selection selects it alone.
     click(document.body);
     rightClick(row(3));
     expect(selected()).toEqual([all[3]]);
@@ -127,5 +179,208 @@ describe("HostsPage selection", () => {
     click(button(t("btn.delete"))!);
     await until(() => !ids().includes(all[0]) || null);
     expect(ids()).toEqual(all.slice(2));
+  });
+
+  /** Waits until a write's reload has settled, then counts each command since `from`. */
+  async function settle(from: number) {
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    const counts: Record<string, number> = {};
+    for (const name of calls.slice(from)) counts[name] = (counts[name] ?? 0) + 1;
+    return counts;
+  }
+
+  it("favorites SSH and Telnet hosts with one write and one read of the list", async () => {
+    const ssh = useVaultData.getState().hosts.find((h) => !h.favorite)!;
+    const telnet = useVaultData.getState().telnetHosts.find((h) => !h.favorite)!;
+    click(rows().find((r) => r.dataset.id === ssh.id)!);
+    click(
+      rows().find((r) => r.dataset.id === telnet.id)!,
+      { ctrlKey: true },
+    );
+    rightClick(rows().find((r) => r.dataset.id === ssh.id)!);
+    const from = calls.length;
+    click(button(t("hosts.menu.favorite"))!);
+    await until(() => useVaultData.getState().hosts.find((h) => h.id === ssh.id)?.favorite || null);
+    const counts = await settle(from);
+    expect(useVaultData.getState().telnetHosts.find((h) => h.id === telnet.id)?.favorite).toBe(true);
+    expect(counts).toMatchObject({ hosts_set_favorite: 1, workspace_snapshot: 1 });
+  });
+
+  it("keeps the hosts deleted before a failure, with one read of the list and the error shown", async () => {
+    // Copies, so the hosts the clock tests read stay.
+    const source = useVaultData.getState().hosts[0];
+    const [kept, gone] = await act(async () => [
+      await api.host_duplicate(source.id),
+      await api.host_duplicate(source.id),
+    ]);
+    const [keptRow, goneRow] = await until(() => {
+      const found = [kept.id, gone.id].map((id) => rows().find((r) => r.dataset.id === id));
+      return found.every(Boolean) ? (found as HTMLElement[]) : null;
+    });
+    click(keptRow);
+    click(goneRow, { ctrlKey: true });
+    rightClick(keptRow);
+    click(button(t("hosts.menu.delete"))!);
+    await until(() => button(t("btn.delete")));
+    // Deleted elsewhere meanwhile: the batch fails on it, after deleting the other.
+    await act(() => api.hosts_delete([gone.id]));
+    await until(() => !ids().includes(gone.id) || null);
+    const all = ids();
+    const from = calls.length;
+    vi.mocked(toast).mockClear();
+    click(button(t("btn.delete"))!);
+    await until(() => !ids().includes(kept.id) || null);
+    const counts = await settle(from);
+    expect(ids()).toEqual(all.filter((id) => id !== kept.id));
+    expect(counts).toMatchObject({ hosts_delete: 1, workspace_snapshot: 1 });
+    expect(vi.mocked(toast)).toHaveBeenCalledWith(t("err.not_found"), "error");
+    expect(vi.mocked(toast)).not.toHaveBeenCalledWith(t("hosts.deletedMany", { n: 2 }));
+  });
+});
+
+describe("HostsPage clock", () => {
+  const prefs = useApp.getState().prefs;
+  beforeEach(() => {
+    // A fixed midday clock, so no tick here crosses midnight and turns a time into "yesterday".
+    const real = Date.now();
+    const noon = new Date(real).setHours(12, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"], now: noon });
+    // Keep each host's last connection as far back from the clock as the sample data has it.
+    const shift = <T extends { last_connected_at: number | null }>(h: T) =>
+      h.last_connected_at === null ? h : { ...h, last_connected_at: h.last_connected_at + noon - real };
+    const { hosts, telnetHosts } = useVaultData.getState();
+    useVaultData.setState({ hosts: hosts.map(shift), telnetHosts: telnetHosts.map(shift) });
+  });
+  afterEach(() => {
+    act(() => unmount?.());
+    unmount = null;
+    vi.useRealTimers();
+    clearReadouts();
+    useApp.setState({ prefs });
+  });
+
+  function show(patch: Partial<typeof prefs>) {
+    useApp.setState({ prefs: { ...prefs, host_probe: false, ...patch } });
+    mount();
+  }
+
+  /** How many hosts rendered during the tick, and how many of the listed hosts look different after it. */
+  function tick(ms: number) {
+    const before = rows().map((r) => r.outerHTML);
+    icons.renders = 0;
+    act(() => void vi.advanceTimersByTime(ms));
+    const after = rows().map((r) => r.outerHTML);
+    return { rendered: icons.renders, changed: before.filter((text, i) => text !== after[i]).length };
+  }
+
+  it("renders again only the rows whose last connection reads differently a minute later", () => {
+    show({ hosts_view: "list", hosts_stats: false });
+    const { rendered, changed } = tick(60_000);
+    expect(changed).toBeGreaterThan(0);
+    expect(changed).toBeLessThan(rows().length);
+    expect(rendered).toBe(changed);
+  });
+
+  it("renders again only the cards whose last connection reads differently a minute later", () => {
+    show({ hosts_view: "cards", hosts_stats: false });
+    const { rendered, changed } = tick(60_000);
+    expect(changed).toBeGreaterThan(0);
+    expect(changed).toBeLessThan(rows().length);
+    expect(rendered).toBe(changed);
+  });
+
+  it("works out each listed host's last connection once a tick in the list", () => {
+    show({ hosts_view: "list", hosts_stats: false });
+    const { hosts, telnetHosts } = useVaultData.getState();
+    const connected = [...hosts, ...telnetHosts].filter((h) => h.last_connected_at).length;
+    vi.mocked(formatRelative).mockClear();
+    tick(60_000);
+    expect(vi.mocked(formatRelative)).toHaveBeenCalledTimes(connected);
+  });
+
+  it("renders again with resource usage only the rows whose readings turn old", async () => {
+    show({ hosts_view: "list", hosts_stats: true });
+    const stats: ServerStatsView = {
+      cpu_percent: 10,
+      cpus: 4,
+      load: [0.5, 0.4, 0.3],
+      mem_total: 8,
+      mem_used: 2,
+      swap_total: 0,
+      swap_used: 0,
+      net_rx_rate: 100,
+      net_tx_rate: 50,
+      net_interfaces: ["eth0"],
+      disk_total: 100,
+      disk_used: 40,
+      disk_available: 55,
+      uptime_secs: 3600,
+      net_rx_total: 1000,
+      net_tx_total: 500,
+      mounts: [],
+    };
+    for (const h of useVaultData.getState().hosts) {
+      dispatchDashboardEvent({ kind: "reading", host_id: h.id, os: null, tab: false });
+      dispatchDashboardEvent({ kind: "stats", host_id: h.id, stats });
+    }
+    await act(() => new Promise((r) => setTimeout(r, 100)));
+
+    // With a reading every 3 s, a reading shows as old once it is 17 s old.
+    for (let i = 0; i < 3; i++) expect(tick(5000)).toEqual({ rendered: 0, changed: 0 });
+    const old = tick(5000);
+    expect(old.changed).toBeGreaterThan(0);
+    expect(old.changed).toBeLessThan(rows().length);
+    expect(old.rendered).toBe(old.changed);
+    expect(tick(5000)).toEqual({ rendered: 0, changed: 0 });
+  });
+});
+
+describe("HostsPage host probing", () => {
+  const prefs = useApp.getState().prefs;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+
+  afterEach(() => {
+    act(() => unmount?.());
+    unmount = null;
+    vi.useRealTimers();
+    clearReadouts();
+    useApp.setState({ prefs });
+  });
+
+  function probeCallsSince(from: number) {
+    return calls.slice(from).filter((name) => name === "hosts_probe").length;
+  }
+
+  it("does not probe hosts while Dashboard mode (resource usage) is active", () => {
+    const from = calls.length;
+    useApp.setState({ prefs: { ...prefs, host_probe: true, hosts_stats: true, hosts_view: "list" } });
+    mount();
+    act(() => void vi.advanceTimersByTime(PROBE_INTERVAL_MS * 2));
+    expect(probeCallsSince(from)).toBe(0);
+
+    act(() => useApp.setState({ prefs: { ...prefs, host_probe: true, hosts_stats: true, hosts_view: "cards" } }));
+    act(() => void vi.advanceTimersByTime(PROBE_INTERVAL_MS));
+    expect(probeCallsSince(from)).toBe(0);
+  });
+
+  it("probes outside Dashboard mode and stops or resumes as Dashboard mode toggles", () => {
+    const from = calls.length;
+    useApp.setState({ prefs: { ...prefs, host_probe: true, hosts_stats: true } });
+    mount();
+    expect(probeCallsSince(from)).toBe(0);
+
+    // Turning Dashboard mode off starts probing immediately and repeats on interval.
+    act(() => useApp.setState({ prefs: { ...prefs, host_probe: true, hosts_stats: false } }));
+    expect(probeCallsSince(from)).toBe(1);
+    act(() => void vi.advanceTimersByTime(PROBE_INTERVAL_MS));
+    expect(probeCallsSince(from)).toBe(2);
+
+    // Turning Dashboard mode back on clears the probe interval.
+    act(() => useApp.setState({ prefs: { ...prefs, host_probe: true, hosts_stats: true } }));
+    act(() => void vi.advanceTimersByTime(PROBE_INTERVAL_MS * 2));
+    expect(probeCallsSince(from)).toBe(2);
   });
 });

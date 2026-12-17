@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FileEntry, FileStat } from "@/ipc/types";
 
 type NativeDrop = (event: { payload: { type: "drop"; paths: string[]; position: { x: number; y: number } } }) => void;
 
@@ -8,7 +9,14 @@ const backend = vi.hoisted(() => ({
   locked: false,
   homes: 0,
   lists: [] as string[],
+  list: vi.fn<(dir: string) => Promise<FileEntry[]>>(),
+  stats: [] as string[],
+  stat: vi.fn<(dir: string) => Promise<FileStat | null>>(),
   uploads: [] as string[],
+  removed: [] as string[],
+  downloads: [] as string[],
+  renamed: [] as string[],
+  made: [] as string[],
   tauri: false,
   harmony: false,
   nativeDrop: null as NativeDrop | null,
@@ -17,7 +25,7 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/ipc/api", async (importActual) => {
   const actual = await importActual<typeof import("@/ipc/api")>();
   const calls: Record<string, (...args: never[]) => Promise<unknown>> = {
-    // Rust refuses every SFTP command behind the lock screen (SEC-03).
+    // Rust refuses every SFTP command behind the lock screen.
     sftp_home: async () => {
       backend.homes++;
       if (backend.locked) throw actual.appError("locked", "the vault is locked");
@@ -26,24 +34,37 @@ vi.mock("@/ipc/api", async (importActual) => {
     sftp_list: async (_session: string, dir: string) => {
       backend.lists.push(dir);
       if (backend.locked) throw actual.appError("locked", "the vault is locked");
-      const src = { name: "src", path: "/home/me/src", is_dir: true, is_symlink: false, size: 0 };
-      return dir === "/home/me"
-        ? [
-            { ...src, modified: null, permissions: "drwxr-xr-x" },
-            {
-              ...src,
-              name: "generated.txt",
-              path: "/home/me/generated.txt",
-              is_dir: false,
-              modified: null,
-              permissions: "-rw-------",
-            },
-          ]
-        : [];
+      const [stat, entries] = await Promise.all([backend.stat(dir).catch(() => null), backend.list(dir)]);
+      return { entries, stat };
+    },
+    sftp_stat: async (_session: string, dir: string) => {
+      backend.stats.push(dir);
+      if (backend.locked) throw actual.appError("locked", "the vault is locked");
+      return backend.stat(dir);
     },
     sftp_upload: async (_session: string, path: string) => {
       backend.uploads.push(path);
       return "transfer";
+    },
+    sftp_remove: async (_session: string, path: string) => {
+      backend.removed.push(path);
+      return null;
+    },
+    sftp_download: async (_session: string, path: string, grant: string) => {
+      backend.downloads.push(`${grant}: ${path}`);
+      return "transfer";
+    },
+    sftp_download_into: async (_session: string, path: string, dir: string) => {
+      backend.downloads.push(`${dir}: ${path}`);
+      return "transfer";
+    },
+    sftp_rename: async (_session: string, from: string, to: string) => {
+      backend.renamed.push(`${from} -> ${to}`);
+      return null;
+    },
+    sftp_mkdir: async (_session: string, path: string) => {
+      backend.made.push(path);
+      return null;
     },
   };
   return {
@@ -65,6 +86,13 @@ vi.mock("@tauri-apps/api/webview", () => ({
     },
   }),
 }));
+// Every render of a file row looks up its icon, so the calls count row renders.
+const icons = vi.hoisted(() => ({ fileIcon: vi.fn<(entry: FileEntry) => unknown>() }));
+vi.mock("./fileIcon", async (importActual) => {
+  const actual = await importActual<typeof import("./fileIcon")>();
+  icons.fileIcon.mockImplementation(actual.fileIcon);
+  return { ...actual, fileIcon: icons.fileIcon };
+});
 // jsdom lays nothing out, so every drop counts as one on the panel.
 vi.mock("@/lib/dropPoint", () => ({ isDropInside: () => true }));
 
@@ -72,33 +100,59 @@ vi.mock("@/lib/dropPoint", () => ({ isDropInside: () => true }));
 // first import; jsdom has no matchMedia.
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
+const { ConfirmHost } = await import("@hatoba/ui");
 const { useApp } = await import("@/app/store");
+const { useTransfers } = await import("@/session/transfers");
 const { t } = await import("@/i18n");
 const { SftpPanel } = await import("./SftpPanel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let unmount: (() => void) | null = null;
+const home = "/home/me";
+const src = `${home}/src`;
+
+function folders(...names: string[]): FileEntry[] {
+  const folder = { is_dir: true, is_symlink: false, size: 0, modified: null, permissions: "drwxr-xr-x" };
+  return names.map((name) => ({ ...folder, name, path: `${home}/${name}` }));
+}
+
 beforeEach(() => {
   backend.locked = false;
   backend.homes = 0;
   backend.lists = [];
+  backend.list.mockReset().mockImplementation(async (dir) => (dir === home ? folders("src", "test") : []));
+  backend.stats = [];
+  backend.stat.mockReset().mockResolvedValue({ is_dir: true, size: 0, modified: 1000 });
   backend.tauri = false;
   backend.harmony = false;
   backend.nativeDrop = null;
   backend.uploads = [];
+  backend.removed = [];
+  backend.downloads = [];
+  backend.renamed = [];
+  backend.made = [];
   useApp.setState({ phase: "unlocked" });
+  useTransfers.setState({ items: [] });
 });
 afterEach(() => {
   act(() => unmount?.());
   unmount = null;
+  vi.useRealTimers();
 });
 
-async function render() {
+async function render(sessionId = "s1") {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  await act(async () => root.render(<SftpPanel tabId="tab" sessionId="s1" hostName="web" active />));
+  await act(async () =>
+    root.render(
+      <>
+        <SftpPanel tabId="tab" sessionId={sessionId} hostName="web" active />
+        <ConfirmHost />
+      </>,
+    ),
+  );
   unmount = () => {
     root.unmount();
     host.remove();
@@ -116,6 +170,599 @@ async function drop(host: HTMLElement, name: string) {
   Object.defineProperty(event, "dataTransfer", { value: { files: [{ name }], types: ["Files"] } });
   await act(async () => void host.firstElementChild!.dispatchEvent(event));
 }
+
+async function press(target: Element, key: string, isComposing = false) {
+  await act(async () => void target.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing, bubbles: true })));
+}
+
+async function chord(target: Element, key: string, keys: KeyboardEventInit) {
+  await act(async () => void target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...keys })));
+}
+
+describe("SftpPanel keyboard navigation", () => {
+  it("reveals the keyboard selection at the nearest edge, including the first and last row", async () => {
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    const [first, last] = list.querySelectorAll<HTMLElement>('[role="option"]');
+    first.scrollIntoView = vi.fn();
+    last.scrollIntoView = vi.fn();
+
+    await act(async () => first.click());
+    expect(first.scrollIntoView).not.toHaveBeenCalled();
+    await press(list, "ArrowDown", true);
+    expect(last.scrollIntoView).not.toHaveBeenCalled();
+    await press(list, "ArrowDown");
+    expect(last.getAttribute("aria-selected")).toBe("true");
+    expect(last.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    await press(list, "ArrowDown");
+    expect(last.getAttribute("aria-selected")).toBe("true");
+    await press(list, "ArrowUp");
+    await press(list, "ArrowUp");
+    expect(first.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    await press(list, "Enter");
+    expect(backend.lists.at(-1)).toBe("/home/me/src");
+  });
+
+  it("leaves arrows and IME input to the rename field", async () => {
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    const row = list.querySelector<HTMLElement>('[role="option"]')!;
+    row.scrollIntoView = vi.fn();
+    await press(list, "ArrowDown");
+    await press(list, "F2");
+    const input = row.querySelector("input")!;
+    expect(document.activeElement).toBe(input);
+    await press(input, "ArrowDown");
+    await press(input, "Enter", true);
+    expect(document.activeElement).toBe(input);
+    expect(row.getAttribute("aria-selected")).toBe("true");
+    expect(row.scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SftpPanel row renders", () => {
+  const renderedRows = () => icons.fileIcon.mock.calls.map(([entry]) => entry.name);
+
+  it("re-renders only the rows whose selection or rename state changed", async () => {
+    const names = Array.from({ length: 50 }, (_, i) => `dir${i}`);
+    backend.list.mockImplementation(async (dir) => (dir === home ? folders(...names) : []));
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    const rows = list.querySelectorAll<HTMLElement>('[role="option"]');
+    rows.forEach((row) => (row.scrollIntoView = vi.fn()));
+
+    icons.fileIcon.mockClear();
+    await press(list, "ArrowDown");
+    expect(renderedRows()).toEqual([names[0]]);
+
+    icons.fileIcon.mockClear();
+    await press(list, "ArrowDown");
+    expect(renderedRows().sort()).toEqual([names[0], names[1]].sort());
+    expect(list.querySelector('[aria-selected="true"]')).toBe(rows[1]);
+
+    // The menu re-renders the panel, but the right-clicked row was already selected.
+    icons.fileIcon.mockClear();
+    await act(async () => void rows[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    expect(renderedRows()).toEqual([]);
+    const renameItem = [...document.querySelectorAll('[role="menuitem"]')].find(
+      (el) => el.textContent === t("sftp.menu.rename"),
+    ) as HTMLElement;
+    await act(async () => renameItem.click());
+    expect(renderedRows()).toEqual([names[1]]);
+    expect(document.activeElement).toBe(rows[1].querySelector("input"));
+
+    icons.fileIcon.mockClear();
+    await press(rows[1].querySelector("input")!, "Escape");
+    expect(renderedRows()).toEqual([names[1]]);
+    expect(rows[1].querySelector("input")).toBeNull();
+    await openFolder(host, 1);
+    expect(backend.lists.at(-1)).toBe(`${home}/${names[1]}`);
+  });
+});
+
+function files(...names: string[]): FileEntry[] {
+  const file = { is_dir: false, is_symlink: false, size: 10, modified: null, permissions: "-rw-r--r--" };
+  return names.map((name) => ({ ...file, name, path: `${home}/${name}` }));
+}
+
+const rowsOf = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('[role="option"]')];
+// A row's tooltip starts with its name.
+const selectedNames = (host: HTMLElement) =>
+  rowsOf(host)
+    .filter((row) => row.getAttribute("aria-selected") === "true")
+    .map((row) => row.title.split("\n")[0]);
+
+async function clickRow(host: HTMLElement, index: number, keys: MouseEventInit = {}) {
+  await act(async () => void rowsOf(host)[index].dispatchEvent(new MouseEvent("click", { bubbles: true, ...keys })));
+}
+
+async function rightClickRow(host: HTMLElement, index: number) {
+  await act(async () => void rowsOf(host)[index].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+}
+
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === label);
+
+describe("SftpPanel multiple selection", () => {
+  beforeEach(() => {
+    backend.list.mockImplementation(async (dir) =>
+      dir === home ? [...folders("src"), ...files("a.log", "b.log", "c.log")] : [],
+    );
+    // jsdom has no scrollIntoView, which the keyboard selection calls.
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("adds rows with Ctrl+click, takes ranges with Shift, and selects all or none from the keyboard", async () => {
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    expect(list.getAttribute("aria-multiselectable")).toBe("true");
+
+    await clickRow(host, 1);
+    await clickRow(host, 3, { ctrlKey: true });
+    expect(selectedNames(host)).toEqual(["a.log", "c.log"]);
+    await clickRow(host, 3, { ctrlKey: true });
+    expect(selectedNames(host)).toEqual(["a.log"]);
+    await clickRow(host, 1);
+    await clickRow(host, 3, { shiftKey: true });
+    expect(selectedNames(host)).toEqual(["a.log", "b.log", "c.log"]);
+    await clickRow(host, 2);
+    await chord(list, "ArrowUp", { shiftKey: true });
+    await chord(list, "ArrowUp", { shiftKey: true });
+    expect(selectedNames(host)).toEqual(["src", "a.log", "b.log"]);
+
+    await chord(list, "a", { ctrlKey: true });
+    expect(selectedNames(host)).toEqual(["src", "a.log", "b.log", "c.log"]);
+    await press(list, "Escape");
+    expect(selectedNames(host)).toEqual([]);
+  });
+
+  it("deletes the selection after one confirmation", async () => {
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    await clickRow(host, 1);
+    await clickRow(host, 2, { ctrlKey: true });
+    await press(list, "Delete");
+    expect(document.body.textContent).toContain(t("sftp.delete.titleMany", { n: 2 }));
+    expect(document.body.textContent).toContain(t("sftp.delete.files"));
+    const cancel = [...document.querySelectorAll("button")].find((el) => el.textContent === t("btn.cancel"))!;
+    await act(async () => cancel.click());
+
+    await clickRow(host, 0, { ctrlKey: true });
+    await press(list, "Delete");
+    expect(document.body.textContent).toContain(t("sftp.delete.titleMany", { n: 3 }));
+    expect(document.body.textContent).toContain(t("sftp.delete.items"));
+    const confirmDelete = [...document.querySelectorAll("button")].find((el) => el.textContent === t("btn.delete"))!;
+    await act(async () => confirmDelete.click());
+    await vi.waitFor(() => expect(backend.removed).toEqual([`${home}/src`, `${home}/a.log`, `${home}/b.log`]));
+  });
+
+  it("uses individual HarmonyOS grants and stops when the user cancels", async () => {
+    backend.harmony = true;
+    const native = await import("./native");
+    const pick = vi.spyOn(native, "pickSavePath").mockResolvedValueOnce("grant-A").mockResolvedValueOnce(null);
+    try {
+      const host = await render();
+      await clickRow(host, 1);
+      await clickRow(host, 3, { shiftKey: true });
+      await rightClickRow(host, 2);
+      await act(async () => menuItem(t("sftp.menu.download"))!.click());
+      await vi.waitFor(() => expect(pick.mock.calls).toEqual([["a.log"], ["b.log"]]));
+      expect(backend.downloads).toEqual([`grant-A: ${home}/a.log`]);
+    } finally {
+      pick.mockRestore();
+    }
+  });
+
+  it("keeps several rows selected for their menu and downloads the files into one folder", async () => {
+    const host = await render();
+    await clickRow(host, 1);
+    await clickRow(host, 3, { shiftKey: true });
+    await rightClickRow(host, 2);
+    expect(selectedNames(host)).toEqual(["a.log", "b.log", "c.log"]);
+    expect(menuItem(t("sftp.menu.rename"))).toBeUndefined();
+    await act(async () => menuItem(t("sftp.menu.download"))!.click());
+    await vi.waitFor(() =>
+      expect(backend.downloads).toEqual([
+        `Downloads: ${home}/a.log`,
+        `Downloads: ${home}/b.log`,
+        `Downloads: ${home}/c.log`,
+      ]),
+    );
+
+    // Folders have no download, and a row outside the selection takes the menu alone.
+    await clickRow(host, 0, { ctrlKey: true });
+    await rightClickRow(host, 1);
+    expect(menuItem(t("sftp.menu.download"))).toBeUndefined();
+    expect(menuItem(t("sftp.menu.delete"))).toBeDefined();
+    await clickRow(host, 1);
+    await clickRow(host, 2, { ctrlKey: true });
+    await rightClickRow(host, 3);
+    expect(selectedNames(host)).toEqual(["c.log"]);
+    expect(menuItem(t("sftp.menu.rename"))).toBeDefined();
+  });
+
+  it("leaves the keys to an open menu", async () => {
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    await clickRow(host, 1);
+    await clickRow(host, 2, { ctrlKey: true });
+    await rightClickRow(host, 2);
+    await press(list, "ArrowDown");
+    expect(selectedNames(host)).toEqual(["a.log", "b.log"]);
+    await press(list, "Enter");
+    expect(menuItem(t("sftp.menu.download"))).toBeUndefined();
+    await vi.waitFor(() => expect(backend.downloads).toEqual([`Downloads: ${home}/a.log`, `Downloads: ${home}/b.log`]));
+  });
+
+  it("closes its menu when its tab is hidden", async () => {
+    const { host, setActive } = await renderPanel();
+    await rightClickRow(host, 1);
+    expect(menuItem(t("sftp.menu.download"))).toBeDefined();
+    await setActive(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("uses ⌘ on macOS, where ⌘⌫ deletes the selection", async () => {
+    const info = useApp.getState().info;
+    useApp.setState({ info: { ...info, platform: "macos" } });
+    try {
+      const host = await render();
+      const list = host.querySelector('[role="listbox"]')!;
+      await clickRow(host, 1);
+      await clickRow(host, 2, { metaKey: true });
+      expect(selectedNames(host)).toEqual(["a.log", "b.log"]);
+      await chord(list, "Backspace", { metaKey: true });
+      expect(document.body.textContent).toContain(t("sftp.delete.titleMany", { n: 2 }));
+      expect(backend.lists).toEqual([home]);
+    } finally {
+      useApp.setState({ info });
+    }
+  });
+});
+
+async function type(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+/** Lets a rename or a new folder finish and the folder list again. */
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+/** A keydown that repeats while the key is held. */
+async function hold(target: Element, key: string) {
+  await act(async () => void target.dispatchEvent(new KeyboardEvent("keydown", { key, repeat: true, bubbles: true })));
+}
+
+describe("SftpPanel name fields", () => {
+  const listing = (...names: string[]) => [...folders("src"), ...files(...names)];
+  let reveal = vi.fn();
+  beforeEach(() => {
+    backend.list.mockImplementation(async (dir) => (dir === home ? listing("a.log", "b.log", "c.log") : []));
+    // jsdom has no scrollIntoView, which the keyboard selection calls.
+    reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("gives the focus back to the list after a rename with F2, and the keys go on from the renamed row", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    await clickRow(host, 1);
+    await press(list, "F2");
+    const input = rowsOf(host)[1].querySelector("input")!;
+    expect(document.activeElement).toBe(input);
+    await type(input, "d.log");
+    backend.list.mockResolvedValueOnce(listing("b.log", "c.log", "d.log"));
+    await press(input, "Enter");
+    expect(document.activeElement).toBe(list);
+    await settle();
+    expect(backend.renamed).toEqual([`${home}/a.log -> ${home}/d.log`]);
+    expect(selectedNames(host)).toEqual(["d.log"]);
+    // It now sorts last, and shows there.
+    expect(reveal.mock.contexts.at(-1)).toBe(rowsOf(host)[3]);
+    await press(list, "ArrowUp");
+    expect(selectedNames(host)).toEqual(["c.log"]);
+  });
+
+  it("gives the focus back to the list after Escape in a rename from the row's menu", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    // A press on a row focuses the list.
+    list.focus();
+    await rightClickRow(host, 2);
+    await act(async () => menuItem(t("sftp.menu.rename"))!.click());
+    const input = rowsOf(host)[2].querySelector("input")!;
+    expect(document.activeElement).toBe(input);
+    await type(input, "x.log");
+    await press(input, "Escape");
+    expect(document.activeElement).toBe(list);
+    expect(selectedNames(host)).toEqual(["b.log"]);
+    await press(list, "ArrowDown");
+    expect(selectedNames(host)).toEqual(["c.log"]);
+    await settle();
+    expect(backend.renamed).toEqual([]);
+  });
+
+  it("selects a new folder named with Enter, with the focus back on the list", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    await clickRow(host, 3);
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.newFolder")}"]`)!.click(),
+    );
+    const input = list.querySelector("input")!;
+    expect(document.activeElement).toBe(input);
+    await type(input, "logs");
+    backend.list.mockResolvedValueOnce([...folders("logs"), ...listing("a.log", "b.log", "c.log")]);
+    await press(input, "Enter");
+    expect(document.activeElement).toBe(list);
+    await settle();
+    expect(backend.made).toEqual([`${home}/logs`]);
+    expect(selectedNames(host)).toEqual(["logs"]);
+    await press(list, "ArrowDown");
+    expect(selectedNames(host)).toEqual(["src"]);
+  });
+
+  it("leaves the focus where it went when it leaves the field", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const refresh = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.refresh")}"]`)!;
+    await clickRow(host, 1);
+    await press(list, "F2");
+    await type(rowsOf(host)[1].querySelector("input")!, "d.log");
+    backend.list.mockResolvedValueOnce(listing("b.log", "c.log", "d.log"));
+    await act(async () => refresh.focus());
+    await settle();
+    expect(backend.renamed).toEqual([`${home}/a.log -> ${home}/d.log`]);
+    expect(document.activeElement).toBe(refresh);
+    // The renamed row keeps the selection, but a new folder doesn't take it.
+    expect(selectedNames(host)).toEqual(["d.log"]);
+
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.newFolder")}"]`)!.click(),
+    );
+    await type(list.querySelector("input")!, "logs");
+    backend.list.mockResolvedValueOnce([...folders("logs"), ...listing("b.log", "c.log", "d.log")]);
+    await act(async () => refresh.focus());
+    await settle();
+    expect(backend.made).toEqual([`${home}/logs`]);
+    expect(document.activeElement).toBe(refresh);
+    expect(selectedNames(host)).toEqual(["d.log"]);
+  });
+
+  it("acts once on a held Enter or Escape that closed the field", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    await clickRow(host, 0);
+    await press(list, "F2");
+    await press(rowsOf(host)[0].querySelector("input")!, "Enter");
+    expect(document.activeElement).toBe(list);
+    await hold(list, "Enter");
+    await hold(list, "Escape");
+    expect(backend.lists).not.toContain(`${home}/src`);
+    expect(selectedNames(host)).toEqual(["src"]);
+    await press(list, "Enter");
+    expect(backend.lists.at(-1)).toBe(`${home}/src`);
+  });
+});
+
+function holdListing() {
+  let finish!: (entries: FileEntry[]) => void;
+  const listing = new Promise<FileEntry[]>((resolve) => {
+    finish = resolve;
+  });
+  backend.list.mockReturnValueOnce(listing);
+  return async (entries: FileEntry[] = []) => act(async () => finish(entries));
+}
+
+async function openFolder(host: HTMLElement, index = 0) {
+  const row = host.querySelectorAll('[role="option"]')[index];
+  await act(async () => void row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+}
+
+function uploadDone(name: string, dir = home, sessionId = "s1") {
+  act(() =>
+    useTransfers.getState().handle({
+      transfer_id: name,
+      session_id: sessionId,
+      direction: "upload",
+      name,
+      uploaded_path: `${dir}/${name}`,
+      bytes: 1,
+      total: 1,
+      bytes_per_sec: 0,
+      state: "done",
+      error: null,
+    }),
+  );
+}
+
+async function advance(ms = 200) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe("SftpPanel folder changes", () => {
+  it("opens another folder at its top", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    list.scrollTop = 120;
+    await openFolder(host);
+    expect(host.querySelector(`[title="${src}"]`)).not.toBeNull();
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it("selects and shows the folder it came from after going up", async () => {
+    // jsdom has no scrollIntoView, and the rows of the parent folder do not exist yet.
+    const reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+    try {
+      const host = await render();
+      const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+      await openFolder(host, 1);
+      list.scrollTop = 120;
+      await press(list, "Backspace");
+      const selected = list.querySelector('[aria-selected="true"]');
+      expect(selected?.textContent).toContain("test");
+      expect(list.scrollTop).toBe(0);
+      expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+      expect(reveal.mock.contexts).toEqual([selected]);
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+});
+
+describe("SftpPanel refresh after uploads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("lets a slow navigation finish without refreshing the parent", async () => {
+    const host = await render();
+    const finish = holdListing();
+    await openFolder(host);
+    uploadDone("one");
+    await advance(32);
+    uploadDone("two");
+    await advance();
+    await finish();
+    await advance();
+    expect(backend.lists).toEqual([home, src]);
+    expect(host.querySelector(`[title="${src}"]`)).not.toBeNull();
+  });
+
+  it("refreshes only the latest destination when it changed during navigation", async () => {
+    const host = await render();
+    const first = holdListing();
+    await openFolder(host);
+    const second = holdListing();
+    await openFolder(host, 1);
+    const test = `${home}/test`;
+    uploadDone("one", src);
+    uploadDone("two", test);
+    uploadDone("three", test);
+    await advance();
+    expect(backend.lists).toEqual([home, src, test]);
+    await second();
+    await first();
+    await advance();
+    expect(backend.lists).toEqual([home, src, test, test]);
+    expect(host.querySelector(`[title="${test}"]`)).not.toBeNull();
+  });
+
+  it("coalesces uploads and keeps the selected row and rename draft through a reorder", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const row = list.querySelector<HTMLElement>('[role="option"]')!;
+    row.scrollIntoView = vi.fn();
+    await act(async () => row.click());
+    await press(list, "F2");
+    const input = row.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "draft");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    list.scrollTop = 100;
+    backend.list.mockResolvedValueOnce(folders("a", "src", "test"));
+    uploadDone("one");
+    await advance(32);
+    uploadDone("two");
+    await advance();
+    expect(backend.lists).toEqual([home, home]);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("draft");
+    expect(list.querySelector('[aria-selected="true"]')).toBe(row);
+    expect(list.scrollTop).toBe(100);
+    expect(row.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("preserves a failed navigation and retries the requested folder after the parent refreshes", async () => {
+    const host = await render();
+    const stale = holdListing();
+    uploadDone("one");
+    await advance();
+    backend.list.mockRejectedValueOnce(new Error("denied"));
+    await openFolder(host);
+    await stale();
+    await advance();
+    expect(backend.lists).toEqual([home, home, src, home]);
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+    const retry = [...host.querySelectorAll("button")].find((el) => el.textContent === t("btn.retry"))!;
+    await act(async () => retry.click());
+    expect(backend.lists.at(-1)).toBe(src);
+    expect(host.textContent).not.toContain(t("sftp.loadFailed"));
+  });
+
+  it("keeps a new folder input and clears a selection that no longer exists", async () => {
+    const host = await render();
+    const list = host.querySelector('[role="listbox"]')!;
+    const first = list.querySelector<HTMLElement>('[role="option"]')!;
+    await act(async () => first.click());
+    const create = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.newFolder")}"]`)!;
+    await act(async () => create.click());
+    const input = list.querySelector("input")!;
+    backend.list.mockResolvedValueOnce(folders("test"));
+    uploadDone("one");
+    await advance();
+    expect(document.activeElement).toBe(input);
+    uploadDone("two");
+    await advance();
+    expect(list.querySelector('[aria-selected="true"]')).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("ignores a pre-lock result and reopens the requested folder after unlocking", async () => {
+    const host = await render();
+    const finish = holdListing();
+    await openFolder(host);
+    await setLocked(true);
+    uploadDone("one");
+    await finish();
+    await advance();
+    expect(host.querySelector(`[title="${home}"]`)).not.toBeNull();
+    expect(backend.lists).toEqual([home, src]);
+    await setLocked(false);
+    await advance();
+    expect(backend.lists).toEqual([home, src, src]);
+    expect(host.querySelector(`[title="${src}"]`)).not.toBeNull();
+  });
+
+  it("waits for unlock to refresh an upload that finished behind the lock screen", async () => {
+    await render();
+    await setLocked(true);
+    uploadDone("one");
+    await advance();
+    expect(backend.lists).toEqual([home]);
+    await setLocked(false);
+    await advance();
+    expect(backend.lists).toEqual([home, home]);
+  });
+
+  it("drops queued work on reconnect and ignores other sessions and directories", async () => {
+    await render();
+    uploadDone("one");
+    act(() => unmount!());
+    await render("s2");
+    uploadDone("two", home, "s1");
+    uploadDone("three", src, "s2");
+    await advance();
+    expect(backend.lists).toEqual([home, home]);
+  });
+});
 
 describe("SftpPanel behind the lock screen", () => {
   it("takes no file drops", async () => {
@@ -169,11 +816,383 @@ describe("SftpPanel behind the lock screen", () => {
 describe("SftpPanel host capabilities", () => {
   it.each([false, true])("only offers an external editor when the host supports it (HarmonyOS=%s)", async (harmony) => {
     backend.harmony = harmony;
+    backend.list.mockResolvedValue([
+      {
+        name: "generated.txt",
+        path: "/home/me/generated.txt",
+        is_dir: false,
+        is_symlink: false,
+        size: 1,
+        modified: null,
+        permissions: "-rw-------",
+      },
+    ]);
     const host = await render();
     const file = [...host.querySelectorAll("*")].find((el) => el.textContent === "generated.txt")!;
     await act(async () => void file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
     const labels = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
     expect(labels.some((label) => label?.includes(t("sftp.menu.download")))).toBe(true);
     expect(labels.some((label) => label?.includes(t("sftp.menu.edit")))).toBe(!harmony);
+  });
+});
+
+async function renderPanel(initialActive = true) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const draw = (active: boolean) =>
+    act(async () => root.render(<SftpPanel tabId="tab" sessionId="s1" hostName="web" active={active} />));
+  await draw(initialActive);
+  unmount = () => {
+    root.unmount();
+    host.remove();
+  };
+  return { host, setActive: draw };
+}
+
+function isSpinning(button: Element | null): boolean {
+  return !!button && [...button.classList].some((name) => name.includes("spin"));
+}
+
+describe("SftpPanel automatic refresh", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // A fresh jsdom document reports no focus, which stops polling unless an earlier test happened to focus an element.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("polls modification time every 3 seconds and lists only when it changed", async () => {
+    const host = await render();
+    expect(backend.lists).toEqual([home]);
+
+    backend.stats = [];
+    await advance(3000);
+    expect(backend.stats).toEqual([home]);
+    expect(backend.lists).toEqual([home]);
+
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    backend.list.mockResolvedValueOnce(folders("added", "src", "test"));
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home]);
+    expect(host.textContent).toContain("added");
+
+    // One follow-up listing catches same-second changes, then normal mtime comparison resumes.
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home, home]);
+
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home, home]);
+  });
+
+  it("re-lists once on the next poll after a change to catch same-second updates", async () => {
+    const host = await render();
+    expect(backend.lists).toEqual([home]);
+
+    // First change in second 2: poll sees mtime 2000 and lists "a".
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    backend.list.mockResolvedValueOnce(folders("a", "src", "test"));
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home]);
+    expect(host.textContent).toContain("a");
+
+    // Second change in the same second: mtime stays 2000, but the next poll re-lists once and picks up "b".
+    backend.list.mockResolvedValueOnce(folders("a", "b", "src", "test"));
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home, home]);
+    expect(host.textContent).toContain("b");
+
+    // After the single follow-up listing, polling returns to normal mtime comparison.
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home, home]);
+  });
+
+  it("stops polling when unfocused, inactive, or locked, and lists again on focus and tab activation", async () => {
+    let focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    const { setActive } = await renderPanel(true);
+    expect(backend.lists).toEqual([home]);
+
+    focused = false;
+    await act(async () => void window.dispatchEvent(new Event("blur")));
+    backend.stats = [];
+    await advance(6000);
+    expect(backend.stats).toEqual([]);
+    expect(backend.lists).toEqual([home]);
+
+    focused = true;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(backend.lists).toEqual([home, home]);
+
+    await setActive(false);
+    backend.stats = [];
+    await advance(6000);
+    expect(backend.stats).toEqual([]);
+    expect(backend.lists).toEqual([home, home]);
+
+    await setActive(true);
+    expect(backend.lists).toEqual([home, home, home]);
+
+    await setLocked(true);
+    backend.stats = [];
+    await advance(6000);
+    expect(backend.stats).toEqual([]);
+    expect(backend.lists).toEqual([home, home, home]);
+  });
+
+  it("keeps selection and scroll position on automatic refresh", async () => {
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const row = list.querySelector<HTMLElement>('[role="option"]')!;
+    await act(async () => row.click());
+    list.scrollTop = 100;
+
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    backend.list.mockResolvedValueOnce(folders("a", "src", "test"));
+    await advance(3000);
+
+    expect(backend.lists).toEqual([home, home]);
+    expect(list.querySelector('[aria-selected="true"]')?.textContent).toContain("src");
+    expect(list.scrollTop).toBe(100);
+  });
+
+  it("keeps an open rename or new-folder field open and lists after it closes", async () => {
+    let focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    const host = await render();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const row = list.querySelector<HTMLElement>('[role="option"]')!;
+
+    await act(async () => row.click());
+    await press(list, "F2");
+    const renameInput = row.querySelector("input")!;
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    await advance(3000);
+    expect(backend.lists).toEqual([home]);
+    expect(document.activeElement).toBe(renameInput);
+
+    await press(renameInput, "Escape");
+    expect(backend.lists).toEqual([home, home]);
+
+    const createBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.newFolder")}"]`)!;
+    await act(async () => createBtn.click());
+    const createInput = list.querySelector("input")!;
+    focused = false;
+    await act(async () => void window.dispatchEvent(new Event("blur")));
+    focused = true;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(backend.lists).toEqual([home, home]);
+    expect(document.activeElement).toBe(createInput);
+
+    await press(createInput, "Escape");
+    expect(backend.lists).toEqual([home, home, home]);
+  });
+
+  it("leaves the list untouched on failed stat or automatic listing, with no spinner", async () => {
+    const host = await render();
+    const refreshBtn = host.querySelector(`button[aria-label="${t("sftp.refresh")}"]`);
+
+    backend.stats = [];
+    backend.stat.mockRejectedValueOnce(new Error("timeout"));
+    await advance(3000);
+    expect(backend.stats).toEqual([home]);
+    expect(host.textContent).not.toContain(t("sftp.loadFailed"));
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    backend.list.mockRejectedValueOnce(new Error("transient"));
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home]);
+    expect(host.textContent).not.toContain(t("sftp.loadFailed"));
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+    expect(isSpinning(refreshBtn)).toBe(false);
+
+    // An empty folder shows no loading spinner during an automatic refresh.
+    backend.list.mockResolvedValueOnce([]);
+    await openFolder(host);
+    const finish = holdListing();
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 3000 });
+    await advance(3000);
+    expect(backend.lists.at(-1)).toBe(src);
+    expect(host.textContent).not.toContain(t("sftp.loading"));
+    expect(isSpinning(refreshBtn)).toBe(false);
+    await finish([]);
+  });
+
+  it("reads the baseline mtime from sftp_list without an extra sftp_stat call on open", async () => {
+    const host = await render();
+    expect(backend.stats).toEqual([]);
+    expect(backend.lists).toEqual([home]);
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+
+    // No extra listing when the next poll reports the same mtime returned by sftp_list.
+    await advance(3000);
+    expect(backend.stats).toEqual([home]);
+    expect(backend.lists).toEqual([home]);
+
+    // A change after the baseline stat is picked up on the next poll.
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    backend.list.mockResolvedValueOnce(folders("added", "src", "test"));
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home]);
+    expect(host.textContent).toContain("added");
+  });
+
+  it("still lists when stat fails, ignores a stale listing after changing folders, and does not loop without mtime", async () => {
+    backend.stat.mockRejectedValueOnce(new Error("unsupported"));
+    const host = await render();
+    expect(backend.stats).toEqual([]);
+    expect(backend.lists).toEqual([home]);
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+
+    // Start opening src with a slow listing, then switch away before it resolves.
+    backend.stat.mockResolvedValueOnce({ is_dir: true, size: 0, modified: 9999 });
+    const finishSrc = holdListing();
+    await openFolder(host);
+    expect(backend.lists).toEqual([home, src]);
+
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: null });
+    const refreshBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.refresh")}"]`)!;
+    await act(async () => refreshBtn.click());
+    expect(backend.lists).toEqual([home, src, home]);
+
+    // Stale listing and stat from the aborted src open arrive late and must be ignored.
+    await finishSrc([]);
+    await advance(6000);
+    expect(backend.lists).toEqual([home, src, home]);
+  });
+
+  it("does not run a deferred auto-refresh when closing an edit field while blurred, hidden, or inactive", async () => {
+    let focused = true;
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const { host, setActive } = await renderPanel(true);
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const row = list.querySelector<HTMLElement>('[role="option"]')!;
+
+    // Deferred while blurred
+    await act(async () => row.click());
+    await press(list, "F2");
+    const renameInput = row.querySelector("input")!;
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 2000 });
+    await advance(3000);
+    expect(backend.lists).toEqual([home]);
+
+    focused = false;
+    await act(async () => void window.dispatchEvent(new Event("blur")));
+    await press(renameInput, "Escape");
+    expect(backend.lists).toEqual([home]);
+
+    focused = true;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(backend.lists).toEqual([home, home]);
+
+    // Deferred while inactive tab
+    const createBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.newFolder")}"]`)!;
+    await act(async () => createBtn.click());
+    const createInput = list.querySelector("input")!;
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 3000 });
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home]);
+
+    await setActive(false);
+    await press(createInput, "Escape");
+    expect(backend.lists).toEqual([home, home]);
+
+    await setActive(true);
+    expect(backend.lists).toEqual([home, home, home]);
+
+    // Deferred while document hidden
+    await act(async () => createBtn.click());
+    const hiddenInput = list.querySelector("input")!;
+    backend.stat.mockResolvedValue({ is_dir: true, size: 0, modified: 4000 });
+    await advance(3000);
+    expect(backend.lists).toEqual([home, home, home]);
+
+    visibility = "hidden";
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await press(hiddenInput, "Escape");
+    expect(backend.lists).toEqual([home, home, home]);
+  });
+
+  it("retries a background upload refresh after unlock when it failed with a locked error", async () => {
+    await render();
+    expect(backend.lists).toEqual([home]);
+
+    // Backend locks before the frontend store reflects the lock state.
+    backend.locked = true;
+    uploadDone("one");
+    await advance(100);
+    expect(backend.lists).toEqual([home, home]);
+
+    await setLocked(true);
+    await setLocked(false);
+    await advance(100);
+    expect(backend.lists).toEqual([home, home, home]);
+  });
+});
+
+describe("SftpPanel refresh feedback", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("spins the header refresh button for at least 500ms on header and menu refresh", async () => {
+    const host = await render();
+    const refreshBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sftp.refresh")}"]`)!;
+    expect(isSpinning(refreshBtn)).toBe(false);
+
+    await act(async () => refreshBtn.click());
+    expect(isSpinning(refreshBtn)).toBe(true);
+    await advance(499);
+    expect(isSpinning(refreshBtn)).toBe(true);
+    await advance(1);
+    expect(isSpinning(refreshBtn)).toBe(false);
+
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const finish = holdListing();
+    await act(async () => void list.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    const refreshItem = [...document.querySelectorAll('[role="menuitem"]')].find(
+      (el) => el.textContent === t("sftp.menu.refresh"),
+    ) as HTMLElement;
+    await act(async () => refreshItem.click());
+    expect(isSpinning(refreshBtn)).toBe(true);
+    await advance(700);
+    expect(isSpinning(refreshBtn)).toBe(true);
+    await finish(folders("src", "test"));
+    expect(isSpinning(refreshBtn)).toBe(false);
+  });
+
+  it("spins the retry button on the error message while retrying", async () => {
+    const host = await render();
+    backend.list.mockRejectedValueOnce(new Error("denied"));
+    await openFolder(host);
+
+    const retryBtn = () => [...host.querySelectorAll("button")].find((el) => el.textContent === t("btn.retry")) ?? null;
+    expect(isSpinning(retryBtn())).toBe(false);
+
+    let rejectRetry!: (e: Error) => void;
+    backend.list.mockReturnValueOnce(
+      new Promise<FileEntry[]>((_, reject) => {
+        rejectRetry = reject;
+      }),
+    );
+    await act(async () => retryBtn()!.click());
+    expect(retryBtn()).not.toBeNull();
+    expect(isSpinning(retryBtn())).toBe(true);
+
+    await act(async () => rejectRetry(new Error("still denied")));
+    expect(isSpinning(retryBtn())).toBe(true);
+    await advance(499);
+    expect(isSpinning(retryBtn())).toBe(true);
+    await advance(1);
+    expect(isSpinning(retryBtn())).toBe(false);
+
+    await act(async () => retryBtn()!.click());
+    expect(host.textContent).not.toContain(t("sftp.loadFailed"));
   });
 });

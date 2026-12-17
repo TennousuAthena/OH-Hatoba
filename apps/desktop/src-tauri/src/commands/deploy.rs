@@ -1,12 +1,10 @@
-//! In-app deployment of the sync Worker (spec §6.7, DEPLOY-01…07), and its upgrades (DEPLOY-08).
-
 use std::sync::Arc;
 
 use crate::host::ipc::Channel;
 use crate::host::{AppHandle, State};
 use hatoba_core::sync::deploy::{
     self as core_deploy, DatabasePlan, Deployment, Outcome, Step, StepFailure, StepStatus, Target,
-    UpgradeWorker, WorkerPlan,
+    UpgradeWorker,
 };
 use hatoba_core::sync::{
     SyncBackend, SyncConfig, WorkerBackend, WorkerDeployment, flows, save_session,
@@ -16,14 +14,12 @@ use zeroize::Zeroizing;
 use crate::deploy::bundle;
 use crate::dto::{
     CloudflareAccount, DeployDatabaseAction, DeployOutcome, DeployPlan, DeployProgress,
-    DeployStart, DeployStep, DeployStepStatus, DeployTarget, DeployWorkerAction, UpgradeDefaults,
-    UpgradePlan, UpgradeTarget, UpgradeWorkerAction,
+    DeployStart, DeployTarget, UpgradeDefaults, UpgradePlan, UpgradeTarget, UpgradeWorkerAction,
 };
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::state::AppState;
 use crate::sync::{self, Trigger, device_info};
 
-/// Names the field of an invalid target, so the wizard can mark it.
 fn deploy_error(e: hatoba_core::Error) -> AppError {
     match e {
         hatoba_core::Error::InvalidItem(field) => AppError::invalid(&field, "invalid name"),
@@ -43,30 +39,12 @@ fn target(input: DeployTarget) -> Target {
     }
 }
 
-fn step(step: Step) -> DeployStep {
-    match step {
-        Step::Verify => DeployStep::Verify,
-        Step::Inspect => DeployStep::Inspect,
-        Step::CreateDatabase => DeployStep::CreateDatabase,
-        Step::Migrate => DeployStep::Migrate,
-        Step::Upload => DeployStep::Upload,
-        Step::SetupToken => DeployStep::SetupToken,
-        Step::Route => DeployStep::Route,
-        Step::Wait => DeployStep::Wait,
-    }
-}
-
-/// Sends each step's progress to the wizard.
 fn reporter(progress: &Channel<DeployProgress>) -> impl Fn(Step, StepStatus) + Send + Sync + '_ {
     move |s, status| {
         tracing::info!(step = s as u8, ?status, "deploy step");
         let _ = progress.send(DeployProgress {
-            step: step(s),
-            status: match status {
-                StepStatus::Running => DeployStepStatus::Running,
-                StepStatus::Done => DeployStepStatus::Done,
-                StepStatus::Skipped => DeployStepStatus::Skipped,
-            },
+            step: s.into(),
+            status: status.into(),
         });
     }
 }
@@ -82,8 +60,8 @@ fn step_failed(failure: StepFailure) -> AppError {
     deploy_error(failure.error)
 }
 
-/// Step 1 (DEPLOY-02): checks the API token. The token crosses to Rust here once; every later
-/// call names the deployment by the returned handle (DEPLOY-07).
+/// The token crosses to Rust here once; every later call names the deployment by the returned
+/// handle.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_start(
@@ -92,9 +70,7 @@ pub async fn deploy_start(
     account_id: Option<String>,
 ) -> AppResult<DeployStart> {
     let api_token = Zeroizing::new(api_token);
-    if !state.vault().is_unlocked() {
-        return Err(AppError::locked());
-    }
+    drop(state.require_unlocked()?);
     let bundle = bundle()?;
     let deployment = Deployment::new(&api_token, Arc::clone(&bundle)).map_err(deploy_error)?;
     let info = deployment
@@ -122,7 +98,6 @@ pub async fn deploy_start(
     })
 }
 
-/// Step 2: what the deployment will do, before anything is written.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_inspect(
@@ -149,20 +124,14 @@ pub async fn deploy_inspect(
     };
     Ok(DeployPlan {
         subdomain: plan.subdomain,
-        worker: match plan.worker {
-            WorkerPlan::Create => DeployWorkerAction::Create,
-            WorkerPlan::Update => DeployWorkerAction::Update,
-            WorkerPlan::HasVault => DeployWorkerAction::HasVault,
-            WorkerPlan::Foreign => DeployWorkerAction::Foreign,
-        },
+        worker: plan.worker.into(),
         database,
         database_name,
         vault_url: plan.vault_url,
     })
 }
 
-/// Steps 2 to 8 (DEPLOY-03), reporting each step on `progress`. Run it again after a failure to
-/// continue the deployment (DEPLOY-05).
+/// Run it again after a failure to continue the deployment.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_run(
@@ -186,7 +155,6 @@ pub async fn deploy_run(
     })
 }
 
-/// "Check again" while step 8 waits for the Worker.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_check(
@@ -203,7 +171,6 @@ pub async fn deploy_check(
     Ok(ready)
 }
 
-/// "Remove what Hatoba created": only what this deployment created (DEPLOY-05).
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_cleanup(state: State<'_, AppState>, handle: String) -> AppResult<()> {
@@ -215,16 +182,14 @@ pub async fn deploy_cleanup(state: State<'_, AppState>, handle: String) -> AppRe
     })
 }
 
-/// Ends the deployment and forgets its tokens (the user cancelled or left the wizard).
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub fn deploy_cancel(state: State<'_, AppState>, handle: String) {
     state.deploy.end(&handle);
 }
 
-/// The master password step after a deployment: Flow A step 3 (§6.6) with the Worker URL and the
-/// setup token from the deployment, then deletes the `SETUP_TOKEN` secret (DEPLOY-06) and ends
-/// the deployment.
+/// The master password step after a deployment: Flow A (§6.6) with the Worker URL and the
+/// setup token from the deployment, then deletes the `SETUP_TOKEN` secret and ends the deployment.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_setup(
@@ -280,11 +245,8 @@ pub async fn deploy_setup(
     Ok(())
 }
 
-/// The master password step when step 2 found the Worker already holding a vault: Flow C (§6.6)
-/// against that Worker's workers.dev URL, then ends the deployment, which deployed nothing.
-///
-/// The sync settings record no deployment: the app did not deploy this Worker, so an update
-/// treats it like one deployed by hand (a Git integration may redeploy it).
+/// The sync settings record no deployment: the app did not deploy this Worker, so an update treats
+/// it like one deployed by hand (a Git integration may redeploy it).
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_join(
@@ -338,7 +300,6 @@ pub async fn deploy_join(
     Ok(())
 }
 
-/// `https://{name}.{subdomain}.workers.dev` → `name`.
 fn workers_dev_name(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
@@ -347,12 +308,15 @@ fn workers_dev_name(url: &str) -> Option<String> {
     labels.next().is_none().then(|| name.to_owned())
 }
 
-/// The Worker URL in the sync settings, which an upgrade polls.
-fn configured_url(state: &AppState) -> AppResult<(String, Option<WorkerDeployment>)> {
-    match state.vault().sync_config()? {
+fn configured_url_in(vault: &hatoba_core::Vault) -> AppResult<(String, Option<WorkerDeployment>)> {
+    match vault.sync_config()? {
         Some(SyncConfig::Worker { url, deployment }) => Ok((url, deployment)),
         _ => Err(AppError::new(ErrorCode::Sync, "sync does not use a Worker")),
     }
+}
+
+fn configured_url(state: &AppState) -> AppResult<(String, Option<WorkerDeployment>)> {
+    configured_url_in(&state.vault())
 }
 
 fn upgrade_target(state: &AppState, input: UpgradeTarget) -> AppResult<core_deploy::UpgradeTarget> {
@@ -363,19 +327,15 @@ fn upgrade_target(state: &AppState, input: UpgradeTarget) -> AppResult<core_depl
     })
 }
 
-/// Once the Worker answers with the bundled version, sync rereads it, resumes if the old version
-/// paused it, and pushes what waited.
 fn upgraded(app: &AppHandle) {
     let app = app.clone();
     crate::host::async_runtime::spawn(async move { sync::recheck_worker(&app).await });
 }
 
-/// What "Update Worker" starts from (DEPLOY-08): the account ID and Worker name recorded when the
-/// app deployed the Worker, or else the name in its workers.dev URL.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn deploy_upgrade_defaults(state: State<'_, AppState>) -> AppResult<UpgradeDefaults> {
-    let (url, deployment) = configured_url(&state)?;
+pub async fn deploy_upgrade_defaults(state: State<'_, AppState>) -> AppResult<UpgradeDefaults> {
+    let (url, deployment) = state.vault_blocking(|v| configured_url_in(v)).await?;
     Ok(match deployment {
         Some(d) => UpgradeDefaults {
             url,
@@ -392,7 +352,6 @@ pub fn deploy_upgrade_defaults(state: State<'_, AppState>) -> AppResult<UpgradeD
     })
 }
 
-/// Step 2 of an upgrade: what it will do, before anything is written.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_upgrade_inspect(
@@ -426,8 +385,7 @@ pub async fn deploy_upgrade_inspect(
     })
 }
 
-/// "Update Worker" (DEPLOY-08): the deployment steps as an upgrade, reporting each step on
-/// `progress`. Run it again after a failure to continue the upgrade.
+/// Run it again after a failure to continue the upgrade.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn deploy_upgrade(

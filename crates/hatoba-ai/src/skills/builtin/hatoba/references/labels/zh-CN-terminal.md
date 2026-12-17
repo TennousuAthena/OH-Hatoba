@@ -139,7 +139,6 @@ The labels that these files name in English, as the interface shows them in Simp
 |---|---|
 | SFTP | SFTP |
 | Show or hide the SFTP file panel | 显示或隐藏 SFTP 文件面板 |
-| Connect to browse files. | 连接后才能浏览文件。 |
 
 ### Browsing
 
@@ -171,6 +170,9 @@ The labels that these files name in English, as the interface shows them in Simp
 | The name can’t be empty or contain /. | 名称不能为空，也不能包含 /。 |
 | This file will be permanently deleted from the server. This can’t be undone. | 这个文件会从服务器上永久删除，无法撤销。 |
 | This folder and everything in it will be permanently deleted from the server. This can’t be undone. | 这个文件夹及其中的所有内容会从服务器上永久删除，无法撤销。 |
+| Delete {n} items? | 删除 {n} 项？ |
+| These files will be permanently deleted from the server. This can’t be undone. | 这些文件会从服务器上永久删除，无法撤销。 |
+| These items and everything in the selected folders will be permanently deleted from the server. This can’t be undone. | 这些项目及所选文件夹中的所有内容会从服务器上永久删除，无法撤销。 |
 | Path copied | 路径已复制 |
 | Drop to upload to {path} | 松开以上传到 {path} |
 
@@ -212,6 +214,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Transfers | 传输 |
 | Cancel transfer | 取消传输 |
 | Dismiss | 清除 |
+| Waiting | 等待中 |
 | Cancelled | 已取消 |
 | Done | 已完成 |
 

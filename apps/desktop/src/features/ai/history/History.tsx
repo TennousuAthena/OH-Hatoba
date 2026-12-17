@@ -27,9 +27,9 @@ import {
   renameConversation,
 } from "../actions/conversations";
 import { conversationBusy, openConversation } from "../actions/slots";
-import { MAX_TITLE_CHARS } from "../fork";
-import { sortConversations } from "../models";
-import { conversationPlace, placeName } from "../place";
+import { MAX_TITLE_CHARS } from "@/lib/ai/fork";
+import { sortConversations } from "@/lib/ai/models";
+import { conversationPlace, placeName } from "@/lib/ai/place";
 import { highlightParts, oneLine, SEARCH_DEBOUNCE_MS } from "./search";
 import { conversationActivity, useAi } from "../store";
 import s from "./History.module.css";
@@ -40,7 +40,6 @@ type Search =
   | { state: "done"; query: string; hits: AiSearchHit[] }
   | { state: "failed" };
 
-/** AI-24: matches for `query`, asked of Rust once typing pauses. */
 function useSearch(query: string): [Search, () => void] {
   const [result, setResult] = useState<Search>({ state: "idle" });
   const [retry, setRetry] = useState(0);
@@ -67,7 +66,6 @@ function useSearch(query: string): [Search, () => void] {
   return [result, () => setRetry((n) => n + 1)];
 }
 
-/** AI-23: conversations by last activity, pinned first, with title, host or quick-connect target, and time. */
 export function History({
   slotId,
   currentId,
@@ -82,9 +80,10 @@ export function History({
   const failed = useAi((st) => st.historyFailed);
   const hosts = useAllHosts();
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** The More button of the row being renamed. */
+  const renamingMore = useRef<HTMLButtonElement>(null);
   const menu = useMenu();
   const [menuEntries, setMenuEntries] = useState<MenuEntry[]>([]);
-  /** The row whose ⋯ button opened the menu. */
   const [menuRow, setMenuRow] = useState<string | null>(null);
   const list = useMemo(() => (history ? sortConversations(history) : null), [history]);
   const [query, setQuery] = useState("");
@@ -100,7 +99,6 @@ export function History({
     onClose();
   };
 
-  // A hit opens its conversation and scrolls to the matching entry.
   const openHit = (hit: AiSearchHit) => {
     void openConversation(slotId, hit.conversation_id, hit.entry_id);
     onClose();
@@ -126,7 +124,7 @@ export function History({
     e.stopPropagation();
     setMenuEntries([
       { label: t("ai.history.open"), icon: "chat-circle-dots", onSelect: () => open(c) },
-      // AI-43: a copy of the whole conversation, which opens here; not while it is busy in its tab or a fork of it is being made.
+      // Not while it is busy in its tab or a fork of it is being made.
       {
         label: t("ai.history.fork"),
         icon: "git-fork",
@@ -208,6 +206,7 @@ export function History({
                         if (title !== null && title.trim() && title.trim() !== c.title)
                           void renameConversation(c.id, title.trim());
                       }}
+                      returnFocus={() => renamingMore.current?.focus()}
                     />
                   ) : (
                     <div className={s.rowTitle}>
@@ -226,6 +225,7 @@ export function History({
                   </div>
                 </div>
                 <IconButton
+                  ref={renaming === c.id ? renamingMore : undefined}
                   icon="dots-three"
                   label={t("ai.history.more")}
                   className={s.more}
@@ -233,6 +233,14 @@ export function History({
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   onClick={(e) => showMenu(e, c, e.currentTarget)}
+                  // A held Enter or Escape acts once. After it closed the title field, its repeats come here,
+                  // where Enter would open the menu and Escape would stop the reply in the AI panel.
+                  onKeyDown={(e) => {
+                    if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                  }}
                 />
               </div>
             );
@@ -244,10 +252,6 @@ export function History({
   );
 }
 
-/**
- * AI-07: a conversation whose turn is running or waiting for approval, in a tab or in the background, marked as
- * the tab bar marks its tab, so that it can be found and opened again.
- */
 function Activity({ id }: { id: string }) {
   const t = useT();
   const activity = useAi((st) => conversationActivity(st, id));
@@ -367,8 +371,16 @@ function SearchResults({
   );
 }
 
-/** Inline rename: Enter or blur saves, Esc cancels. */
-function TitleInput({ initial, onDone }: { initial: string; onDone: (title: string | null) => void }) {
+function TitleInput({
+  initial,
+  onDone,
+  returnFocus,
+}: {
+  initial: string;
+  onDone: (title: string | null) => void;
+  /** Takes the focus when Enter or Escape closes the field, which would otherwise drop it to the page. */
+  returnFocus: () => void;
+}) {
   const t = useT();
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);
@@ -377,10 +389,12 @@ function TitleInput({ initial, onDone }: { initial: string; onDone: (title: stri
     ref.current?.focus();
     ref.current?.select();
   }, []);
-  const finish = (v: string | null) => {
+  const finish = (v: string | null, byKey: boolean) => {
     if (done.current) return;
     done.current = true;
     onDone(v);
+    // After `done` is set, so the blur this causes doesn't save what Escape cancelled.
+    if (byKey) returnFocus();
   };
   return (
     <input
@@ -391,15 +405,15 @@ function TitleInput({ initial, onDone }: { initial: string; onDone: (title: stri
       aria-label={t("ai.history.renameLabel")}
       onChange={(e) => setValue(e.target.value)}
       onClick={(e) => e.stopPropagation()}
-      onBlur={() => finish(value)}
+      onBlur={() => finish(value, false)}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Enter" && !isImeEvent(e)) {
           e.preventDefault();
-          finish(value);
+          finish(value, true);
         } else if (e.key === "Escape") {
           e.preventDefault();
-          finish(null);
+          finish(null, true);
         }
       }}
     />

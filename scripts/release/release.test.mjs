@@ -20,6 +20,7 @@ import {
   releaseOutputs,
   releaseTarget,
   signatureName,
+  skippedByCi,
   updateNotes,
   updaterPubkey,
   verifyUpdaterSignature,
@@ -41,8 +42,8 @@ function repository(t) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), contents);
   };
-  const commit = (subject, { body, path = "src/main.rs" } = {}) => {
-    write(path, `${(count += 1)}\n`);
+  const commit = (subject, { body, path = "src/main.rs", contents } = {}) => {
+    write(path, contents ?? `${(count += 1)}\n`);
     run("add", "--all");
     run("commit", "--quiet", "-m", subject, ...(body ? ["-m", body] : []));
     return run("rev-parse", "HEAD");
@@ -144,6 +145,71 @@ test("rejects a note without a level-two heading or a body", (t) => {
   assert.throws(() => composeNotes("0.1.0", REPOSITORY, repo.root), /must start with a '## <title>' heading/);
   repo.note("0.1.0", "## Title\n\n");
   assert.throws(() => composeNotes("0.1.0", REPOSITORY, repo.root), /has a heading but no body/);
+});
+
+test("requires the skill version bump and update command when skills/hatoba-cli substantively changed", (t) => {
+  const repo = repository(t);
+  const v1Skill = '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.1.0"\n---\nold body\n';
+  const v2Body = '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.1.0"\n---\nnew body\n';
+  const v2Bumped = '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.2.0"\n---\nnew body\n';
+  repo.commit("Initial commit", { path: "skills/hatoba-cli/SKILL.md", contents: v1Skill });
+  repo.run("tag", "v0.1.0");
+  repo.commit("feat(cli): mention memory in skill (#10)", { path: "skills/hatoba-cli/SKILL.md", contents: v2Body });
+
+  // Without bumping metadata.hatoba-version, check fails even if the note has the update command.
+  repo.note("0.2.0", "## Memory\n\nAgents now read host memories. Run `npx skills update hatoba-cli -g` to update.\n");
+  assert.throws(() => composeNotes("0.2.0", REPOSITORY, repo.root), /hatoba-version/);
+
+  // After bumping metadata.hatoba-version, a note without the update command still fails.
+  repo.commit("chore(release): prepare v0.2.0", { path: "skills/hatoba-cli/SKILL.md", contents: v2Bumped });
+  repo.note("0.2.0", "## Memory\n\nAgents now read host memories.\n");
+  assert.throws(() => composeNotes("0.2.0", REPOSITORY, repo.root), /npx skills update hatoba-cli -g/);
+
+  // With both the version bump and the update command in the note, check passes.
+  repo.note("0.2.0", "## Memory\n\nAgents now read host memories. Run `npx skills update hatoba-cli -g` to update.\n");
+  const notes = composeNotes("0.2.0", REPOSITORY, repo.root);
+  assert.ok(notes.includes("npx skills update hatoba-cli -g"), notes);
+});
+
+test("does not require the skill update command when skills/hatoba-cli did not substantively change", (t) => {
+  const repo = repository(t);
+  const legacySkill = "---\nname: hatoba-cli\n---\nsame body\n";
+  const taggedSkill = '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.1.0"\n---\nsame body\n';
+  repo.commit("Initial commit", { path: "skills/hatoba-cli/SKILL.md", contents: legacySkill });
+  repo.run("tag", "v0.1.0");
+  repo.commit("fix: unrelated change (#11)");
+
+  const notes = composeNotes("0.2.0", REPOSITORY, repo.root);
+  assert.ok(notes.includes("- unrelated change (#11)"), notes);
+
+  // Adding only metadata.hatoba-version without changing the skill body is not a substantive change.
+  repo.commit("chore: tag existing skill version", { path: "skills/hatoba-cli/SKILL.md", contents: taggedSkill });
+  const notesAfterMetadataOnly = composeNotes("0.2.0", REPOSITORY, repo.root);
+  assert.ok(notesAfterMetadataOnly.includes("- unrelated change (#11)"), notesAfterMetadataOnly);
+});
+
+test("bump plans a skill version update only when skills/hatoba-cli substantively changed", async (t) => {
+  const { planSkillBump } = await import("./bump.mjs");
+  const repo = repository(t);
+  const v1Skill = '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.1.0"\n---\nold body\n';
+  repo.commit("Initial commit", { path: "skills/hatoba-cli/SKILL.md", contents: v1Skill });
+  repo.run("tag", "v0.1.0");
+  repo.commit("fix: unrelated change (#11)");
+
+  // Unchanged skill: bump leaves SKILL.md untouched.
+  const unchanged = new Map();
+  assert.equal(planSkillBump(repo.root, unchanged, "0.2.0"), null);
+  assert.equal(unchanged.size, 0);
+
+  // Substantive skill change: bump updates metadata.hatoba-version to the release version.
+  const v2Body = '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.1.0"\n---\nnew body\n';
+  repo.commit("feat(cli): update skill (#12)", { path: "skills/hatoba-cli/SKILL.md", contents: v2Body });
+  const changed = new Map();
+  assert.equal(planSkillBump(repo.root, changed, "0.2.0"), "skills/hatoba-cli/SKILL.md");
+  assert.equal(
+    changed.get("skills/hatoba-cli/SKILL.md"),
+    '---\nname: hatoba-cli\nmetadata:\n  hatoba-version: "0.2.0"\n---\nnew body\n',
+  );
 });
 
 test("refuses a release tag that points to another commit", (t) => {
@@ -259,20 +325,20 @@ const PUBKEY =
 const SIGNATURE =
   "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTQmtXOEN1bmlZYXZDMTNSbGdqcU5sWjRFSUVZY0twQTI2NThPRmYxR2FuaGhRRDJOemVET0Y0TDR3ejlEQ0ZqTlpBLzFzcGRWSjEwT2s2WWVhMHI4Mi9oTnIySTNZTFFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNTM2Nzc5CWZpbGU6aW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMi4wCm1IdlhLdVlYMFFHMzIwSFdpU0VIVDMvUzZkNUtEdHg5QkRveitqbFFtWGtuUkl1VGM5QnZYejVtU25hUThsTXI5alFnU1ROdTg4RXJRbFgxZ0g0REJ3PT0K";
 const INSTALLER = "Hatoba 0.2.0 installer stand-in\n";
-/** The public half of another throwaway key. */
 const OTHER_PUBKEY =
   "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYzRjZFMzFCMjA5M0U4QTAKUldTZzZKTWdHK1AyOC9SWm5TRFcyQk01WjZGMmVhdGw5M2x4YUJYd3NJWkR2eHdUVGRyWkFCZkwK";
 
-/** The names that `tauri build` gives the Windows and Linux installers, by bundle type. */
 const BUILT = {
   nsis: (version) => `Hatoba_${version}_x64-setup.exe`,
   deb: (version) => `Hatoba_${version}_amd64.deb`,
   appimage: (version) => `Hatoba_${version}_amd64.AppImage`,
 };
 
+const STORE = "Hatoba 0.2.0 Microsoft Store installer stand-in\n";
+
 /**
- * Tauri's bundle directory as `tauri build` leaves it on each platform, with every installer
- * signed. The fixture signature covers only INSTALLER, so each installer is a copy of it.
+ * The fixture signature covers only INSTALLER, so each installer is a copy of it. The Microsoft
+ * Store installer has no updater signature, and the Windows job moves it to a directory of its own.
  */
 function bundled(t, version, { installer = INSTALLER, signature = SIGNATURE } = {}) {
   const root = mkdtempSync(join(tmpdir(), "hatoba-dist-"));
@@ -283,6 +349,8 @@ function bundled(t, version, { installer = INSTALLER, signature = SIGNATURE } = 
     writeFileSync(join(bundle, type, built(version)), installer);
     if (signature !== null) writeFileSync(join(bundle, type, `${built(version)}.sig`), signature);
   }
+  mkdirSync(join(bundle, "nsis-store"));
+  writeFileSync(join(bundle, "nsis-store", BUILT.nsis(version)), STORE);
   return { bundle, output: join(root, "dist") };
 }
 
@@ -311,7 +379,6 @@ const MACOS = [
   "Hatoba_0.2.0_macos-apple-silicon-update.app.tar.gz.sig",
 ];
 
-/** Release notes as the notes command writes them. */
 function releaseNotes(t, version) {
   const repo = repository(t);
   repo.commit("Initial commit");
@@ -326,14 +393,15 @@ const assemble = (version, output, notes) =>
 
 test("collects each platform's installers with their updater signatures under their names in the release", (t) => {
   const release = bundled(t, "0.2.0");
-  assert.deepEqual(dist("0.2.0", "windows", release), [
+  const windows = [
     "Hatoba_0.2.0_windows-x64-setup.exe",
     "Hatoba_0.2.0_windows-x64-setup.exe.sig",
-  ]);
-  assert.deepEqual(readdirSync(release.output).sort(), [
-    "Hatoba_0.2.0_windows-x64-setup.exe",
-    "Hatoba_0.2.0_windows-x64-setup.exe.sig",
-  ]);
+    "Hatoba_0.2.0_windows-x64-store-setup.exe",
+  ];
+  assert.deepEqual(dist("0.2.0", "windows", release), windows);
+  assert.deepEqual(readdirSync(release.output).sort(), windows);
+  assert.equal(readFileSync(join(release.output, "Hatoba_0.2.0_windows-x64-setup.exe"), "utf8"), INSTALLER);
+  assert.equal(readFileSync(join(release.output, "Hatoba_0.2.0_windows-x64-store-setup.exe"), "utf8"), STORE);
   const linux = [
     "Hatoba_0.2.0_linux-x64.deb",
     "Hatoba_0.2.0_linux-x64.deb.sig",
@@ -352,13 +420,17 @@ test("writes the checksums and latest.json of every installer", (t) => {
   dist("0.2.0", "linux", release);
   dist("0.2.0", "macos", release);
   const notes = releaseNotes(t, "0.2.0");
-  const installers = [
+  const store = "Hatoba_0.2.0_windows-x64-store-setup.exe";
+  const [windows, ...linux] = [
     "Hatoba_0.2.0_windows-x64-setup.exe",
     "Hatoba_0.2.0_linux-x64.deb",
     "Hatoba_0.2.0_linux-x64.AppImage",
   ];
+  const signed = (name) => [name, `${name}.sig`];
   assert.deepEqual(assemble("0.2.0", release.output, notes), [
-    ...installers.flatMap((name) => [name, `${name}.sig`]),
+    ...signed(windows),
+    store,
+    ...linux.flatMap(signed),
     ...MACOS,
     CHECKSUMS,
     LATEST,
@@ -367,7 +439,9 @@ test("writes the checksums and latest.json of every installer", (t) => {
   const macos = `${createHash("sha256").update(DMG).digest("hex")}  Hatoba_0.2.0_macos-apple-silicon.dmg\n${hash}  Hatoba_0.2.0_macos-apple-silicon-update.app.tar.gz\n`;
   assert.equal(
     readFileSync(join(release.output, CHECKSUMS), "utf8"),
-    installers.map((name) => `${hash}  ${name}\n`).join("") + macos,
+    `${hash}  ${windows}\n${createHash("sha256").update(STORE).digest("hex")}  ${store}\n` +
+      linux.map((name) => `${hash}  ${name}\n`).join("") +
+      macos,
   );
   const latest = JSON.parse(readFileSync(join(release.output, LATEST), "utf8"));
   const download = (name) => ({
@@ -593,17 +667,17 @@ test("refuses to assemble a release without every macOS file", (t) => {
   assert.ok(!existsSync(join(release.output, LATEST)) && !existsSync(join(release.output, CHECKSUMS)));
 });
 
-test("writes install instructions for each platform, with macOS marked experimental", (t) => {
+test("writes install instructions for each platform", (t) => {
   const repo = repository(t);
   repo.commit("Initial commit");
   repo.note("0.2.0", "## First release\n\nHello.\n");
   const notes = composeNotes("0.2.0", REPOSITORY, repo.root);
   const install = [
     "## Install",
-    "**Windows:** download `Hatoba_0.2.0_windows-x64-setup.exe` and run it. It installs Hatoba for the current user and needs no administrator rights. The installer is not code-signed, so Windows SmartScreen may stop it: choose **More info**, then **Run anyway**.",
+    "**Windows:** download `Hatoba_0.2.0_windows-x64-setup.exe` and run it. It installs Hatoba for the current user and needs no administrator rights. If Windows SmartScreen stops the installer, choose **More info**, then **Run anyway**.",
     "**Linux (x86_64):** on Debian, Ubuntu, and distributions based on them, download `Hatoba_0.2.0_linux-x64.deb` and install it with `sudo apt install ./Hatoba_0.2.0_linux-x64.deb`. On other distributions, download `Hatoba_0.2.0_linux-x64.AppImage`, make it executable with `chmod +x Hatoba_0.2.0_linux-x64.AppImage`, and run it.",
-    "**macOS (Apple Silicon, experimental):** on macOS 13 or later, download `Hatoba_0.2.0_macos-apple-silicon.dmg`, open it, and drag Hatoba to Applications. The app is not signed with an Apple Developer ID or notarized, so macOS blocks it the first time you open it: close the warning, go to **System Settings → Privacy & Security**, choose **Open Anyway** under **Security**, and enter your login password. After an update, macOS may ask whether Hatoba can use its keychain items: enter your login password and choose **Always Allow**, because sync fails if you deny it.",
-    "`SHA256SUMS.txt` has the SHA-256 checksum of each file. The `.sig` files, `Hatoba_0.2.0_macos-apple-silicon-update.app.tar.gz`, and `latest.json` are for the app's updater, so you don't need to download them.",
+    "**macOS (Apple Silicon):** on macOS 13 or later, download `Hatoba_0.2.0_macos-apple-silicon.dmg`, open it, and drag Hatoba to Applications. The app is not signed with an Apple Developer ID or notarized, so macOS blocks it the first time you open it: close the warning, go to **System Settings → Privacy & Security**, choose **Open Anyway** under **Security**, and enter your login password. After an update, macOS may ask whether Hatoba can use its keychain items: enter your login password and choose **Always Allow**, because sync fails if you deny it.",
+    "`SHA256SUMS.txt` has the SHA-256 checksum of each file. The `.sig` files, `Hatoba_0.2.0_macos-apple-silicon-update.app.tar.gz`, and `latest.json` are for the app's updater, and `Hatoba_0.2.0_windows-x64-store-setup.exe` is for the Microsoft Store, so you don't need to download them.",
   ];
   assert.equal(notes, `## First release\n\nHello.\n\n${install.join("\n\n")}\n`);
   assert.equal(updateNotes(notes, "0.2.0", REPOSITORY), "## First release\n\nHello.");
@@ -612,4 +686,48 @@ test("writes install instructions for each platform, with macOS marked experimen
 test("marks only a version with a prerelease stage as a prerelease in the job outputs", () => {
   assert.equal(releaseOutputs("1.2.3"), "version=1.2.3\ntag=v1.2.3\nprerelease=false\n");
   assert.equal(releaseOutputs("1.3.0-rc.1"), "version=1.3.0-rc.1\ntag=v1.3.0-rc.1\nprerelease=true\n");
+});
+
+test("skippedByCi matches paths-ignore under push in ci.yml", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const pushBlock = /^on:\r?\n  push:\r?\n((?:    .*\r?\n)*)/m.exec(workflow)?.[1] ?? "";
+  const inline = /^\s*paths-ignore:\s*\[([^\]]+)\]/m.exec(pushBlock);
+  const block = /^\s*paths-ignore:\r?\n((?:\s*-\s+.*\r?\n?)+)/m.exec(pushBlock);
+  const raw = inline
+    ? inline[1].split(",")
+    : block
+      ? block[1].split(/\r?\n/).map((line) => line.replace(/^\s*-\s+/, ""))
+      : [];
+  const patterns = raw.map((item) => item.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  assert.ok(patterns.length > 0, "expected paths-ignore patterns under on.push in ci.yml");
+
+  const toRegExp = (pattern) => {
+    const regex = pattern
+      .replace(/[.+^${}()|[\]\\?]/g, "\\$&")
+      .replace(/\*\*\//g, "\0STARSTARSLASH\0")
+      .replace(/\*\*/g, "\0STARSTAR\0")
+      .replace(/\*/g, "[^/]*")
+      .replaceAll("\0STARSTARSLASH\0", "(?:.*/)?")
+      .replaceAll("\0STARSTAR\0", ".*");
+    return new RegExp(`^${regex}$`);
+  };
+  const matchers = patterns.map(toRegExp);
+  const samples = [
+    ...patterns.map((p) => p.replaceAll("**", "dir/file").replaceAll("*", "file")),
+    "README.md",
+    "workers/sync/README.md",
+    "docs/guide.md",
+    "docs/media/screenshot.png",
+    "docs-extra/guide.txt",
+    "README.mdx",
+    "crates/hatoba-core/src/lib.rs",
+    ".github/workflows/ci.yml",
+  ];
+  for (const path of samples) {
+    assert.equal(
+      skippedByCi(path),
+      matchers.some((re) => re.test(path)),
+      path,
+    );
+  }
 });

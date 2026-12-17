@@ -11,6 +11,9 @@
   background: var(--win);
   border-left: 0.5px solid var(--line2);
   color: var(--fg);
+}
+
+.panelAnimate {
   animation: panelIn var(--motion-base) var(--ease-out);
 }
 
@@ -23,7 +26,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .panel {
+  .panelAnimate {
     animation-duration: var(--motion-fade) !important;
   }
 }
@@ -151,7 +154,7 @@
   color: var(--fg2);
 }
 
-/* AI-35: the drop target while text files are dragged over the panel. */
+/* The drop target while text files are dragged over the panel. */
 .drop {
   position: absolute;
   z-index: 30;

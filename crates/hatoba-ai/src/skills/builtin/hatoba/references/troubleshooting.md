@@ -9,11 +9,12 @@ When importing a key, or connecting with one:
 - "Unsupported private key format. Use OpenSSH, PEM or PuTTY (.ppk)."
 - "This key is protected by a passphrase. Enter it to continue."
 - "Incorrect passphrase for this key."
-- "Unsupported key algorithm. Ed25519, ECDSA and RSA are supported."
+- "Unsupported key algorithm. Ed25519, ECDSA, RSA and ML-DSA hybrid keys are supported."
 - "The private key is invalid or damaged."
 - "This private key can’t be read."
 
-- Supported formats are OpenSSH, PEM and PuTTY (.ppk); supported algorithms are Ed25519, ECDSA and RSA (for example, DSA keys are not).
+- Supported formats are OpenSSH, PEM and PuTTY (.ppk); supported algorithms are Ed25519, ECDSA, RSA and the ML-DSA hybrids MLDSA44-Ed25519 and MLDSA87-P384 (for example, DSA keys are not).
+- An ML-DSA hybrid key works only on servers that support it (OpenSSH 10.6 and later for MLDSA44-Ed25519); other servers reject it.
 - Enter the passphrase in the import form (it is saved encrypted with the key) or when Hatoba asks for it at connect; a wrong one asks again. A key on a jump host needs its passphrase saved.
 - A key that is "invalid or damaged" is usually truncated: copy the whole text including the BEGIN and END lines, or import the file instead of pasting.
 - Deleting a key switches the hosts that used it to **Ask Each Time**.
@@ -49,6 +50,7 @@ Other labels: **Can’t read this folder**.
 - "Couldn’t read or write the file." is a local problem, such as a path that cannot be written when saving a download, a backup, or a skill export.
 - "This item no longer exists." usually means it was deleted on another device; refresh the list or recreate it.
 - "Something went wrong." is a generic failure. Retry once, then use the feedback path below.
+- A dim line such as "Skipped 4.2 MB of output" in an SSH tab means a program printed faster than the tab could show it, as `cat` on a very large file does. Hatoba keeps the output that was next in line and the newest output, leaves out what came between them, and the line marks the place and the amount. The connection is fine, and the part left out is not in the scrollback. A local terminal tab and a Telnet tab hold the program back instead and leave nothing out.
 - Port forwarding failures show in the **Port Forwarding** popover; a local port that is already in use is the usual cause (edit the rule, or use local port 0). For a remote rule, the server may refuse to listen: its port is in use there, a port below 1024 needs root, or `AllowTcpForwarding` does not allow remote forwarding; another address than loopback also needs `GatewayPorts`. See `references/port-forwarding.md`.
 - On Windows the logs are in `%LOCALAPPDATA%\app.hatoba.desktop\logs`. They record each SSH connection attempt with its host, port, username, authentication method and kind of error, and never passwords, keys or terminal content.
 

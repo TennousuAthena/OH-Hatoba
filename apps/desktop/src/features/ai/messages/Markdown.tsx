@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DisclosureCaret, Icon, controlStyles } from "@hatoba/ui";
@@ -15,7 +15,7 @@ interface MdNode {
   children?: MdNode[];
 }
 
-/** Raw HTML in a message shows as the text it is: nothing is ever parsed as HTML (§9). */
+/** Nothing is ever parsed as HTML. */
 function rawHtmlAsText() {
   const walk = (node: MdNode) => {
     if (node.type === "html") node.type = "text";
@@ -28,10 +28,7 @@ const DETAILS = /^<details(\s+open)?\s*>(?:\s*<summary>([^<]*)<\/summary>)?$/i;
 const SUMMARY = /^<summary>([^<]*)<\/summary>$/i;
 const DETAILS_END = /^<\/details>$/i;
 
-/**
- * A `<details>` block with a `<summary>` becomes a section that opens and closes, as release notes
- * use it; the tags are read as markup and nothing else is, so every other tag stays text.
- */
+/** The tags are read as markup and nothing else is, so every other tag stays text. */
 function detailsBlocks() {
   const group = (nodes: MdNode[]): MdNode[] => {
     const out: MdNode[] = [];
@@ -68,7 +65,6 @@ function detailsBlocks() {
 
 const isWebUrl = (url: string | undefined): url is string => !!url && /^https?:\/\//i.test(url);
 
-/** Links open in the system browser (§9); anything else stays text. */
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
   if (!isWebUrl(href)) return <span className={s.badLink}>{children}</span>;
   return (
@@ -85,7 +81,7 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
   );
 }
 
-/** No remote images (§9): an image becomes a link to it. */
+/** No remote images: an image becomes a link to it. */
 function ImageLink({ src, alt }: { src?: unknown; alt?: string }) {
   const url = typeof src === "string" ? src : undefined;
   const label = alt || url || "";
@@ -112,12 +108,13 @@ function ImageLink({ src, alt }: { src?: unknown; alt?: string }) {
   );
 }
 
-/** A fenced block's `<code>` element, from the `pre` that react-markdown passes. */
-function codeOf(pre: MdElement | undefined): { className: unknown; text: string } | null {
+function codeOf(pre: MdElement | undefined): { className: string | undefined; text: string } | null {
   const code = pre?.children?.find((c) => c.type === "element" && c.tagName === "code");
   if (!code) return null;
-  const text = (code.children ?? []).map((c) => (c.type === "text" ? (c.value ?? "") : "")).join("");
-  return { className: code.properties?.className, text };
+  const children = code.children ?? [];
+  if (children.some((c) => c.type !== "text")) return null;
+  const text = children.map((c) => c.value ?? "").join("");
+  return { className: classNames(code.properties?.className), text };
 }
 
 interface MdElement {
@@ -143,11 +140,20 @@ function tokens(nodes: readonly Token[]): ReactNode[] {
   );
 }
 
-/** A fenced block, colored when its language is one `highlight.ts` knows, with a copy button on hover. */
-function CodeBlock({ node, children }: { node?: MdElement; children?: ReactNode }) {
+const CodeBlock = memo(function CodeBlock({
+  className,
+  text,
+  fallback,
+}: {
+  className?: string;
+  text: string | null;
+  fallback?: ReactNode;
+}) {
   const t = useT();
-  const code = codeOf(node);
-  const highlighted = useHighlight(code ? grammarOf(code.className) : null, code?.text ?? "");
+  const grammar = useMemo(() => (className ? grammarOf(className) : null), [className]);
+  const highlighted = useHighlight(grammar, text ?? "");
+  const tokenList = highlighted?.tokens ?? null;
+  const rendered = useMemo(() => (tokenList ? tokens(tokenList) : null), [tokenList]);
   const ref = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   const copy = async () => {
@@ -162,13 +168,15 @@ function CodeBlock({ node, children }: { node?: MdElement; children?: ReactNode 
   return (
     <div className={s.codeBlock}>
       <pre ref={ref} className="selectable">
-        {highlighted ? (
-          <code className={classNames(code?.className)}>
-            {tokens(highlighted.tokens)}
+        {rendered && highlighted ? (
+          <code className={className}>
+            {rendered}
             {highlighted.rest}
           </code>
+        ) : text !== null ? (
+          <code className={className}>{text}</code>
         ) : (
-          children
+          fallback
         )}
       </pre>
       <button
@@ -182,9 +190,8 @@ function CodeBlock({ node, children }: { node?: MdElement; children?: ReactNode 
       </button>
     </div>
   );
-}
+});
 
-/** A `<details>` block, whose summary opens and closes it like the reasoning above a reply (AI-06). */
 function Details({ summary, initial, children }: { summary: string; initial: boolean; children?: ReactNode }) {
   const [open, setOpen] = useState(initial);
   return (
@@ -201,7 +208,14 @@ function Details({ summary, initial, children }: { summary: string; initial: boo
 const components: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   img: ({ src, alt }) => <ImageLink src={src} alt={alt} />,
-  pre: ({ node, children }) => <CodeBlock node={node}>{children}</CodeBlock>,
+  pre: ({ node, children }) => {
+    const code = codeOf(node);
+    return code ? (
+      <CodeBlock className={code.className} text={code.text} />
+    ) : (
+      <CodeBlock text={null} fallback={children} />
+    );
+  },
   table: ({ children }) => (
     <div className={s.tableWrap}>
       <table>{children}</table>
@@ -217,7 +231,6 @@ const components: Components = {
 const plugins = [remarkGfm, rawHtmlAsText];
 const pluginsWithDetails = [remarkGfm, detailsBlocks, rawHtmlAsText];
 
-/** A message's Markdown (GFM), with a caret while it streams. `details` reads `<details>` blocks as markup. */
 export const Markdown = memo(function Markdown({
   text,
   streaming,

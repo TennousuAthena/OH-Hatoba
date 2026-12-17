@@ -95,7 +95,7 @@ export const en = {
   },
   cta: {
     title: "Get Hatoba",
-    body: "Free and open source, for Windows 10 and 11, Linux on x86_64, and Apple Silicon Macs (experimental).",
+    body: "Free and open source, for Windows 10 and 11, Linux on x86_64, and Apple Silicon Macs.",
   },
   footer: {
     releases: "Releases",
@@ -116,7 +116,7 @@ export const en = {
       windows: "Windows 10 or 11 (x64).",
       linux:
         "x86_64. Sync keeps its credentials in the Secret Service, so it needs GNOME Keyring, KWallet, or another Secret Service provider.",
-      macos: "Apple Silicon, macOS 13 or later. This build is experimental.",
+      macos: "Apple Silicon, macOS 13 or later.",
     },
     files: {
       nsis: "Installer (.exe)",
@@ -127,12 +127,12 @@ export const en = {
     size: (megabytes: string) => `${megabytes} MB`,
     install: "Install",
     packageManager: "Package manager",
-    /** Inline Markdown, followed by the commands of PACKAGE_COMMANDS in consts.ts. */
+    /** Inline Markdown by the ids of PACKAGE_MANAGERS in consts.ts, each followed by its commands. */
     packages: {
-      windows:
-        "Install Hatoba from the Extras bucket of [Scoop](https://scoop.sh), which then updates it with `scoop update hatoba`:",
-      linux:
-        "On Arch Linux and distributions based on it, install [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin) from the AUR with an AUR helper such as yay. It then updates with the rest of the system:",
+      winget: "Install Hatoba with [winget](https://learn.microsoft.com/windows/package-manager/winget/):",
+      scoop:
+        "Or install it from the Extras bucket of [Scoop](https://scoop.sh), which then updates it with `scoop update hatoba`:",
+      aur: "On Arch Linux and distributions based on it, install [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin) from the AUR with an AUR helper such as yay. It then updates with the rest of the system:",
     } as Record<string, string>,
     sha256: "SHA-256",
     copy: "Copy",

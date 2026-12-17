@@ -1,6 +1,4 @@
-//! Hatoba desktop shell: Tauri commands, events and channels on top of `hatoba-core` (vault,
-//! crypto, sync), `hatoba-ssh` (sessions, SFTP) and `hatoba-assistant` (the AI assistant). The
-//! WebView never receives secrets (spec §3.2).
+//! The WebView never receives secrets (spec §3.2).
 
 mod app_proxy;
 mod cli_access;
@@ -11,6 +9,7 @@ mod dashboard;
 mod deploy;
 mod dto;
 mod host;
+mod host_chain;
 mod import;
 mod launch;
 mod local;
@@ -18,12 +17,14 @@ mod lock;
 mod logging;
 mod notification;
 mod platform;
+mod prefs;
 mod remote_edit;
 mod ssh;
 mod ssh_agent;
 mod state;
 mod sync;
 mod telnet;
+mod terminal;
 mod tray;
 mod update;
 
@@ -31,22 +32,20 @@ use commands::{
     ai as ai_cmd, allowances, app, cli, dashboard as dashboard_cmd, deploy as deploy_cmd, forwards,
     history, hosts, import as import_cmd, keys, local as local_cmd, mcp as mcp_cmd,
     memory as memory_cmd, proxies, quick, settings, sftp, skills, ssh as ssh_cmd, sync as sync_cmd,
-    telnet as telnet_cmd, vault,
+    telnet as telnet_cmd, terminal as terminal_cmd, vault,
 };
 // `crate::error`: `AppError`, which every command returns, is in a crate the assistant's shares.
 use hatoba_ipc::error;
 use tauri::Manager;
 use tauri_specta::{collect_commands, collect_events};
 
-/// This app, for the `hatoba` command's own commands (HOST-15): the build's Tauri configuration,
-/// which `build.rs` reads, names the endpoint and the executable.
+/// The build's Tauri configuration, which `build.rs` reads, names the endpoint and the executable.
 pub const CLI_APP: hatoba_cli::App = hatoba_cli::App {
     identifier: env!("HATOBA_IDENTIFIER"),
     main_binary: env!("HATOBA_MAIN_BINARY"),
     version: env!("CARGO_PKG_VERSION"),
 };
 
-/// The command/event registry; also used to export TypeScript bindings.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
@@ -87,13 +86,15 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             vault::pin_enable,
             vault::pin_disable,
             vault::pin_set_persist,
+            hosts::workspace_snapshot,
             hosts::hosts_list,
             hosts::host_get,
             hosts::host_save,
             hosts::host_delete,
             hosts::host_duplicate,
             hosts::hosts_arrange,
-            hosts::host_set_favorite,
+            hosts::hosts_set_favorite,
+            hosts::hosts_delete,
             hosts::host_set_show_stats,
             hosts::dashboard_set_shown,
             hosts::host_copy_password,
@@ -139,7 +140,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             telnet_cmd::telnet_host_save,
             telnet_cmd::telnet_host_delete,
             telnet_cmd::telnet_host_duplicate,
-            telnet_cmd::telnet_host_set_favorite,
             telnet_cmd::telnet_host_copy_password,
             telnet_cmd::telnet_open,
             telnet_cmd::telnet_open_target,
@@ -147,6 +147,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             telnet_cmd::telnet_write_bytes,
             telnet_cmd::telnet_resize,
             telnet_cmd::telnet_close,
+            terminal_cmd::terminal_ack,
             ssh_cmd::hostkey_respond,
             ssh_cmd::auth_prompt_respond,
             forwards::forwards_list_all,
@@ -157,7 +158,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             forwards::connections_list,
             sftp::sftp_home,
             sftp::sftp_list,
+            sftp::sftp_stat,
             sftp::sftp_download,
+            sftp::sftp_download_into,
             sftp::sftp_upload,
             sftp::sftp_rename,
             sftp::sftp_remove,
@@ -285,6 +288,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .events(collect_events![
             dto::VaultLockedEvent,
             dto::SyncStatus,
+            dto::VaultChangedEvent,
             dto::HostKeyPrompt,
             dto::AuthPrompt,
             dto::AuthBanner,
@@ -306,9 +310,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         ])
 }
 
-/// One Hatoba runs at a time, and another launch hands its arguments to it (HOST-13).
-/// Development builds skip this to run beside the installed app, unless `HATOBA_SINGLE_INSTANCE`
-/// is set.
+/// Development builds skip this to run beside the installed app, unless `HATOBA_SINGLE_INSTANCE` is
+/// set.
 fn single_instance() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("HATOBA_SINGLE_INSTANCE").is_some()
 }
@@ -336,7 +339,7 @@ pub fn run() {
             builder.mount_events(app);
             let handle = app.handle().clone();
 
-            // §5.2: the vault holds device-local state, so keep it out of the roaming profile.
+            // The vault holds device-local state, so keep it out of the roaming profile.
             let data_dir = app.path().app_local_data_dir()?;
             let log_dir = app.path().app_log_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -349,14 +352,10 @@ pub fn run() {
             let vault = hatoba_core::vault::Vault::open(&data_dir.join("vault.db"))?;
             let (window, mica) = platform::window::create_main_window(&handle)?;
             app.manage(state::AppState::new(vault, mica));
-            // SFTP-05: copies of edited files that a crash left behind go.
+            // Copies of edited files that a crash left behind go.
             app.state::<state::AppState>().edits.init(&data_dir);
-            // TERM-13: the page opens at this device's zoom, before the window shows.
-            let prefs = app.state::<state::AppState>().vault().local_prefs();
-            let zoom = prefs
-                .ok()
-                .flatten()
-                .map_or(100, |j| dto::LocalPrefs::from_stored(&j).ui_zoom);
+            // The page opens at this device's zoom, before the window shows.
+            let zoom = app.state::<state::AppState>().ui_zoom();
             if let Err(e) = platform::window::apply_zoom(&window, zoom) {
                 tracing::warn!("could not apply the interface zoom: {e}");
             }
@@ -380,14 +379,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            // §6.3: sync when the window regains focus.
             tauri::WindowEvent::Focused(true) => {
                 sync::trigger(window.app_handle(), sync::Trigger::Focus);
-                // WIN-10: whether a tray shows when the close button is clicked.
                 #[cfg(target_os = "linux")]
                 tray::refresh_host();
             }
-            // TERM-13: another screen may allow less zoom, or more of the device's preference.
+            // Another screen may allow less zoom, or more of the device's preference.
             tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
                 if window.label() == platform::window::MAIN =>
             {
@@ -396,19 +393,22 @@ pub fn run() {
                     return;
                 };
                 let percent = || {
-                    let state = app.state::<state::AppState>();
-                    let prefs = state.vault().local_prefs().ok().flatten();
-                    prefs.map_or(100, |j| dto::LocalPrefs::from_stored(&j).ui_zoom)
+                    app.try_state::<state::AppState>()
+                        .map_or(100, |s| s.ui_zoom())
                 };
                 if let Some(zoom) = platform::window::follow_screen(&webview, percent) {
                     let _ = tauri_specta::Event::emit(&zoom, app);
                 }
             }
-            // AI-35: the AI panel may read the files of the last drop, and no others. Nothing
-            // takes drops behind the lock screen (SEC-03).
+            #[cfg(target_os = "windows")]
+            tauri::WindowEvent::Resized(_) if window.label() == platform::window::MAIN => {
+                platform::window::follow_minimized(window);
+            }
+            // The AI panel may read the files of the last drop, and no others. Nothing takes drops
+            // behind the lock screen.
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 if let Some(state) = window.app_handle().try_state::<state::AppState>()
-                    && state.vault().is_unlocked()
+                    && state.is_unlocked()
                 {
                     state.dropped.record(paths);
                 }
@@ -423,7 +423,6 @@ pub fn run() {
                 api.prevent_close();
                 platform::window::hide_main(window.clone());
             }
-            // WIN-10: Windows and Linux ask, hide the window to the tray, or quit.
             #[cfg(not(target_os = "macos"))]
             tauri::WindowEvent::CloseRequested { api, .. }
                 if window.label() == platform::window::MAIN =>
@@ -435,8 +434,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Hatoba")
         .run(|app, event| match event {
-            // SFTP-05: saves of edited files that did not upload are asked about first. An update's
-            // restart cannot wait.
+            // Saves of edited files that did not upload are asked about first. An update's restart
+            // cannot wait.
             tauri::RunEvent::ExitRequested { api, code, .. }
                 if code != Some(tauri::RESTART_EXIT_CODE)
                     && app
@@ -449,16 +448,13 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 if let Some(state) = app.try_state::<state::AppState>() {
-                    // AI-32: MCP servers stop when the app quits.
                     tauri::async_runtime::block_on(state.mcp.shutdown());
-                    // Local shells end with the app, as with any terminal.
                     for (_, live) in state.local.take_all() {
                         live.close();
                     }
                     for live in state.telnet.take_all() {
                         live.close();
                     }
-                    // SFTP-05: and editing ends, deleting the copies.
                     state.edits.shutdown();
                 }
             }

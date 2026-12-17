@@ -62,7 +62,6 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const host = (auth_kind: HostView["auth_kind"]) =>
   ({ id: "h1", name: "db", address: "10.0.0.5", port: 22, username: "pg", auth_kind }) as HostView;
 
-/** The backend's versions only grow, across the tests too. */
 let version = 0;
 const connected = (ports: number[] | null, at = ++version): ConnectionsEvent => ({
   version: at,
@@ -117,7 +116,7 @@ beforeEach(async () => {
   emit("ssh://connections", connected(null));
 });
 
-describe("the hosts' shared connections (SSH-16)", () => {
+describe("the hosts' shared connections", () => {
   it("never lets an older list replace a newer one", () => {
     const older = ++version;
     emit("ssh://connections", connected([15432]));
@@ -145,7 +144,7 @@ describe("the hosts' shared connections (SSH-16)", () => {
   });
 });
 
-describe("starting a forward (FWD-05)", () => {
+describe("starting a forward", () => {
   it("signs in with what the host's credentials ask for", async () => {
     ui.host = host("ask");
     ui.credentials.mockResolvedValue({ password: "pw", passphrase: null });
@@ -238,5 +237,17 @@ describe("a lost connection", () => {
   it("leaves an AI notification's click to the assistant", () => {
     emit("app://notification-click", { tab: "home", conversation_id: "c1", host_id: null });
     expect(ui.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("the forward rules", () => {
+  it("are read again when the vault's items change, not for the assistant's own", async () => {
+    ipc.rules.mockClear();
+    emit("vault://changed", { scope: "ai" });
+    await flush();
+    expect(ipc.rules).not.toHaveBeenCalled();
+    emit("vault://changed", { scope: "all" });
+    await flush();
+    expect(ipc.rules).toHaveBeenCalledTimes(1);
   });
 });

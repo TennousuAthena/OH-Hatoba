@@ -10,10 +10,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class DeviceEvidenceTests(unittest.TestCase):
     def run_case(self, mode, passes):
-        baseline = json.loads((ROOT / "platform/harmonyos/upstream.json").read_text())
+        candidate = json.loads((ROOT / "platform/harmonyos/upstream.candidate.json").read_text())
         prior = json.loads((ROOT / "platform/harmonyos/docs/evidence/2026-11-13-tablet-upstream-085-network.json").read_text())
-        report = {**prior["native"], "upstream_version": baseline["version"],
-                  "upstream_commit": baseline["commit"], "checks": prior["checks"]}
+        report = {**prior["native"], "upstream_version": candidate["version"],
+                  "upstream_commit": candidate["commit"], "checks": prior["checks"]}
         early = "\n".join(["P0 native probe: " + json.dumps(report),
                             "P0 Web received and rendered native probe",
                             "Shared business smoke passed and rendered"])

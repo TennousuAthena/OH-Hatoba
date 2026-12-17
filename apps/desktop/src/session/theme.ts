@@ -6,11 +6,9 @@ import type { TerminalSettings } from "@/ipc/types";
 import { defaultRightClick, defaultTerminalFont, type Platform } from "@/lib/platform";
 import { DEFAULT_SCHEME, schemeFor, type TermMode, type TermScheme } from "./schemes";
 
-/** The terminal font sizes Settings and the zoom keys offer (TERM-06, TERM-13). */
 export const FONT_SIZE_MIN = 10;
 export const FONT_SIZE_MAX = 24;
 
-/** Used until `settings_get` answers, and when it fails. */
 export function defaultTerminalSettings(platform: Platform): TerminalSettings {
   return {
     font_family: defaultTerminalFont(platform),
@@ -28,26 +26,25 @@ export function defaultTerminalSettings(platform: Platform): TerminalSettings {
 
 interface TermSettingsState {
   settings: TerminalSettings;
-  /** Bumped when the app theme (light/dark) flips, so terminals that follow it re-theme. */
   appearanceTick: number;
   reload(): Promise<void>;
 }
 
-/** Synced terminal settings (TERM-04/05/06, WIN-05), cached for every terminal. Re-read when the settings window closes. */
-export const useTermSettings = create<TermSettingsState>((set) => ({
+export const useTermSettings = create<TermSettingsState>((set, get) => ({
   settings: defaultTerminalSettings(useApp.getState().info.platform),
   appearanceTick: 0,
   reload: async () => {
     try {
       const { terminal } = await api.settings_get();
-      set({ settings: { ...defaultTerminalSettings(useApp.getState().info.platform), ...terminal } });
+      const settings = { ...defaultTerminalSettings(useApp.getState().info.platform), ...terminal };
+      // A new object with the same settings would set every open terminal's options again.
+      if (JSON.stringify(settings) !== JSON.stringify(get().settings)) set({ settings });
     } catch {
       /* locked or unavailable: keep what we have */
     }
   },
 }));
 
-/** "system" follows the app's resolved light/dark theme. */
 export function resolveMode(setting: TerminalSettings["theme"]): TermMode {
   if (setting === "system") return isDarkTheme() ? "dark" : "light";
   return setting;
@@ -55,7 +52,6 @@ export function resolveMode(setting: TerminalSettings["theme"]): TermMode {
 
 type SchemeSettings = Pick<TerminalSettings, "theme" | "dark_scheme" | "light_scheme">;
 
-/** The colour scheme for the current mode (TERM-06). */
 export function resolveScheme(settings: SchemeSettings): TermScheme {
   const mode = resolveMode(settings.theme);
   return schemeFor(mode, mode === "dark" ? settings.dark_scheme : settings.light_scheme);
@@ -66,23 +62,21 @@ function cssVar(name: string, fallback: string): string {
   return v || fallback;
 }
 
-/** xterm's theme for `scheme`. Hatoba Dark sits on the app's own terminal background. */
+/** Hatoba Dark sits on the app's own terminal background. */
 export function terminalTheme(scheme: TermScheme): ITheme {
   const background =
     scheme.id === DEFAULT_SCHEME.dark ? cssVar("--term", scheme.colors.background) : scheme.colors.background;
   return { cursorAccent: background, ...scheme.colors, background };
 }
 
-/** Terminal chrome colours (background behind the padding, find bar…) for `scheme`. */
 export function terminalChrome(scheme: TermScheme): { background: string; foreground: string } {
   const th = terminalTheme(scheme);
   return { background: th.background!, foreground: th.foreground! };
 }
 
 /**
- * Font stack: the configured family first, then the app's mono stack, which already ends with the
- * CJK fallbacks (Microsoft YaHei UI, Yu Gothic UI) that TERM-02 needs for wide characters.
- * xterm needs a concrete string, so `var(--font-mono)` is resolved here.
+ * The app's mono stack already ends with the CJK fallbacks (Microsoft YaHei UI, Yu Gothic UI) that
+ * wide characters need. xterm needs a concrete string, so `var(--font-mono)` is resolved here.
  */
 export function terminalFontFamily(family: string): string {
   const mono = cssVar("--font-mono", "Consolas, monospace");
@@ -106,7 +100,6 @@ export function terminalOptions(settings: TerminalSettings): ITerminalOptions {
   };
 }
 
-/** React hook: terminal background / foreground for the current settings and app theme. */
 export function useTerminalChrome(): { mode: TermMode; background: string; foreground: string } {
   const theme = useTermSettings((s) => s.settings.theme);
   const dark = useTermSettings((s) => s.settings.dark_scheme);
@@ -118,7 +111,6 @@ export function useTerminalChrome(): { mode: TermMode; background: string; foreg
 
 let watching = false;
 
-/** Start tracking app theme flips, the settings window closing and synced settings. Idempotent. */
 export function watchTerminalAppearance() {
   if (watching || typeof document === "undefined") return;
   watching = true;
@@ -130,11 +122,9 @@ export function watchTerminalAppearance() {
   useApp.subscribe((s, prev) => {
     if (prev.settingsOpen && !s.settingsOpen) reload();
   });
-  let lastSync = "";
-  void api.listen("sync://status", (status) => {
-    // A finished pull may have brought new terminal settings.
-    if (status.state === "idle" && lastSync !== "idle") reload();
-    lastSync = status.state;
+  // A pull or a write may have changed the synced terminal settings.
+  void api.listen("vault://changed", ({ scope }) => {
+    if (scope === "all") reload();
   });
   reload();
 }

@@ -1,7 +1,3 @@
-//! Turn tests (spec §12, AI bullet): the turn engine against a mock Chat Completions provider,
-//! without Tauri. Approval, edit, rejection, stop, lock and the cancelled results of calls left
-//! without one, and side questions (AI-42).
-
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -22,7 +18,6 @@ use hatoba_core::model::{SearchKind, SearchProvider};
 use hatoba_core::sync::SharedVault;
 use hatoba_core::{KdfParams, Vault};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 #[cfg(feature = "local-processes")]
@@ -55,21 +50,16 @@ use crate::mcp::McpManager;
 use crate::mcp::tests::Events as McpEvents;
 
 const PW: &str = "correct horse battery staple";
-/// The app version the test environment reports (AI-34).
 const VERSION: &str = "9.8.7-test";
 const KEY: &str = "sk-test-turns-NEVER-SHOWN";
-/// The one session the test environment has open, and what its server sent (§13.1).
 const LIVE_SESSION: &str = "live";
 const SERVER_ID: &str = "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5";
 
-/// `text` after the note of manual approval, the mode of [`Fixture::context`], as a conversation's
-/// first message and a summary start with it (AI-16).
 fn manual(text: &str) -> String {
     use hatoba_ai::tools::{PermissionMode, permission_mode_block};
     format!("{}{text}", permission_mode_block(PermissionMode::Manual))
 }
 
-/// Collects a turn's events.
 #[derive(Debug, Default)]
 struct Sink(Mutex<Vec<AiTurnEvent>>);
 
@@ -173,7 +163,6 @@ impl AiEnv for Env {
         None
     }
 
-    /// The session `live` is open, and its server identifies itself as [`SERVER_ID`].
     fn server_id(&self, session_id: &str) -> Option<String> {
         (session_id == LIVE_SESSION).then(|| SERVER_ID.to_owned())
     }
@@ -183,7 +172,6 @@ impl AiEnv for Env {
     }
 }
 
-/// Scripted provider responses, one per request.
 struct Script(Mutex<VecDeque<ResponseTemplate>>);
 
 impl Respond for Script {
@@ -196,17 +184,9 @@ impl Respond for Script {
 }
 
 fn sse(events: &[Value]) -> ResponseTemplate {
-    let mut body = String::new();
-    for event in events {
-        body.push_str(&format!("data: {event}\n\n"));
-    }
-    body.push_str("data: [DONE]\n\n");
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "text/event-stream")
-        .set_body_string(body)
+    hatoba_ai::test_support::sse_data(events)
 }
 
-/// A response without tool calls. `provider_note` is a field only `raw` keeps.
 fn answer(text: &str) -> ResponseTemplate {
     sse(&[
         json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": text, "provider_note": "RAW-ONLY"}}]}),
@@ -215,7 +195,6 @@ fn answer(text: &str) -> ResponseTemplate {
     ])
 }
 
-/// A response that calls tools: `(id, name, arguments)`.
 fn calls(calls: &[(&str, &str, Value)]) -> ResponseTemplate {
     let tool_calls: Vec<Value> = calls
         .iter()
@@ -232,79 +211,12 @@ fn calls(calls: &[(&str, &str, Value)]) -> ResponseTemplate {
     ])
 }
 
-/// The delta of a Chat Completions stream that carries `text`.
 fn text_delta(text: &str) -> Value {
     json!({"choices": [{"index": 0, "delta": {"content": text}}]})
 }
 
-/// A server whose first response sends the headers and `events`, then nothing (the stream stays
-/// open), and whose later responses answer "Done.". Returns its base URL and the body of every
-/// request it received.
 async fn stalling_server(events: &[Value]) -> (String, Arc<Mutex<Vec<Value>>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let bodies = Arc::new(Mutex::new(Vec::new()));
-    let received = bodies.clone();
-    let first: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-    tokio::spawn(async move {
-        let mut stalled = Vec::new();
-        loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let body = request_body(&mut socket).await;
-            received
-                .lock()
-                .unwrap()
-                .push(serde_json::from_slice::<Value>(&body).unwrap());
-            if stalled.is_empty() {
-                let mut head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                                transfer-encoding: chunked\r\n\r\n"
-                    .to_owned();
-                if !first.is_empty() {
-                    head.push_str(&format!("{:x}\r\n{first}\r\n", first.len()));
-                }
-                socket.write_all(head.as_bytes()).await.unwrap();
-                stalled.push(socket);
-            } else {
-                let sse = [
-                    text_delta("Done."),
-                    json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
-                ]
-                .iter()
-                .map(|e| format!("data: {e}\n\n"))
-                .collect::<String>()
-                    + "data: [DONE]\n\n";
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\
-                     connection: close\r\n\r\n{sse}",
-                    sse.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-        }
-    });
-    (format!("http://{addr}/v1"), bodies)
-}
-
-/// Reads one HTTP request from `socket` and returns its body.
-async fn request_body(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
-    let mut data = Vec::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = socket.read(&mut buf).await.unwrap();
-        assert!(n > 0, "the request ended early");
-        data.extend_from_slice(&buf[..n]);
-        let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
-            continue;
-        };
-        let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
-        let length: usize = head
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length:"))
-            .map_or(0, |value| value.trim().parse().unwrap());
-        if data.len() >= end + 4 + length {
-            return data[end + 4..end + 4 + length].to_vec();
-        }
-    }
+    hatoba_ai::test_support::stalling_server(events).await
 }
 
 struct Fixture {
@@ -335,8 +247,8 @@ impl Fixture {
         vault
             .create_with_params(PW, KdfParams::for_tests())
             .unwrap();
-        // Native Search (AI-14) off, so requests offer only the tools under test; the web_search
-        // tests turn it on.
+        // Native Search off, so requests offer only the tools under test; the web_search tests turn
+        // it on.
         let mut settings = vault.settings();
         settings.ai.native_search = false;
         vault
@@ -392,7 +304,6 @@ impl Fixture {
         self.env.clone()
     }
 
-    /// Stores an enabled skill with its files (`SKILL.md` among them).
     fn add_skill(&self, name: &str, description: &str, files: &[(&str, &str)]) -> String {
         let mut v = lock(&self.vault);
         let skill = v
@@ -532,7 +443,6 @@ impl Fixture {
             .collect()
     }
 
-    /// Waits until the turn's task has finished and let go of the conversation.
     async fn idle(&self, conversation_id: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while self.manager.is_running(conversation_id) {
@@ -542,12 +452,10 @@ impl Fixture {
     }
 }
 
-/// The messages of a Chat Completions request body.
 fn messages(body: &Value) -> &Vec<Value> {
     body["messages"].as_array().unwrap()
 }
 
-/// The `tool` message answering `id` in a request body.
 fn tool_message<'a>(body: &'a Value, id: &str) -> &'a Value {
     messages(body)
         .iter()
@@ -591,7 +499,6 @@ fn view_content(view: &AiEntryView) -> (&str, AiToolStatus, &str) {
     }
 }
 
-/// Waits until the turn of `sink` has streamed `text`.
 async fn streamed(sink: &Sink, text: &str) {
     sink.until("text", |e| {
         e.contains(&AiTurnEvent::Text { delta: text.into() })
@@ -605,7 +512,6 @@ fn without_messages(body: &Value) -> Value {
     body
 }
 
-/// An Anthropic response with `text`, a part of its input read from the prompt cache.
 fn anthropic_answer(text: &str) -> ResponseTemplate {
     let events = [
         json!({"type": "message_start", "message": {"id": "msg_1", "type": "message",
@@ -623,7 +529,6 @@ fn anthropic_answer(text: &str) -> ResponseTemplate {
     anthropic_stream(&events)
 }
 
-/// An Anthropic response that calls `name` with no input, as the call `id`.
 fn anthropic_call(id: &str, name: &str) -> ResponseTemplate {
     let events = [
         json!({"type": "message_start", "message": {"id": "msg_1", "type": "message",
@@ -654,7 +559,6 @@ fn anthropic_stream(events: &[Value]) -> ResponseTemplate {
         .set_body_string(body)
 }
 
-/// The calls of the results a turn's channel sent, in order.
 fn sent_results(sink: &Sink) -> Vec<String> {
     sink.entries()
         .iter()
@@ -671,7 +575,6 @@ fn tool_results(entries: &[AiEntry]) -> Vec<(&str, ToolStatus, &str)> {
         .collect()
 }
 
-/// An approval card of `call` read a file, and the model has seen it (AI-38…40).
 fn remember_a_file(f: &Fixture, conv: &str, call: &str) {
     f.manager
         .0
@@ -687,7 +590,6 @@ fn remember_a_file(f: &Fixture, conv: &str, call: &str) {
     );
 }
 
-/// The manager still holds file content an approval card of the conversation read.
 fn holds_a_file_base(f: &Fixture, conv: &str) -> bool {
     super::guard(&f.manager.0.file_bases)
         .keys()
@@ -695,7 +597,6 @@ fn holds_a_file_base(f: &Fixture, conv: &str) -> bool {
 }
 
 impl Fixture {
-    /// Gives the provider's model a known context window (AI-20).
     fn set_context_window(&self, window: u64) {
         let mut v = lock(&self.vault);
         let mut provider = v
@@ -752,7 +653,6 @@ fn summaries(sink: &Sink) -> Vec<AiEntryView> {
         .collect()
 }
 
-/// `ai_send` in a task of its own, for a send that waits on a compaction.
 fn spawn_send(
     f: &Fixture,
     conversation_id: &str,
@@ -784,7 +684,6 @@ fn spawn_send_with(
 }
 
 impl Fixture {
-    /// A conversation with one exchange, whose context the next long message fills (AI-22).
     async fn nearly_full(&self) -> String {
         self.set_context_window(1_000);
         let (started, sink) = self.send(None, "first question").await;
@@ -807,7 +706,6 @@ impl Fixture {
 }
 
 impl Fixture {
-    /// Stores a host with AI notes (AI-37) and returns its id.
     fn add_host(&self, name: &str, ai_notes: &str) -> String {
         lock(&self.vault)
             .put(
@@ -823,7 +721,6 @@ impl Fixture {
             .unwrap()
     }
 
-    /// Gives the provider another model.
     fn add_model(&self, id: &str, name: &str) {
         let mut v = lock(&self.vault);
         let mut provider = v
@@ -840,7 +737,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// Sets `Settings.ai.custom_instructions` (AI-36).
     fn set_instructions(&self, text: &str) {
         let mut v = lock(&self.vault);
         let mut settings = v.settings();
@@ -848,7 +744,6 @@ impl Fixture {
         v.put(Some(SETTINGS_ID), Item::Settings(settings)).unwrap();
     }
 
-    /// The text of every stored user entry, oldest first.
     fn user_texts(&self, conversation_id: &str) -> Vec<String> {
         self.entries(conversation_id)
             .into_iter()
@@ -859,7 +754,6 @@ impl Fixture {
             .collect()
     }
 
-    /// Sends and waits until the turn has ended and let go of the conversation.
     async fn exchange(
         &self,
         conversation_id: Option<&str>,
@@ -901,7 +795,6 @@ impl Fixture {
     }
 }
 
-/// The text of every user message a request carries.
 fn user_messages(body: &Value) -> Vec<String> {
     messages(body)
         .iter()
@@ -915,7 +808,6 @@ fn system_of(body: &Value) -> String {
 }
 
 impl Fixture {
-    /// A tab connected to `root@{address}:22` without a saved host (HOST-12).
     fn quick(&self, address: &str) -> AiTurnContext {
         AiTurnContext {
             target: Some(QuickTarget {
@@ -927,8 +819,6 @@ impl Fixture {
         }
     }
 
-    /// The host and the quick-connect target the conversation item records (AI-09), the target
-    /// by its name in notes.
     fn recorded_place(&self, conversation_id: &str) -> (Option<String>, Option<String>) {
         let item = super::find_conversation(&lock(&self.vault), conversation_id).unwrap();
         (
@@ -937,7 +827,6 @@ impl Fixture {
         )
     }
 
-    /// Stores a host at `root@{address}:22`, as Save as Host… makes one (HOST-12).
     fn add_saved_target(&self, name: &str, address: &str) -> String {
         lock(&self.vault)
             .put(
@@ -955,7 +844,6 @@ impl Fixture {
 }
 
 impl Fixture {
-    /// The ids of the stored user entries, oldest first.
     fn user_ids(&self, conversation_id: &str) -> Vec<String> {
         let v = lock(&self.vault);
         let entries = Entries::load(&v, conversation_id).unwrap();
@@ -968,7 +856,6 @@ impl Fixture {
             .collect()
     }
 
-    /// Whether each stored reply's request offered the terminal tools (AI-09), oldest first.
     fn reply_terminals(&self, conversation_id: &str) -> Vec<Option<bool>> {
         self.entries(conversation_id)
             .into_iter()
@@ -979,7 +866,6 @@ impl Fixture {
             .collect()
     }
 
-    /// Stores a message and its reply as another device (or an earlier version) wrote them.
     fn append_exchange(&self, conversation_id: &str, text: &str, terminal: Option<bool>) {
         let mut v = lock(&self.vault);
         append(&mut v, conversation_id, &AiEntry::user(1, text)).unwrap();
@@ -994,12 +880,10 @@ impl Fixture {
     }
 }
 
-/// Polls `wait` once: one check of the stored entries, then the wait for a result.
 async fn poll_once<F: Future + Unpin>(wait: &mut F) -> Poll<F::Output> {
     std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *wait).poll(cx))).await
 }
 
-/// Stores part `part` of `entry` split in two, with the id `entry_id`, as sync delivers it.
 fn arrive(f: &Fixture, conversation_id: &str, entry_id: &str, entry: &AiEntry, part: u32) {
     let json = serde_json::to_string(entry).unwrap();
     let (first, second) = json.split_at(json.len() / 2);
@@ -1018,8 +902,6 @@ fn arrive(f: &Fixture, conversation_id: &str, entry_id: &str, entry: &AiEntry, p
         .unwrap();
 }
 
-/// The input of the side question `question_id` about `conversation_id`, with the fixture's
-/// context.
 fn side_input(
     f: &Fixture,
     conversation_id: &str,
@@ -1037,7 +919,6 @@ fn side_input(
 }
 
 impl Fixture {
-    /// Asks a side question and returns its outcome and the events it streamed.
     async fn side(
         &self,
         conversation_id: &str,
@@ -1054,7 +935,6 @@ impl Fixture {
         (result, events.into_inner().unwrap())
     }
 
-    /// Asks the side question `question_id` in a task of its own.
     fn spawn_side(
         &self,
         conversation_id: &str,
@@ -1071,12 +951,10 @@ impl Fixture {
     }
 }
 
-/// The last user message of a side question's request: the question after its instruction.
 fn side_message(question: &str) -> String {
     format!("{SIDE_QUESTION_INSTRUCTION}\n\n<side_question>\n{question}\n</side_question>")
 }
 
-/// The user entry's text as the request after it sent it.
 fn last_user_message(body: &Value) -> String {
     messages(body)
         .iter()
@@ -1103,7 +981,6 @@ impl Fixture {
         )
     }
 
-    /// The stored entries of a conversation as `(entry_id, JSON)`.
     fn stored(&self, conversation_id: &str) -> Vec<(String, String)> {
         lock(&self.vault)
             .ai_entries(conversation_id)
@@ -1113,7 +990,6 @@ impl Fixture {
             .collect()
     }
 
-    /// Stores a conversation with these entries and returns its id and theirs.
     fn conversation_of(&self, item: AiConversation, entries: &[AiEntry]) -> (String, Vec<String>) {
         let mut v = lock(&self.vault);
         let conv = v.put(None, Item::AiConversation(item)).unwrap();
@@ -1124,8 +1000,6 @@ impl Fixture {
         (conv, ids)
     }
 
-    /// A stored response with these calls of `read_terminal`, whose `raw` holds a field only it
-    /// keeps.
     fn response(&self, text: &str, calls: &[&str]) -> AiEntry {
         AiEntry::assistant(
             20,
@@ -1154,7 +1028,6 @@ impl Fixture {
 }
 
 impl Fixture {
-    /// A local tab (§7.5) on the computer `device`, running `shell` of `kind`.
     fn local(&self, device: &str, shell: &str, kind: crate::dto::LocalShellKind) -> AiTurnContext {
         AiTurnContext {
             local: Some(crate::dto::AiLocalTab {
@@ -1179,6 +1052,7 @@ mod judge;
 mod memory;
 mod notes;
 mod prompt;
+mod reads;
 mod side;
 mod skills;
 mod stop;

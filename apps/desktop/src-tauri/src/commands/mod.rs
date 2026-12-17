@@ -1,4 +1,4 @@
-//! Tauri commands (spec §10.1). Every command returns `AppResult`, serialized as `AppError`.
+//! Every command returns `AppResult`, serialized as `AppError`.
 
 pub mod ai;
 pub mod allowances;
@@ -22,4 +22,5 @@ pub mod skills;
 pub mod ssh;
 pub mod sync;
 pub mod telnet;
+pub mod terminal;
 pub mod vault;

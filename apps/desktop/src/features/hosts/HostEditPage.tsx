@@ -1,5 +1,5 @@
 import { hostCapabilities } from "@/lib/hostServices";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Button,
   EmptyState,
@@ -17,25 +17,26 @@ import {
   TextArea,
   TextField,
   WarningText,
-  confirm,
   isImeEvent,
-  toast,
   type SelectOption,
 } from "@hatoba/ui";
 import { useVaultData } from "@/app/data";
 import { errorMessage } from "@/app/errors";
 import { useApp } from "@/app/store";
 import { InstructionsField } from "@/features/ai/InstructionsField";
-import { byteCount, HOST_NOTES_MAX_BYTES } from "@/features/ai/instructions";
+import { keyTypeLabel } from "@/features/keys/keyUtils";
+import { byteCount, HOST_NOTES_MAX_BYTES } from "@/lib/ai/instructions";
+import { envInput, envRows, envTooLarge, validateEnvRows, type EnvRow } from "@/lib/envVars";
+import type { HostDraft } from "@/lib/hostDraft";
 import { useT } from "@/i18n";
-import { api, appError, toAppError } from "@/ipc/api";
-import type { AuthKind, HostInput, HostView, KeyView, ProxyMode, QuickTarget } from "@/ipc/types";
+import { api, appError } from "@/ipc/api";
+import type { AuthKind, HostInput, HostView, ProxyMode, QuickTarget } from "@/ipc/types";
 import { proxySummary } from "@/features/settings/proxyLogic";
 import { cx } from "@/lib/cx";
 import { ENV_FOCUS_ID, EnvVarsSection } from "./EnvVarsSection";
-import { ProtocolRow, type HostDraft } from "./ProtocolRow";
-import { envInput, envRows, envTooLarge, validateEnvRows, type EnvRow } from "./envVars";
+import { ProtocolRow } from "./ProtocolRow";
 import { useHostsUi } from "./ui";
+import { handleHostSaveError, useDeleteHost, useHostEditorShortcuts, validateAddressAndPort } from "./useHostEditor";
 import s from "./HostEditPage.module.css";
 
 interface Form {
@@ -44,21 +45,19 @@ interface Form {
   port: string;
   username: string;
   authKind: AuthKind;
-  /** Only used when typing a new/replacement password. The saved password is never loaded (HOST-08). */
+  /** The saved password is never loaded. */
   password: string;
   replacing: boolean;
   keyId: string | null;
   groupId: string | null;
   tags: string[];
   jumpHostId: string | null;
-  /** SSH-13: with a jump host, the jump host's choice applies instead. */
+  /** With a jump host, the jump host's choice applies instead. */
   proxyMode: ProxyMode;
   proxyId: string | null;
   note: string;
-  /** What the AI assistant is told about the host (AI-37). */
   aiNotes: string;
   favorite: boolean;
-  /** Environment variables sent when a terminal opens (SSH-14). */
   env: EnvRow[];
 }
 
@@ -108,10 +107,6 @@ function initialForm(
   };
 }
 
-function keyHint(k: KeyView): string {
-  return k.algorithm === "rsa" ? `RSA ${k.bits}` : k.algorithm.toUpperCase();
-}
-
 export function HostEditPage({
   hostId,
   groupId,
@@ -121,11 +116,8 @@ export function HostEditPage({
 }: {
   hostId: string | null;
   groupId: string | null;
-  /** The group whose hosts Back and Save return to, or null for every host. */
   back: string | null;
-  /** A quick-connect target the new host starts from (HOST-12). */
   prefill?: QuickTarget;
-  /** What a new host carries over from the Telnet editor's form, when the protocol was switched. */
   draft?: HostDraft;
 }) {
   const t = useT();
@@ -179,10 +171,7 @@ export function HostEditPage({
   const goBack = () => navigate({ kind: "hosts", group: back });
 
   const validate = (): Errors => {
-    const e: Errors = {};
-    if (!form.address.trim()) e.address = t("hosts.err.addressRequired");
-    const port = Number(form.port);
-    if (!/^\d+$/.test(form.port.trim()) || port < 1 || port > 65535) e.port = t("hosts.err.portInvalid");
+    const e: Errors = validateAddressAndPort(t, form.address, form.port);
     if (form.authKind === "key" && !form.keyId) e.key = t("hosts.err.keyRequired");
     if (form.jumpHostId) {
       if (form.jumpHostId === hostId) e.jump = t("hosts.err.jumpSelf");
@@ -245,11 +234,7 @@ export function HostEditPage({
       useHostsUi.getState().select([saved.id]);
       goBack();
     } catch (err) {
-      const ae = toAppError(err);
-      const field = ae.code === "invalid_input" && ae.field ? BACKEND_FIELDS[ae.field] : undefined;
-      if (field) showErrors({ [field]: errorMessage(t, err) });
-      else if (ae.code === "invalid_input" && ae.field === "host") toast(t("hosts.err.tooLarge"), "error");
-      else toast(errorMessage(t, err, { host: form.address, port: Number(form.port) }), "error");
+      handleHostSaveError(t, err, BACKEND_FIELDS, showErrors, { host: form.address, port: Number(form.port) });
       setSaving(false);
     }
   };
@@ -277,43 +262,9 @@ export function HostEditPage({
     }
   };
 
-  const remove = async () => {
-    if (!host) return;
-    const ok = await confirm({
-      title: t("hosts.deleteTitle", { name: host.name }),
-      body: t("hosts.deleteBody"),
-      confirmLabel: t("btn.delete"),
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api.host_delete(host.id);
-      await useVaultData.getState().reload();
-      toast(t("hosts.deleted", { name: host.name }));
-      goBack();
-    } catch (err) {
-      toast(errorMessage(t, err), "error");
-    }
-  };
+  const remove = useDeleteHost(host, (id) => api.host_delete(id), goBack);
 
-  // Ctrl+S saves; Escape leaves an untouched form. Menus and dialogs get the key first.
-  const initialJson = useRef(JSON.stringify(form));
-  const dirty = JSON.stringify(form) !== initialJson.current;
-  const latest = useRef({ save, goBack, dirty });
-  latest.current = { save, goBack, dirty };
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return;
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void latest.current.save();
-      } else if (e.key === "Escape" && !latest.current.dirty) {
-        latest.current.goBack();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  useHostEditorShortcuts(form, save, goBack);
 
   // Enter in a single-line field saves (tag input handles its own Enter).
   const onKeyDown = (e: KeyboardEvent) => {
@@ -330,7 +281,11 @@ export function HostEditPage({
     }
   };
 
-  const keyOptions: SelectOption<string | null>[] = keys.map((k) => ({ value: k.id, label: k.name, hint: keyHint(k) }));
+  const keyOptions: SelectOption<string | null>[] = keys.map((k) => ({
+    value: k.id,
+    label: k.name,
+    hint: keyTypeLabel(k),
+  }));
   const groupOptions: SelectOption<string | null>[] = [
     { value: null, label: t("hosts.f.none") },
     ...groups.map((g) => ({ value: g.id, label: g.name })),
@@ -349,7 +304,7 @@ export function HostEditPage({
     [hosts, hostId, t],
   );
 
-  // SSH-13: one value per choice, so the picker can hold "a saved proxy" as well.
+  // One value per choice, so the picker can hold "a saved proxy" as well.
   const proxyValue = form.proxyMode === "proxy" ? `proxy:${form.proxyId ?? ""}` : form.proxyMode;
   const defaultProxy = proxies.find((p) => p.id === defaultProxyId);
   // A default deleted on another device stays set here, and connecting fails rather than going direct.
@@ -707,7 +662,6 @@ export function HostEditPage({
   );
 }
 
-/** True if following jump-host links from `start` ever reaches `target` (which would make a loop). */
 function jumpChainReaches(hosts: HostView[], start: string, target: string): boolean {
   const byId = new Map(hosts.map((h) => [h.id, h]));
   const seen = new Set<string>();

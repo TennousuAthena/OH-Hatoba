@@ -1,11 +1,10 @@
-//! Main window creation (WIN-01 frameless title bar, WIN-07 Mica) and Snap Layouts helper.
-
 use tauri::{
     AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
 use crate::dto::ZoomView;
+use crate::state::MutexExt;
 
 pub const MAIN: &str = "main";
 
@@ -23,7 +22,6 @@ const TRAFFIC_LIGHT_X: f64 = 18.0;
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHT_Y: f64 = 24.0;
 
-/// The initial and minimum size of the visible window surface.
 const INITIAL_SIZE: (f64, f64) = (1200.0, 760.0);
 const MIN_SIZE: (f64, f64) = (860.0, 540.0);
 
@@ -34,19 +32,16 @@ const MARGIN: f64 = 2.0 * super::linux_chrome::WIN_PAD as f64;
 #[cfg(not(target_os = "linux"))]
 const MARGIN: f64 = 0.0;
 
-/// TERM-13: the interface zoom levels in percent, a subset of the browsers' steps.
 pub const ZOOM_STEPS: [u32; 10] = [67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 
 #[cfg(target_os = "linux")]
 pub use super::linux_chrome::floating;
 
-/// Whether the main window shows the painted Linux chrome; other platforms have none.
 #[cfg(not(target_os = "linux"))]
 pub fn floating() -> bool {
     false
 }
 
-/// Creates the main window. Returns whether Windows 11 Mica was applied.
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool)> {
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::default())
         .title("Hatoba")
@@ -55,8 +50,8 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool
         .center()
         .visible(false);
 
-    // Windows / Linux: our own title bar merged with the tab bar (WIN-01).
-    // macOS (P1): keep the native traffic lights over a transparent title bar.
+    // Windows / Linux: our own title bar merged with the tab bar. macOS: keep the native traffic
+    // lights over a transparent title bar.
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
     #[cfg(target_os = "macos")]
@@ -72,6 +67,19 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool
     // Windows 10 too; it is required for Mica to show through on Windows 11.
     #[cfg(target_os = "windows")]
     let builder = builder.transparent(true).shadow(true);
+    // Hidden by `set_rendering`, the page's timers would fire once a second, and after a minute
+    // once a minute: the assistant waiting on a command's output in the tray would stall. These
+    // arguments replace wry's own, so its defaults come first.
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(concat!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
+        "--autoplay-policy=no-user-gesture-required ",
+        "--disable-background-timer-throttling",
+    ));
+    // A development build runs beside the installed app, and WebView2 refuses to share a profile
+    // between apps whose arguments differ.
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    let builder = builder.data_directory(app.path().app_local_data_dir()?.join("dev-webview"));
 
     // Linux draws no chrome around an undecorated window, so the app paints its own (rounded
     // corners, shadow, hairline ring) on a surface inset by WIN_PAD inside a transparent
@@ -102,7 +110,6 @@ fn apply_material(_window: &WebviewWindow) -> bool {
     false
 }
 
-/// The zoom step nearest to `percent`.
 pub fn zoom_step(percent: u32) -> u32 {
     ZOOM_STEPS
         .into_iter()
@@ -130,12 +137,11 @@ fn zoom_limit(width: f64, height: f64) -> u32 {
         .unwrap_or(100)
 }
 
-/// Zooms the main window's page to the step nearest `percent` (TERM-13), at most the largest one
-/// whose minimum window fits the screen the window is on. Grows the window to the new minimum when
-/// it is smaller, keeping it inside that screen's work area.
+/// At most the largest step whose minimum window fits the screen the window is on. Grows the window
+/// to the new minimum when it is smaller, keeping it inside that screen's work area.
 pub fn apply_zoom(window: &WebviewWindow, percent: u32) -> tauri::Result<ZoomView> {
     let monitor = window.current_monitor()?;
-    *ZOOM_SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = monitor.as_ref().map(screen_key);
+    *ZOOM_SCREEN.lock_unpoisoned() = monitor.as_ref().map(screen_key);
     let max = monitor
         .as_ref()
         .map_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1], |m| {
@@ -149,14 +155,19 @@ pub fn apply_zoom(window: &WebviewWindow, percent: u32) -> tauri::Result<ZoomVie
     if !window.is_maximized()? && !window.is_fullscreen()? {
         grow_to(window, monitor.as_ref(), (min_w, min_h))?;
     }
-    Ok(ZoomView { zoom, max })
+    let view = ZoomView { zoom, max };
+    *CURRENT_ZOOM.lock_unpoisoned() = Some(view);
+    Ok(view)
 }
 
-/// A screen as the zoom limit sees it: its work area's position and size, and its scale's bits.
 type ScreenKey = (i32, i32, u32, u32, u64);
 
-/// The screen the zoom limit was last worked out for.
 static ZOOM_SCREEN: std::sync::Mutex<Option<ScreenKey>> = std::sync::Mutex::new(None);
+static CURRENT_ZOOM: std::sync::Mutex<Option<ZoomView>> = std::sync::Mutex::new(None);
+
+pub fn current_zoom() -> Option<ZoomView> {
+    *CURRENT_ZOOM.lock_unpoisoned()
+}
 
 fn screen_key(m: &Monitor) -> ScreenKey {
     let area = m.work_area();
@@ -169,18 +180,17 @@ fn screen_key(m: &Monitor) -> ScreenKey {
     )
 }
 
-/// TERM-13: once the main window is on another screen, or its screen changed scale, zooms it again
-/// from `percent`, the device's preference, under that screen's limit: a window zoomed on a large
-/// screen and moved to a smaller one would otherwise keep a minimum size that does not fit there.
-/// Returns the new zoom, which the page learns from `window://zoom`; `None` while on the same
-/// screen.
+/// Once the main window is on another screen, or its screen changed scale, zooms it again from
+/// `percent`, the device's preference, under that screen's limit: a window zoomed on a large screen
+/// and moved to a smaller one would otherwise keep a minimum size that does not fit there. Returns
+/// the new zoom, which the page learns from `window://zoom`; `None` while on the same screen.
 pub fn follow_screen(window: &WebviewWindow, percent: impl FnOnce() -> u32) -> Option<ZoomView> {
     let key = window
         .current_monitor()
         .ok()
         .flatten()
         .map(|m| screen_key(&m));
-    if key.is_none() || *ZOOM_SCREEN.lock().unwrap_or_else(|e| e.into_inner()) == key {
+    if key.is_none() || *ZOOM_SCREEN.lock_unpoisoned() == key {
         return None;
     }
     apply_zoom(window, percent()).ok()
@@ -230,8 +240,47 @@ fn grow_to(
 /// Shows the main window once the WebView has painted, avoiding a white flash at startup.
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
+        // Before the window shows, so the page can take the focus.
+        set_rendering(&w, true);
         let _ = w.show();
         let _ = w.set_focus();
+    }
+}
+
+/// Whether the page draws. WebView2 gets no message when its window is minimized or hidden and goes
+/// on drawing every frame at the display's rate, animations included, so Microsoft asks hosts to
+/// tell it. Hidden, the page stops drawing and reads as `hidden`.
+#[cfg(target_os = "windows")]
+pub fn set_rendering(window: &WebviewWindow, on: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // `Resized` comes on every step of a drag.
+    static ON: AtomicBool = AtomicBool::new(true);
+    let _ = window.with_webview(move |webview| {
+        if ON.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        // SAFETY: `with_webview` runs this on the main thread, which owns the controller.
+        if let Err(e) = unsafe { webview.controller().SetIsVisible(on) } {
+            tracing::warn!("could not show or hide the WebView: {e}");
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_rendering(_window: &WebviewWindow, _on: bool) {}
+
+/// Minimizing stops the page from drawing and restoring starts it again. A hidden window is left as
+/// it is: it paints before it first shows, and stays stopped in the tray when a screen change
+/// resizes it.
+#[cfg(target_os = "windows")]
+pub fn follow_minimized(window: &tauri::Window) {
+    let Some(webview) = window.app_handle().get_webview_window(MAIN) else {
+        return;
+    };
+    if window.is_minimized().unwrap_or(false) {
+        set_rendering(&webview, false);
+    } else if window.is_visible().unwrap_or(false) {
+        set_rendering(&webview, true);
     }
 }
 
@@ -270,8 +319,6 @@ pub fn hide_main(window: tauri::Window) {
     });
 }
 
-/// Brings the main window back after the red button hid it or after it was minimized: a Dock
-/// click, or another launch (HOST-13).
 pub fn reopen_main(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     REOPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -281,10 +328,8 @@ pub fn reopen_main(app: &AppHandle) {
     show_main(app);
 }
 
-/// Opens the Windows 11 Snap Layouts flyout for the focused window by sending Win+Z.
-///
 /// WebView2 swallows the non-client hit-testing that normally triggers the flyout when hovering the
-/// maximize button, so the custom caption button asks for it explicitly (WIN-01).
+/// maximize button, so the custom caption button asks for it explicitly.
 #[cfg(target_os = "windows")]
 pub fn snap_overlay() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -331,7 +376,6 @@ mod tests {
         assert_eq!(zoom_step(500), 200);
     }
 
-    /// TERM-13: zooming in stops at the largest step whose minimum window fits the work area.
     #[test]
     fn zoom_stops_where_the_minimum_window_no_longer_fits() {
         // 4K at 100% scaling, less the taskbar.

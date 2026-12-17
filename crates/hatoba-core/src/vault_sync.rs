@@ -1,0 +1,559 @@
+use crate::crypto::{self, Aad, Key32, unwrap_key};
+use crate::error::{Error, Result};
+use crate::model::{Item, SETTINGS_ID};
+use crate::store::{ItemRow, KeyMeta, StoreOps, StoreTx, meta};
+use crate::sync::SyncConfig;
+use crate::sync::backend::{RemoteItem, VaultMeta};
+use crate::sync::engine::remote_row;
+use crate::vault::{Vault, decode_envelope, decode_row, seal_item};
+use crate::vault_items::ItemMap;
+use crate::vault_keys::seal_vault_check;
+use crate::vault_local::SealedLocal;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalMeta {
+    pub schema_version: u32,
+    pub kdf_salt: String,
+    pub kdf_params: String,
+    pub protected_vault_key: String,
+    pub recovery_vault_key: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RefreshSummary {
+    pub skipped: u32,
+    /// At least one touched item was outside [`Item::is_ai_data`] (or could not be decrypted).
+    pub touched_non_ai: bool,
+}
+
+/// Refreshes one item in `items` from `store`, updating `summary`.
+fn refresh_item(
+    store: &impl StoreOps,
+    key: &[u8; 32],
+    items: &mut ItemMap,
+    id: &str,
+    summary: &mut RefreshSummary,
+) -> Result<()> {
+    match store.item_row(id)? {
+        Some(row) => match decode_row(key, &row) {
+            Ok(Some(item)) => {
+                let is_ai = item.is_ai_data();
+                let prev = items.insert(id.to_owned(), item);
+                if !is_ai || prev.is_some_and(|p| !p.is_ai_data()) {
+                    summary.touched_non_ai = true;
+                }
+            }
+            Ok(None) => {
+                if items.remove(id).is_some_and(|prev| !prev.is_ai_data()) {
+                    summary.touched_non_ai = true;
+                }
+            }
+            Err(_) => {
+                tracing::warn!(item_id = id, "item could not be decrypted; skipping");
+                items.remove(id);
+                summary.skipped += 1;
+                summary.touched_non_ai = true;
+            }
+        },
+        None => {
+            if items.remove(id).is_some_and(|prev| !prev.is_ai_data()) {
+                summary.touched_non_ai = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct SetupMaterial {
+    pub(crate) meta: LocalMeta,
+    pub(crate) auth_key: Key32,
+    pub(crate) recovery_auth: Key32,
+    pub(crate) vault_key: Key32,
+    pub(crate) device_id: String,
+}
+
+fn opens_as_settings(vault_key: &[u8; 32], remote: &RemoteItem) -> bool {
+    remote
+        .envelope
+        .as_deref()
+        .filter(|_| !remote.deleted)
+        .is_some_and(|env| {
+            matches!(
+                decode_envelope(vault_key, SETTINGS_ID, env),
+                Ok(Item::Settings(_))
+            )
+        })
+}
+
+/// This device's settings for a cloud vault that has none yet (flow C), dated at the epoch:
+/// older than the settings of any of the cloud vault's own devices, which therefore win over them
+/// whenever they arrive (§6.4).
+fn fallback_settings_row(vault_key: &[u8; 32], settings: &Item) -> Result<ItemRow> {
+    let mut item = settings.clone();
+    item.set_updated_at(0);
+    Ok(ItemRow::live(
+        SETTINGS_ID.to_owned(),
+        seal_item(vault_key, SETTINGS_ID, &item)?.to_json(),
+        0,
+        0,
+    ))
+}
+
+/// Drops this device's sealed recovery secret unless `recovery_vault_key`, the remote's
+/// recovery wrapper about to be stored, is the one stored now: only the same recovery code keeps
+/// the secret valid. A code rotated elsewhere, or another vault, whose wrapper never matches,
+/// makes it stale.
+fn drop_stale_recovery_auth(tx: &impl StoreOps, recovery_vault_key: &str) -> Result<()> {
+    if tx.get_meta(meta::RECOVERY_VAULT_KEY)?.as_deref() != Some(recovery_vault_key) {
+        tx.delete_meta(meta::RECOVERY_AUTH_SEALED)?;
+    }
+    Ok(())
+}
+
+fn write_remote_key_meta(tx: &impl StoreOps, remote: &VaultMeta) -> Result<()> {
+    KeyMeta {
+        kdf_salt: remote.kdf_salt.clone(),
+        kdf_params: remote.kdf_params.clone(),
+        protected_vault_key: remote.protected_vault_key.clone(),
+        recovery_vault_key: remote.recovery_vault_key.clone(),
+    }
+    .write(tx)
+}
+
+impl Vault {
+    pub fn sync_config(&self) -> Result<Option<SyncConfig>> {
+        match self.store.get_meta(meta::SYNC_BACKEND)? {
+            Some(json) => Ok(Some(
+                serde_json::from_str(&json).map_err(|_| Error::Format("sync_backend".into()))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// Clearing also resets the pull cursor.
+    pub fn set_sync_config(&mut self, config: Option<&SyncConfig>) -> Result<()> {
+        match config {
+            Some(c) => self
+                .store
+                .set_meta(meta::SYNC_BACKEND, &serde_json::to_string(c)?),
+            None => self.store.transaction(|tx| {
+                tx.delete_meta(meta::SYNC_BACKEND)?;
+                tx.delete_meta(meta::SYNC_CURSOR)?;
+                tx.delete_meta(meta::SYNC_LAST_AT)
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn sync_cursor(&self) -> u64 {
+        let n = self
+            .store
+            .get_meta_i64(meta::SYNC_CURSOR)
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        u64::try_from(n).unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn sync_last_at(&self) -> Option<i64> {
+        self.store.get_meta_i64(meta::SYNC_LAST_AT).ok().flatten()
+    }
+
+    #[must_use]
+    pub fn pending_count(&self) -> u64 {
+        self.store.dirty_count().unwrap_or(0)
+    }
+
+    pub fn local_meta(&self) -> Result<LocalMeta> {
+        let schema_version =
+            u32::try_from(self.store.get_meta_i64(meta::SCHEMA_VERSION)?.unwrap_or(1)).unwrap_or(1);
+        let keys = KeyMeta::read(&self.store)?;
+        Ok(LocalMeta {
+            schema_version,
+            kdf_salt: keys.kdf_salt,
+            kdf_params: keys.kdf_params,
+            protected_vault_key: keys.protected_vault_key,
+            recovery_vault_key: keys.recovery_vault_key,
+        })
+    }
+
+    /// Includes the `recovery_auth` that was sealed under the vault key at creation.
+    pub(crate) fn sync_setup_material(&self, password: &str) -> Result<SetupMaterial> {
+        let (keys, vault_key) = self.unwrap_with_password(password)?;
+        let sealed = self
+            .store
+            .get_meta(meta::RECOVERY_AUTH_SEALED)?
+            .ok_or(Error::RecoveryMaterialMissing)?;
+        let recovery_auth = unwrap_key(&vault_key, &Aad::RECOVERY_AUTH, &sealed)?;
+        Ok(SetupMaterial {
+            meta: self.local_meta()?,
+            auth_key: keys.auth_key,
+            recovery_auth,
+            vault_key,
+            device_id: self.device_id(),
+        })
+    }
+
+    pub(crate) fn record_sync_completed(&mut self) -> Result<()> {
+        let now = self.clock.now_ms();
+        self.store.set_meta(meta::SYNC_LAST_AT, &now.to_string())
+    }
+
+    pub(crate) fn dirty_rows(&self) -> Result<Vec<ItemRow>> {
+        self.store.dirty_rows()
+    }
+
+    /// Whether any pending local change is an AI conversation, message part, or deletion that
+    /// could leave orphaned parts or snapshots behind.
+    pub(crate) fn has_pending_ai_rows(&self) -> Result<bool> {
+        for (id, deleted) in self.store.dirty_ids()? {
+            if deleted
+                || matches!(
+                    self.get(&id),
+                    Some(Item::AiConversation(_) | Item::AiMessage(_))
+                )
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Marks every stored item dirty at revision 0 and clears `sync_cursor`, so the next sync
+    /// round uploads the whole vault to a fresh remote (flow A).
+    pub(crate) fn queue_all_for_upload(&mut self) -> Result<()> {
+        self.store.transaction(|tx| {
+            tx.mark_all_dirty_for_upload()?;
+            tx.delete_meta(meta::SYNC_CURSOR)
+        })
+    }
+
+    /// Runs `f` inside one store transaction with the vault key and current clock reading, then
+    /// refreshes every item id returned by `f` in the decrypted item map after commit.
+    ///
+    /// Tombstoned or missing rows leave the map; rows that fail to decrypt are logged (id only),
+    /// removed from the map and counted in the returned `skipped` count.
+    pub(crate) fn sync_transaction<T>(
+        &mut self,
+        f: impl FnOnce(&StoreTx<'_>, &[u8; 32], i64) -> Result<(Vec<String>, T)>,
+    ) -> Result<(RefreshSummary, T)> {
+        let now = self.clock.now_ms();
+        let Self {
+            store, unlocked, ..
+        } = self;
+        let unlocked = unlocked.as_mut().ok_or(Error::Locked)?;
+        let key = &unlocked.vault_key;
+        let (touched, out) = store.transaction(|tx| f(tx, key, now))?;
+        let mut summary = RefreshSummary::default();
+        for id in &touched {
+            refresh_item(store, key, &mut unlocked.items, id, &mut summary)?;
+        }
+        Ok((summary, out))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn item_row(&self, id: &str) -> Result<Option<ItemRow>> {
+        self.store.item_row(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_total_changes(&self) -> u64 {
+        self.store.total_changes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sync_cursor_raw(&self) -> Result<Option<String>> {
+        self.store.get_meta(meta::SYNC_CURSOR)
+    }
+
+    /// Installs the metadata of a remote vault into an empty local database and unlocks with
+    /// the already-unwrapped vault key (flow B). A sync backend is recorded in the same
+    /// transaction, so the vault never exists without the config to resume syncing, and so is
+    /// `cloud_settings`, the remote's settings item as read just before, stored as the first pull
+    /// would store it. An edit made before that pull then builds on the remote's settings
+    /// instead of the defaults, which would replace them everywhere (§6.4).
+    /// Other existing items are not touched.
+    pub(crate) fn install_remote_vault(
+        &mut self,
+        remote: &VaultMeta,
+        vault_key: Key32,
+        device_id: &str,
+        config: Option<&SyncConfig>,
+        cloud_settings: Option<&RemoteItem>,
+    ) -> Result<()> {
+        if self.is_initialized() {
+            return Err(Error::VaultAlreadyInitialized);
+        }
+        let check = seal_vault_check(&vault_key)?;
+        let config = config.map(serde_json::to_string).transpose()?;
+        self.store.transaction(|tx| {
+            tx.set_meta(
+                meta::SCHEMA_VERSION,
+                &crate::store::SCHEMA_VERSION
+                    .max(remote.schema_version)
+                    .to_string(),
+            )?;
+            write_remote_key_meta(tx, remote)?;
+            tx.set_meta(meta::VAULT_CHECK, &check)?;
+            tx.set_meta(meta::DEVICE_ID, device_id)?;
+            if let Some(config) = &config {
+                tx.set_meta(meta::SYNC_BACKEND, config)?;
+            }
+            if let Some(remote) = cloud_settings {
+                tx.upsert_item_row(&remote_row(remote))?;
+            }
+            tx.delete_meta(meta::SYNC_CURSOR)
+        })?;
+        self.finish_unlock(vault_key)
+    }
+
+    /// After verifying it wraps the same vault key (the password was changed on another device).
+    pub(crate) fn adopt_remote_meta(&mut self, remote: &VaultMeta) -> Result<()> {
+        self.store.transaction(|tx| {
+            drop_stale_recovery_auth(tx, &remote.recovery_vault_key)?;
+            write_remote_key_meta(tx, remote)
+        })
+    }
+
+    /// Flow C: makes this unlocked vault part of an initialised remote vault, whose metadata and
+    /// unwrapped key the caller authenticated for. The local master password becomes the
+    /// remote's, `config` is recorded, and the pull starts over, all in one transaction.
+    ///
+    /// When the remote is this same vault (a device that synced before), every item is queued
+    /// again so the next round reconciles both sides. Otherwise each live item is sealed under
+    /// the remote vault key and queued as new, except the settings: `cloud_settings`, the
+    /// remote's settings item as read just before, replaces the local one. When the remote has
+    /// none that its key opens (none yet, or a damaged one), the local one is queued dated at the
+    /// epoch, older than any settings of the remote's own devices, which therefore replace it
+    /// whenever they arrive (an edit made here after the join is dated as usual). Tombstones,
+    /// items that cannot be decrypted, and the conflict log are dropped, every [`SealedLocal`],
+    /// file snapshot and command history is sealed again, and the PIN unlock is turned off.
+    /// Returns whether the vault key changed, so the caller can drop what still holds the old one
+    /// (biometric unlock, the PIN's copy in the OS credential store).
+    ///
+    /// Once the transaction has committed the join has happened: if reloading the items then
+    /// fails, the vault is left locked (never on the old key) and this still returns `Ok`.
+    pub(crate) fn join_remote_vault(
+        &mut self,
+        remote: &VaultMeta,
+        vault_key: Key32,
+        config: &SyncConfig,
+        cloud_settings: Option<&RemoteItem>,
+    ) -> Result<bool> {
+        let old = self.vault_key_copy()?;
+        let rekey = !self.verify_vault_key(&vault_key)?;
+        let config = serde_json::to_string(config)?;
+        let mut local = Vec::new();
+        if rekey {
+            for which in SealedLocal::ALL {
+                let resealed = match self.store.get_meta(which.meta_key())? {
+                    Some(sealed) => crypto::reseal(&old, &vault_key, &which.aad(), &sealed)?,
+                    None => None,
+                };
+                local.push((which.meta_key(), resealed));
+            }
+        }
+        // A cloud settings item the cloud key cannot open (a damaged one) could not win a conflict
+        // either, so it counts as none.
+        let settings = match cloud_settings.filter(|remote| opens_as_settings(&vault_key, remote)) {
+            Some(remote) if rekey => Some(remote_row(remote)),
+            None if rekey => self
+                .get(SETTINGS_ID)
+                .map(|item| fallback_settings_row(&vault_key, item))
+                .transpose()?,
+            _ => None,
+        };
+        let check = seal_vault_check(&vault_key)?;
+        self.store.transaction(|tx| {
+            if rekey {
+                for row in tx.item_rows()? {
+                    if row.id == SETTINGS_ID && settings.is_some() {
+                        continue;
+                    }
+                    let resealed = match row.envelope.as_deref().filter(|_| !row.deleted) {
+                        Some(env) => crypto::reseal(&old, &vault_key, &Aad::item(&row.id), env)?,
+                        None => None,
+                    };
+                    let Some(envelope) = resealed else {
+                        tx.delete_item_row(&row.id)?;
+                        continue;
+                    };
+                    tx.upsert_item_row(&ItemRow {
+                        envelope: Some(envelope),
+                        revision: 0,
+                        dirty: true,
+                        ..row
+                    })?;
+                }
+                if let Some(row) = &settings {
+                    tx.upsert_item_row(row)?;
+                }
+                tx.clear_conflicts()?;
+                crate::vault_snapshots::reseal_snapshots(tx, &old, &vault_key)?;
+                crate::vault_history::reseal_command_history(tx, &old, &vault_key)?;
+                // The PIN wraps the old key, like the biometric unlock, and is turned off with it.
+                tx.delete_meta(meta::PIN)?;
+                for (key, resealed) in &local {
+                    match resealed {
+                        Some(sealed) => tx.set_meta(key, sealed)?,
+                        None => tx.delete_meta(key)?,
+                    }
+                }
+            } else {
+                tx.mark_all_dirty_for_upload()?;
+            }
+            drop_stale_recovery_auth(tx, &remote.recovery_vault_key)?;
+            tx.set_meta(
+                meta::SCHEMA_VERSION,
+                &crate::store::SCHEMA_VERSION
+                    .max(remote.schema_version)
+                    .to_string(),
+            )?;
+            write_remote_key_meta(tx, remote)?;
+            tx.set_meta(meta::VAULT_CHECK, &check)?;
+            tx.delete_meta(meta::UNLOCK_FAILURES)?;
+            tx.delete_meta(meta::UNLOCK_LAST_FAILURE_AT)?;
+            tx.set_meta(meta::SYNC_BACKEND, &config)?;
+            tx.delete_meta(meta::SYNC_CURSOR)?;
+            tx.delete_meta(meta::SYNC_LAST_AT)
+        })?;
+        // The join has committed: the old key and cache must not stay in use, or new edits would
+        // be sealed under a key the vault no longer opens. Unlocking again with the remote's
+        // password reloads them. The PIN's copy of the old key goes even if that reload fails.
+        if rekey {
+            self.pin_wrapped = None;
+        }
+        if let Err(e) = self.finish_unlock(vault_key) {
+            tracing::warn!("could not reload the vault after joining: {e}");
+            self.lock();
+        }
+        Ok(rekey)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AiMessage;
+    use crate::test_support::{host_item, unlocked_vault};
+    use crate::vault::Clock;
+
+    #[test]
+    fn sync_config_round_trip() {
+        let (mut vault, _clock) = unlocked_vault();
+        assert_eq!(vault.sync_config().unwrap(), None);
+        let cfg = SyncConfig::Worker {
+            url: "https://sync.example.workers.dev".into(),
+            deployment: None,
+        };
+        vault.set_sync_config(Some(&cfg)).unwrap();
+        vault.store.set_meta(meta::SYNC_CURSOR, "42").unwrap();
+        assert_eq!(vault.sync_config().unwrap(), Some(cfg));
+        assert_eq!(vault.sync_cursor(), 42);
+        vault.set_sync_config(None).unwrap();
+        assert_eq!(vault.sync_config().unwrap(), None);
+        assert_eq!(vault.sync_cursor(), 0);
+    }
+
+    #[test]
+    fn queue_all_for_upload_dirty_rows_and_record_sync_completed() {
+        let (mut vault, clock) = unlocked_vault();
+        let host_id = vault.put(None, host_item("alpha")).unwrap();
+        vault.store.set_meta(meta::SYNC_CURSOR, "17").unwrap();
+        let row = vault.item_row(&host_id).unwrap().unwrap();
+        vault
+            .store
+            .mark_pushed(&host_id, 3, row.envelope.as_deref())
+            .unwrap();
+        assert!(!vault.dirty_rows().unwrap().iter().any(|r| r.id == host_id));
+
+        vault.queue_all_for_upload().unwrap();
+        assert_eq!(vault.sync_cursor(), 0);
+        let queued = vault
+            .dirty_rows()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == host_id)
+            .unwrap();
+        assert_eq!(queued.revision, 0);
+        assert!(queued.dirty);
+
+        clock.advance(5_000);
+        let expected = clock.now_ms();
+        vault.record_sync_completed().unwrap();
+        assert_eq!(vault.sync_last_at(), Some(expected));
+    }
+
+    #[test]
+    fn sync_transaction_enforces_lock_atomicity_and_item_refresh() {
+        let (mut vault, clock) = unlocked_vault();
+        let kept_id = vault.put(None, host_item("kept")).unwrap();
+        let gone_id = vault.put(None, host_item("gone")).unwrap();
+
+        let err = vault
+            .sync_transaction::<()>(|tx, key, now| {
+                let updated = seal_item(key, &kept_id, &host_item("rolled-back"))?.to_json();
+                tx.upsert_item_row(&ItemRow::live(kept_id.clone(), updated, 2, now))?;
+                Err(Error::Protocol("abort".into()))
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)));
+        assert_eq!(
+            vault.get(&kept_id).and_then(Item::as_host).unwrap().name,
+            "kept"
+        );
+
+        let msg_id = "msg-part-1".to_owned();
+        let bad_id = "bad-row-1".to_owned();
+        let expected_now = clock.now_ms();
+        let (summary, seen_now) = vault
+            .sync_transaction(|tx, key, now| {
+                let renamed = seal_item(key, &kept_id, &host_item("renamed"))?.to_json();
+                tx.upsert_item_row(&ItemRow::live(kept_id.clone(), renamed, 4, now))?;
+                tx.upsert_item_row(&ItemRow::tombstone(gone_id.clone(), 2, now))?;
+                let msg = Item::AiMessage(AiMessage {
+                    conversation_id: "c1".into(),
+                    entry_id: "e1".into(),
+                    part: 0,
+                    part_count: 1,
+                    data: "secret-body".into(),
+                    updated_at: now,
+                });
+                let msg_env = seal_item(key, &msg_id, &msg)?.to_json();
+                tx.upsert_item_row(&ItemRow::live(msg_id.clone(), msg_env, 1, now))?;
+                tx.upsert_item_row(&ItemRow::live(bad_id.clone(), "not-json".into(), 1, now))?;
+                Ok((
+                    vec![
+                        kept_id.clone(),
+                        gone_id.clone(),
+                        msg_id.clone(),
+                        bad_id.clone(),
+                    ],
+                    now,
+                ))
+            })
+            .unwrap();
+        assert_eq!(seen_now, expected_now);
+        assert_eq!(summary.skipped, 1);
+        assert!(summary.touched_non_ai);
+        assert_eq!(
+            vault.get(&kept_id).and_then(Item::as_host).unwrap().name,
+            "renamed"
+        );
+        assert!(vault.get(&gone_id).is_none());
+        let cached_msg = vault.get(&msg_id).and_then(Item::as_ai_message).unwrap();
+        assert!(cached_msg.data.is_empty());
+        assert!(vault.get(&bad_id).is_none());
+        assert!(vault.item_row(&bad_id).unwrap().is_some());
+
+        vault.lock();
+        let mut ran = false;
+        let locked = vault.sync_transaction(|_, _, _| {
+            ran = true;
+            Ok((Vec::new(), ()))
+        });
+        assert!(matches!(locked, Err(Error::Locked)));
+        assert!(!ran);
+    }
+}

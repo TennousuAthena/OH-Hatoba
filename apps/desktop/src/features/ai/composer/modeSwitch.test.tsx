@@ -62,16 +62,11 @@ beforeEach(() => {
   });
 });
 
-function Harness() {
-  const s = useAi((st) => st.slots[HOME_SLOT]);
-  return <Composer slotId={HOME_SLOT} slot={s} model={{ provider_id: "p1", model_id: "m1" }} tools={false} />;
-}
-
 function render(): HTMLButtonElement {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(<Harness />));
+  act(() => root.render(<Composer slotId={HOME_SLOT} tools={false} />));
   unmount = () => {
     root.unmount();
     host.remove();
@@ -82,7 +77,7 @@ function render(): HTMLButtonElement {
 const item = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")].find((b) => b.textContent?.startsWith(label));
 
-describe("the permission mode switch (AI-16, AI-47)", () => {
+describe("the permission mode switch", () => {
   it("offers Auto only once a judge is chosen, and links to Settings → AI until then", () => {
     const button = render();
     act(() => button.click());

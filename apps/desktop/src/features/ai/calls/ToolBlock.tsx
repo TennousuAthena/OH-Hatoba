@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useMemo, useState } from "react";
 import { Chip, DisclosureCaret, HintText, Icon, IconButton, controlStyles } from "@hatoba/ui";
 import { useT } from "@/i18n";
 import type { AiEntryView, AiFileChange, AiToolCall, McpToolInfo } from "@/ipc/types";
@@ -16,7 +16,6 @@ import s from "../messages/Messages.module.css";
 
 export type ToolEntry = Extract<AiEntryView, { role: "tool" }>;
 
-/** Where a call stands, from its stored result or the turn (§9: tool running, waiting for approval, …). */
 export type CallView =
   | { kind: "result"; entry: ToolEntry }
   | { kind: CallState; mcp?: McpToolInfo | null; auto?: AutoAsk | null }
@@ -45,7 +44,6 @@ function StatusChip({ view, name }: { view: CallView; name: string }) {
     case "running":
       return <Chip busy>{t("ai.call.running")}</Chip>;
     case "judging":
-      // AI-47: Auto asks its judge whether the call can run without the card.
       return (
         <Chip busy title={t("ai.call.judgingHint")}>
           {t("ai.call.judging")}
@@ -61,12 +59,7 @@ function StatusChip({ view, name }: { view: CallView; name: string }) {
   }
 }
 
-/**
- * Each call is a collapsible block with its input, output and status (§9); approval cards appear in place. An
- * `edit_file` or `write_file` call shows its change as a diff. A change of a file tool call this device keeps
- * can be reverted from the block's header, on hover or focus, or from its body (AI-41).
- */
-export function ToolBlock({
+export const ToolBlock = memo(function ToolBlock({
   slotId,
   call,
   view,
@@ -82,16 +75,23 @@ export function ToolBlock({
   change?: AiFileChange;
   busy: boolean;
   host: HostInfo | null;
-  /** The key a search hit or a link reveals the block by (AI-24). */
   reveal?: string;
   flash?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  // AI-45: a `call_mcp_tool` call shows as the MCP tool it names.
-  const shown = shownCall(call);
-  const kind = toolKind(shown.name);
-  const summary = callSummary(shown.name, shown.arguments);
+  // A `call_mcp_tool` call shows as the MCP tool it names.
+  const { shown, kind, summary } = useMemo(() => {
+    const shown = shownCall({ name: call.name, arguments: call.arguments });
+    const kind = toolKind(shown.name);
+    const summary = callSummary(shown.name, shown.arguments);
+    return { shown, kind, summary };
+  }, [call.name, call.arguments]);
+  const label = useMemo(() => toolLabel(t, shown.name, shown.arguments), [t, shown.name, shown.arguments]);
+  const pretty = useMemo(
+    () => (open && kind !== "edit_file" && kind !== "write_file" ? prettyArgs(shown.arguments) || "{}" : ""),
+    [open, kind, shown.arguments],
+  );
   const revertible = change?.state === "written" || change?.state === "unfinished";
   const revert = useRevert(slotId, change);
   const statusId = useId();
@@ -101,7 +101,6 @@ export function ToolBlock({
 
   if (view.kind === "approval")
     return <ApprovalCard slotId={slotId} call={call} host={host} mcp={view.mcp ?? null} auto={view.auto ?? null} />;
-  // AI-47: the judge's verdict, when Auto decided the call.
   const auto = view.kind === "result" ? view.entry.auto : null;
 
   return (
@@ -115,7 +114,7 @@ export function ToolBlock({
           onClick={() => setOpen((v) => !v)}
         >
           <Icon name={TOOL_ICON[kind]} size={14} className={s.toolIcon} />
-          <span className={s.toolName}>{toolLabel(t, shown.name, shown.arguments)}</span>
+          <span className={s.toolName}>{label}</span>
           <span className={s.toolSummary}>{summary}</span>
           {auto?.decision === "run" && (
             <Chip tone="accent" icon={MODE_ICON.auto} title={answersText(t, auto.answers) || t("ai.auto.ran")}>
@@ -154,7 +153,7 @@ export function ToolBlock({
           ) : (
             <>
               <div className={s.label}>{t("ai.call.input")}</div>
-              <pre className={cx(s.pre, "selectable")}>{prettyArgs(shown.arguments) || "{}"}</pre>
+              <pre className={cx(s.pre, "selectable")}>{pretty}</pre>
             </>
           )}
           {view.kind === "result" && (
@@ -173,4 +172,4 @@ export function ToolBlock({
       )}
     </div>
   );
-}
+});

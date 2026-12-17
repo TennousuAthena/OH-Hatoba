@@ -1,6 +1,3 @@
-//! Responses: recorded-style streams replayed by a mock server, request building, and stream
-//! assembly without HTTP.
-
 use super::*;
 use crate::chat::responses::ResponsesStream;
 
@@ -10,14 +7,12 @@ const INCOMPLETE: &str = include_str!("../../../tests/fixtures/responses_incompl
 const FAILED: &str = include_str!("../../../tests/fixtures/responses_failed.sse");
 const CUT_OFF: &str = include_str!("../../../tests/fixtures/responses_cut_off.sse");
 
-/// An item of `raw` as a stateless request sends it back: without its `id`.
 fn without_id(item: &Value) -> Value {
     let mut item = item.clone();
     item.as_object_mut().unwrap().remove("id");
     item
 }
 
-/// `raw` items as a stateless request sends them back.
 fn replayed(raw: &Value) -> Vec<Value> {
     raw.as_array().unwrap().iter().map(without_id).collect()
 }
@@ -140,7 +135,6 @@ async fn responses_captures_reasoning_and_tool_calls_and_replays_them_statelessl
     assert_eq!(
         events,
         vec![
-            // The reasoning item opens before any summary arrives.
             StreamEvent::Thinking,
             reasoning("**Checking uptime**"),
             reasoning("\n\n"),
@@ -169,14 +163,11 @@ async fn responses_captures_reasoning_and_tool_calls_and_replays_them_statelessl
     assert_eq!(raw[2]["id"], "fc_0a1");
     assert_eq!(raw[2]["arguments"], "{\"command\":\"uptime\"}");
 
-    // GPT-5 reasons at Default: its reasoning is asked for summarized and encrypted.
     let first = &bodies(&server).await[0];
     assert_eq!(first["reasoning"], json!({"summary": "auto"}));
     assert_eq!(first["include"], json!(["reasoning.encrypted_content"]));
     assert!(first.get("tools").is_none(), "no tools, no field");
 
-    // Replayed to the same model: every item without its id, the encrypted reasoning
-    // included, then one `function_call_output` per call.
     let entries = vec![
         AiEntry::user(1, "uptime?"),
         AiEntry::assistant(2, entry.clone()),
@@ -240,7 +231,6 @@ fn responses_rebuilds_after_a_switch_and_leaves_out_reasoning_it_cannot_send() {
         ])
     );
 
-    // Another model: rebuilt from the fields, so no reasoning goes along.
     let other = ModelSpec::new("gpt-5-mini");
     let built = request::responses(&request(&other, &entries, &tools), true, true, None);
     assert!(!built.used_raw);
@@ -273,7 +263,6 @@ fn responses_with_tools_keep_function_calls_and_rebuild_cut_off_arguments() {
             "The user rejected this tool call. The user's reason: too risky",
         ),
         output("c3", "The tool call was cancelled before it finished."),
-        // Rebuilt, not raw: its arguments are blank and cut off, sent as `{}`.
         json!({"type": "function_call", "call_id": "c4", "name": "read_terminal",
                "arguments": "{}"}),
         json!({"type": "function_call", "call_id": "c5", "name": "run_command",
@@ -307,7 +296,6 @@ fn responses_without_tools_sends_calls_and_results_as_text() {
         user(RESULT_5),
         user("Summarize the conversation."),
     ];
-    // No tool calls: raw is replayed as before, encrypted reasoning included.
     expected.extend(replayed(&raw_of(&entries, 8)));
     expected.push(user("thanks"));
     assert_eq!(built.body["input"], Value::Array(expected));
@@ -326,7 +314,6 @@ fn responses_without_tools_sends_calls_and_results_as_text() {
 fn raw_of_another_protocol_is_rebuilt() {
     let tools = terminal_tools();
     let model = ModelSpec::new("relay-model");
-    // Anthropic content blocks to a provider that now speaks Responses.
     let entries = tool_history(Protocol::Anthropic, &model.id);
     let built = request::responses(&request(&model, &entries, &tools), true, true, None);
     assert!(!built.used_raw);
@@ -335,11 +322,9 @@ fn raw_of_another_protocol_is_rebuilt() {
             .iter()
             .all(|kind| matches!(*kind, "message" | "function_call" | "function_call_output"))
     );
-    // Responses items to one that now speaks Anthropic Messages.
     let entries = tool_history(Protocol::Responses, &model.id);
     let built = request::anthropic(&request(&model, &entries, &tools), true, true, true);
     assert!(!built.used_raw);
-    // A Chat Completions message object is no item array either.
     let entries = tool_history(Protocol::ChatCompletions, &model.id);
     let built = request::responses(&request(&model, &entries, &tools), true, true, None);
     assert!(!built.used_raw);
@@ -391,7 +376,6 @@ fn responses_sends_reasoning_within_the_models_levels() {
     let reasoner = ModelSpec::new("gpt-5.1");
     let encrypted = json!(["reasoning.encrypted_content"]);
 
-    // A model that does not reason gets nothing at Default, and the level when one is chosen.
     let built = build(&plain, None, true, true);
     assert!(built.body.get("reasoning").is_none());
     assert!(built.body.get("include").is_none());
@@ -407,19 +391,16 @@ fn responses_sends_reasoning_within_the_models_levels() {
     assert!(built.sent_effort && built.sent_summary);
     assert_eq!(built.effort, Some(High));
 
-    // A model that reasons anyway gets the summary and encrypted reasoning at Default.
     let built = build(&reasoner, None, true, true);
     assert_eq!(built.body["reasoning"], json!({"summary": "auto"}));
     assert_eq!(built.body["include"], encrypted);
     assert!(built.sent_effort && built.sent_summary);
     assert_eq!(built.effort, None);
 
-    // Levels the model list gives.
     let o3 = listed("o3", &[Low, Medium, High, Xhigh], false, None);
     let built = build(&o3, Some(Max), true, true);
     assert_eq!(built.body["reasoning"]["effort"], "xhigh");
 
-    // The retry without summaries keeps the level and the encrypted reasoning.
     let built = build(&reasoner, Some(Low), true, false);
     assert_eq!(built.body["reasoning"], json!({"effort": "low"}));
     assert_eq!(built.body["include"], encrypted);
@@ -428,7 +409,6 @@ fn responses_sends_reasoning_within_the_models_levels() {
     assert!(built.body.get("reasoning").is_none());
     assert_eq!(built.body["include"], encrypted);
 
-    // The retry without reasoning fields sends none.
     let built = build(&reasoner, Some(High), false, true);
     assert!(built.body.get("reasoning").is_none());
     assert!(built.body.get("include").is_none());
@@ -482,7 +462,7 @@ async fn responses_retries_without_summary_and_then_without_reasoning() {
         .respond_with(sse(TEXT))
         .mount(&server)
         .await;
-    let model = ModelSpec::new("gpt-5.1");
+    let model = ModelSpec::new("gpt-5.1@unverified");
     let entries = vec![AiEntry::user(1, "hi")];
     let p = provider(&server, Protocol::Responses);
     let (result, events) = run(&p, &with_effort(request(&model, &entries, &[]), Some(High))).await;
@@ -497,7 +477,6 @@ async fn responses_retries_without_summary_and_then_without_reasoning() {
     assert_eq!(sent[1]["reasoning"], json!({"effort": "high"}));
     assert_eq!(sent[1]["include"], json!(["reasoning.encrypted_content"]));
 
-    // A model without reasoning: the fields go, and the panel hears that the level did too.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(body_partial_json(
@@ -523,7 +502,6 @@ async fn responses_retries_without_summary_and_then_without_reasoning() {
     assert!(sent[1].get("reasoning").is_none());
     assert!(sent[1].get("include").is_none());
 
-    // Any other 4xx is not retried.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
@@ -628,7 +606,6 @@ fn responses_filtered_failed_errored_and_interrupted_streams() {
         }
     );
 
-    // Only `response.completed` or `response.incomplete` ends a response.
     let (result, events) = assemble(ResponsesStream::new(), CUT_OFF, 64);
     assert!(matches!(result, Err(AiError::Network(_))));
     assert_eq!(events, vec![text("Half an ans")]);
@@ -819,7 +796,6 @@ async fn responses_accepts_a_non_streamed_reply() {
         vec![text("Hi there."), StreamEvent::Usage(usage(20, 3))]
     );
 
-    // A failed response in one piece is an error.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -839,5 +815,207 @@ async fn responses_accepts_a_non_streamed_reply() {
             status: 400,
             message: "Flagged.".into()
         }
+    );
+}
+
+#[tokio::test]
+async fn responses_remembers_refused_summary_after_strikes() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"reasoning": {"summary": "auto"}})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "Your organization must be verified to generate reasoning summaries.",
+            "type": "invalid_request_error", "param": "reasoning.summary",
+            "code": "unsupported_value"}})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(sse(TEXT))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Protocol::Responses);
+    let model = ModelSpec::new("gpt-5.1@remembers-summary");
+    let entries = vec![AiEntry::user(1, "hi")];
+    let req = with_effort(request(&model, &entries, &[]), Some(High));
+
+    // Strike 1 and strike 2 each retry without summary; the 3rd turn skips summary upfront.
+    run(&p, &req).await.0.unwrap();
+    run(&p, &req).await.0.unwrap();
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 4);
+    assert_eq!(
+        sent[2]["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
+    );
+
+    run(&p, &req).await.0.unwrap();
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 5);
+    assert_eq!(sent[4]["reasoning"], json!({"effort": "high"}));
+    assert_eq!(sent[4]["include"], json!(["reasoning.encrypted_content"]));
+
+    // Another model at the same base URL still tries reasoning.summary.
+    let other_model = ModelSpec::new("o3@remembers-summary");
+    let other_req = with_effort(request(&other_model, &entries, &[]), Some(High));
+    run(&p, &other_req).await.0.unwrap();
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 7);
+    assert_eq!(
+        sent[5]["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
+    );
+
+    // The same model at a different base URL still tries reasoning.summary.
+    let other_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sse(TEXT))
+        .mount(&other_server)
+        .await;
+    let p2 = provider(&other_server, Protocol::Responses);
+    run(&p2, &req).await.0.unwrap();
+    let sent2 = bodies(&other_server).await;
+    assert_eq!(sent2.len(), 1);
+    assert_eq!(
+        sent2[0]["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
+    );
+
+    // Refusals of reasoning itself are never remembered across turns.
+    let no_reasoning = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({"include": ["reasoning.encrypted_content"]}),
+        ))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "Encrypted content is not supported with this model.",
+            "type": "invalid_request_error", "param": "include", "code": null}})))
+        .with_priority(1)
+        .mount(&no_reasoning)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(sse(TEXT))
+        .mount(&no_reasoning)
+        .await;
+    let pn = provider(&no_reasoning, Protocol::Responses);
+    let plain_model = ModelSpec::new("gpt-4.1@reasoning-not-remembered");
+    let plain_req = with_effort(request(&plain_model, &entries, &[]), Some(Low));
+    for _ in 0..3 {
+        let (res, events) = run(&pn, &plain_req).await;
+        res.unwrap();
+        assert!(events.contains(&StreamEvent::EffortIgnored));
+    }
+    let plain_sent = bodies(&no_reasoning).await;
+    assert_eq!(plain_sent.len(), 6);
+    assert!(plain_sent[4].get("reasoning").is_some());
+}
+
+#[tokio::test]
+async fn responses_summary_strikes_clear_on_accept_and_ignore_non_summary_or_failed_calls() {
+    let entries = vec![AiEntry::user(1, "hi")];
+
+    // A call that does not send reasoning.summary (gpt-4.1 at Default effort) does not clear
+    // an earlier strike.
+    let server = MockServer::start().await;
+    let refuse = Mock::given(method("POST"))
+        .and(body_partial_json(json!({"reasoning": {"summary": "auto"}})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "reasoning.summary requires verified organization"}})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount_as_scoped(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(sse(TEXT))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Protocol::Responses);
+    let non_default = ModelSpec::new("gpt-4.1@summary-non-default");
+    let with_high = with_effort(request(&non_default, &entries, &[]), Some(High));
+    let at_default = request(&non_default, &entries, &[]);
+
+    run(&p, &with_high).await.0.unwrap();
+    drop(refuse);
+    run(&p, &at_default).await.0.unwrap();
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"reasoning": {"summary": "auto"}})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "reasoning.summary requires verified organization"}})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    run(&p, &with_high).await.0.unwrap();
+    run(&p, &with_high).await.0.unwrap();
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 6);
+    assert_eq!(sent[5]["reasoning"], json!({"effort": "high"}));
+
+    // An accepted request that actually sent reasoning.summary clears earlier strikes.
+    let accept_server = MockServer::start().await;
+    let refuse = Mock::given(method("POST"))
+        .and(body_partial_json(json!({"reasoning": {"summary": "auto"}})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "reasoning.summary hiccup"}})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount_as_scoped(&accept_server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(sse(TEXT))
+        .mount(&accept_server)
+        .await;
+    let pa = provider(&accept_server, Protocol::Responses);
+    let clear_model = ModelSpec::new("gpt-5.1@summary-clears");
+    let clear_req = with_effort(request(&clear_model, &entries, &[]), Some(High));
+
+    run(&pa, &clear_req).await.0.unwrap();
+    drop(refuse);
+    run(&pa, &clear_req).await.0.unwrap();
+    assert_eq!(
+        bodies(&accept_server).await[2]["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
+    );
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"reasoning": {"summary": "auto"}})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "reasoning.summary hiccup"}})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&accept_server)
+        .await;
+    run(&pa, &clear_req).await.0.unwrap();
+    run(&pa, &clear_req).await.0.unwrap();
+    assert_eq!(
+        bodies(&accept_server).await[5]["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
+    );
+
+    // A failed retry stream does not record a refusal strike.
+    let failing = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"reasoning": {"summary": "auto"}})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+            "message": "reasoning.summary requires verified organization"}})))
+        .with_priority(1)
+        .mount(&failing)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(sse(FAILED))
+        .mount(&failing)
+        .await;
+    let pf = provider(&failing, Protocol::Responses);
+    let failed_model = ModelSpec::new("gpt-5.1@summary-failed-stream");
+    let failed_req = with_effort(request(&failed_model, &entries, &[]), Some(High));
+    for _ in 0..3 {
+        run(&pf, &failed_req).await.0.unwrap_err();
+    }
+    let failed_sent = bodies(&failing).await;
+    assert_eq!(failed_sent.len(), 6);
+    assert_eq!(
+        failed_sent[4]["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
     );
 }

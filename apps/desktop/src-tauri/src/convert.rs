@@ -1,18 +1,35 @@
-//! Model → DTO conversions. This is the boundary where secret fields are dropped (spec §10.1).
+//! The boundary where secret fields are dropped (spec §10.1).
+
+use std::collections::{BTreeMap, HashMap};
 
 use hatoba_core::model::{
-    Group, Host, HostAuth, HostProxy, KeyAlgorithm as CoreAlg, Proxy, ProxyKind as CoreProxyKind,
-    SshKey, TelnetHost,
+    Group, Host, HostAuth, HostProxy, Item, KeyAlgorithm as CoreAlg, Proxy, SshKey, TelnetHost,
 };
+use hatoba_core::store::LocalItemState;
 use hatoba_core::vault::Vault;
 use hatoba_ssh::ServerStats;
 
 use crate::dto::{
-    AuthKind, GroupView, HostEnvVar, HostView, KeyAlgorithm, KeyView, MountView, ProxyKind,
-    ProxyMode, ProxyView, ServerStatsView, TelnetHostView,
+    AuthKind, GroupView, HostEnvVar, HostView, KeyView, MountView, ProxyMode, ProxyView,
+    ServerStatsView, TagCount, TelnetHostView, WorkspaceSnapshot,
 };
 
 pub fn host_view(id: &str, host: &Host, vault: &Vault) -> HostView {
+    host_view_with_local(id, host, Some(&vault.local_state(id)))
+}
+
+pub fn host_views(vault: &Vault) -> Vec<HostView> {
+    let local = vault.all_local_state();
+    vault
+        .items()
+        .filter_map(|(id, item)| {
+            item.as_host()
+                .map(|host| host_view_with_local(id, host, local.get(id)))
+        })
+        .collect()
+}
+
+fn host_view_with_local(id: &str, host: &Host, local: Option<&LocalItemState>) -> HostView {
     let (auth_kind, has_password, key_id) = match &host.auth {
         HostAuth::Password { password } => (AuthKind::Password, !password.is_empty(), None),
         HostAuth::Key { key_id } => (AuthKind::Key, false, Some(key_id.clone())),
@@ -39,10 +56,10 @@ pub fn host_view(id: &str, host: &Host, vault: &Vault) -> HostView {
         note: host.note.clone(),
         ai_notes: host.ai_notes.clone(),
         updated_at: host.updated_at,
-        last_connected_at: vault.last_connected(id),
-        os: vault.host_os(id),
-        show_stats: vault.host_show_stats(id),
-        dashboard: vault.dashboard_shown(id),
+        last_connected_at: local.and_then(|s| s.last_connected_at),
+        os: local.and_then(|s| s.os.clone()),
+        show_stats: local.is_some_and(|s| s.show_stats),
+        dashboard: local.is_none_or(LocalItemState::dashboard_shown),
         env: host
             .env
             .iter()
@@ -63,6 +80,30 @@ fn proxy_choice(proxy: &HostProxy) -> (ProxyMode, Option<String>) {
 }
 
 pub fn telnet_host_view(id: &str, host: &TelnetHost, vault: &Vault) -> TelnetHostView {
+    telnet_host_view_with_local(id, host, vault.last_connected(id))
+}
+
+pub fn telnet_host_views(vault: &Vault) -> Vec<TelnetHostView> {
+    let local = vault.all_local_state();
+    vault
+        .items()
+        .filter_map(|(id, item)| {
+            item.as_telnet_host().map(|host| {
+                telnet_host_view_with_local(
+                    id,
+                    host,
+                    local.get(id).and_then(|s| s.last_connected_at),
+                )
+            })
+        })
+        .collect()
+}
+
+fn telnet_host_view_with_local(
+    id: &str,
+    host: &TelnetHost,
+    last_connected_at: Option<i64>,
+) -> TelnetHostView {
     let (proxy_mode, proxy_id) = proxy_choice(&host.proxy);
     TelnetHostView {
         id: id.to_owned(),
@@ -80,35 +121,78 @@ pub fn telnet_host_view(id: &str, host: &TelnetHost, vault: &Vault) -> TelnetHos
         note: host.note.clone(),
         ai_notes: host.ai_notes.clone(),
         updated_at: host.updated_at,
-        last_connected_at: vault.last_connected(id),
+        last_connected_at,
     }
 }
 
 pub fn proxy_view(id: &str, proxy: &Proxy, vault: &Vault) -> ProxyView {
+    let mut host_ids = Vec::new();
+    let mut telnet_ids = Vec::new();
+    for (host_id, item) in vault.items() {
+        match item {
+            Item::Host(h) if h.proxy.proxy_id() == Some(id) => host_ids.push(host_id.to_owned()),
+            Item::TelnetHost(h) if h.proxy.proxy_id() == Some(id) => {
+                telnet_ids.push(host_id.to_owned());
+            }
+            _ => {}
+        }
+    }
+    host_ids.extend(telnet_ids);
+    proxy_view_with_hosts(id, proxy, host_ids)
+}
+
+pub fn proxy_views(vault: &Vault) -> Vec<ProxyView> {
+    let mut hosts_by_proxy: HashMap<&str, (Vec<String>, Vec<String>)> = HashMap::new();
+    for (host_id, item) in vault.items() {
+        match item {
+            Item::Host(h) => {
+                if let Some(proxy_id) = h.proxy.proxy_id() {
+                    hosts_by_proxy
+                        .entry(proxy_id)
+                        .or_default()
+                        .0
+                        .push(host_id.to_owned());
+                }
+            }
+            Item::TelnetHost(h) => {
+                if let Some(proxy_id) = h.proxy.proxy_id() {
+                    hosts_by_proxy
+                        .entry(proxy_id)
+                        .or_default()
+                        .1
+                        .push(host_id.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    vault
+        .items()
+        .filter_map(|(id, item)| {
+            item.as_proxy().map(|proxy| {
+                let host_ids = match hosts_by_proxy.remove(id) {
+                    Some((mut ssh, telnet)) => {
+                        ssh.extend(telnet);
+                        ssh
+                    }
+                    None => Vec::new(),
+                };
+                proxy_view_with_hosts(id, proxy, host_ids)
+            })
+        })
+        .collect()
+}
+
+fn proxy_view_with_hosts(id: &str, proxy: &Proxy, host_ids: Vec<String>) -> ProxyView {
     ProxyView {
         id: id.to_owned(),
         name: proxy.name.clone(),
-        kind: match proxy.kind {
-            CoreProxyKind::Socks5 => ProxyKind::Socks5,
-            CoreProxyKind::Http => ProxyKind::Http,
-        },
+        kind: proxy.kind.into(),
         address: proxy.address.clone(),
         port: proxy.port,
         username: proxy.username.clone(),
         has_password: !proxy.password.is_empty(),
-        host_ids: vault
-            .hosts()
-            .into_iter()
-            .filter(|(_, h)| h.proxy.proxy_id() == Some(id))
-            .map(|(host_id, _)| host_id)
-            .chain(
-                vault
-                    .telnet_hosts()
-                    .into_iter()
-                    .filter(|(_, h)| h.proxy.proxy_id() == Some(id))
-                    .map(|(host_id, _)| host_id),
-            )
-            .collect(),
+        host_ids,
         updated_at: proxy.updated_at,
     }
 }
@@ -146,24 +230,36 @@ pub fn stats_view(stats: ServerStats) -> ServerStatsView {
 }
 
 pub fn group_view(id: &str, group: &Group, vault: &Vault) -> GroupView {
+    group_view_with_local(id, group, vault.dashboard_shown(id))
+}
+
+pub fn group_views(vault: &Vault) -> Vec<GroupView> {
+    let local = vault.all_local_state();
+    vault
+        .items()
+        .filter_map(|(id, item)| {
+            item.as_group().map(|group| {
+                group_view_with_local(
+                    id,
+                    group,
+                    local.get(id).is_none_or(LocalItemState::dashboard_shown),
+                )
+            })
+        })
+        .collect()
+}
+
+fn group_view_with_local(id: &str, group: &Group, dashboard: bool) -> GroupView {
     GroupView {
         id: id.to_owned(),
         name: group.name.clone(),
         parent_id: group.parent_id.clone(),
         sort: group.sort.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-        dashboard: vault.dashboard_shown(id),
+        dashboard,
     }
 }
 
-pub fn key_algorithm(alg: CoreAlg) -> KeyAlgorithm {
-    match alg {
-        CoreAlg::Ed25519 => KeyAlgorithm::Ed25519,
-        CoreAlg::Ecdsa => KeyAlgorithm::Ecdsa,
-        CoreAlg::Rsa => KeyAlgorithm::Rsa,
-    }
-}
-
-/// Key size in bits, derived from the public key so it needn't be stored.
+/// Derived from the public key so it needn't be stored.
 pub fn key_bits(key: &SshKey) -> u32 {
     match key.algorithm {
         CoreAlg::Ed25519 => 256,
@@ -177,10 +273,12 @@ pub fn key_bits(key: &SshKey) -> u32 {
             }
         }
         CoreAlg::Rsa => rsa_bits(&key.public_key).unwrap_or(0),
+        // The sizes `ssh-keygen -l` prints for these hybrids.
+        CoreAlg::Mldsa44Ed25519 => 512,
+        CoreAlg::Mldsa87P384 => 640,
     }
 }
 
-/// Reads the modulus length out of an `ssh-rsa AAAA...` line.
 fn rsa_bits(public_line: &str) -> Option<u32> {
     use base64::Engine as _;
     let blob = public_line.split_whitespace().nth(1)?;
@@ -204,15 +302,44 @@ fn rsa_bits(public_line: &str) -> Option<u32> {
 
 pub fn key_view(id: &str, key: &SshKey, vault: &Vault) -> KeyView {
     let used_by = vault
-        .hosts()
-        .into_iter()
-        .filter(|(_, h)| matches!(&h.auth, HostAuth::Key { key_id } if key_id == id))
-        .map(|(hid, _)| hid)
+        .items()
+        .filter_map(|(hid, item)| match item {
+            Item::Host(h) if matches!(&h.auth, HostAuth::Key { key_id } if key_id == id) => {
+                Some(hid.to_owned())
+            }
+            _ => None,
+        })
         .collect();
+    key_view_with_used_by(id, key, used_by)
+}
+
+pub fn key_views(vault: &Vault) -> Vec<KeyView> {
+    let mut used_by_key: HashMap<&str, Vec<String>> = HashMap::new();
+    for (hid, item) in vault.items() {
+        if let Item::Host(h) = item
+            && let HostAuth::Key { key_id } = &h.auth
+        {
+            used_by_key
+                .entry(key_id.as_str())
+                .or_default()
+                .push(hid.to_owned());
+        }
+    }
+    vault
+        .items()
+        .filter_map(|(id, item)| {
+            item.as_key().map(|key| {
+                key_view_with_used_by(id, key, used_by_key.remove(id).unwrap_or_default())
+            })
+        })
+        .collect()
+}
+
+fn key_view_with_used_by(id: &str, key: &SshKey, used_by: Vec<String>) -> KeyView {
     KeyView {
         id: id.to_owned(),
         name: key.name.clone(),
-        algorithm: key_algorithm(key.algorithm),
+        algorithm: key.algorithm.into(),
         bits: key_bits(key),
         public_key: key.public_key.clone(),
         fingerprint: key.fingerprint.clone(),
@@ -250,14 +377,302 @@ fn is_encrypted_openssh(pem: &str) -> bool {
     rest.get(4..4 + len).is_some_and(|cipher| cipher != b"none")
 }
 
+/// Builds every workspace list in a single pass over `vault.items()` with one local-state query,
+/// producing the same views and sort order as the individual `*_list` commands.
+pub fn workspace_snapshot(vault: &Vault) -> WorkspaceSnapshot {
+    let local = vault.all_local_state();
+    let mut hosts = Vec::new();
+    let mut telnet_hosts = Vec::new();
+    let mut groups = Vec::new();
+    let mut tag_counts: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut used_by_key: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut hosts_by_proxy: HashMap<&str, (Vec<String>, Vec<String>)> = HashMap::new();
+    let mut raw_keys: Vec<(&str, &SshKey)> = Vec::new();
+    let mut raw_proxies: Vec<(&str, &Proxy)> = Vec::new();
+
+    for (id, item) in vault.items() {
+        match item {
+            Item::Host(h) => {
+                hosts.push(host_view_with_local(id, h, local.get(id)));
+                for tag in &h.tags {
+                    *tag_counts.entry(tag.as_str()).or_default() += 1;
+                }
+                if let HostAuth::Key { key_id } = &h.auth {
+                    used_by_key
+                        .entry(key_id.as_str())
+                        .or_default()
+                        .push(id.to_owned());
+                }
+                if let Some(proxy_id) = h.proxy.proxy_id() {
+                    hosts_by_proxy
+                        .entry(proxy_id)
+                        .or_default()
+                        .0
+                        .push(id.to_owned());
+                }
+            }
+            Item::TelnetHost(h) => {
+                telnet_hosts.push(telnet_host_view_with_local(
+                    id,
+                    h,
+                    local.get(id).and_then(|s| s.last_connected_at),
+                ));
+                for tag in &h.tags {
+                    *tag_counts.entry(tag.as_str()).or_default() += 1;
+                }
+                if let Some(proxy_id) = h.proxy.proxy_id() {
+                    hosts_by_proxy
+                        .entry(proxy_id)
+                        .or_default()
+                        .1
+                        .push(id.to_owned());
+                }
+            }
+            Item::Group(g) => {
+                groups.push(group_view_with_local(
+                    id,
+                    g,
+                    local.get(id).is_none_or(LocalItemState::dashboard_shown),
+                ));
+            }
+            Item::Key(k) => raw_keys.push((id, k)),
+            Item::Proxy(p) => raw_proxies.push((id, p)),
+            _ => {}
+        }
+    }
+
+    hosts.sort_by_cached_key(|h| h.name.to_lowercase());
+    telnet_hosts.sort_by_cached_key(|h| h.name.to_lowercase());
+    groups.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name)));
+
+    let mut tags: Vec<TagCount> = tag_counts
+        .into_iter()
+        .map(|(name, count)| TagCount {
+            name: name.to_owned(),
+            count,
+        })
+        .collect();
+    tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+    let mut keys: Vec<KeyView> = raw_keys
+        .into_iter()
+        .map(|(id, key)| key_view_with_used_by(id, key, used_by_key.remove(id).unwrap_or_default()))
+        .collect();
+    keys.sort_by_cached_key(|k| k.name.to_lowercase());
+
+    let mut proxies: Vec<ProxyView> = raw_proxies
+        .into_iter()
+        .map(|(id, proxy)| {
+            let host_ids = match hosts_by_proxy.remove(id) {
+                Some((mut ssh, telnet)) => {
+                    ssh.extend(telnet);
+                    ssh
+                }
+                None => Vec::new(),
+            };
+            proxy_view_with_hosts(id, proxy, host_ids)
+        })
+        .collect();
+    proxies.sort_by_cached_key(|p| p.name.to_lowercase());
+
+    WorkspaceSnapshot {
+        hosts,
+        telnet_hosts,
+        groups,
+        tags,
+        keys,
+        proxies,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rsa_bits_from_public_line() {
-        // 2048-bit test key (public part only).
         let line = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC5yXqO2G+uN7XwKr6wYxn9xmR8PUYBu7T9EE1T+NF4iXL/JdPuRZl735qQOkeXPRqyCFwWCLpoWG/YFoKhIHh2mFa+7eEkQsJ8gXDrt1uiMiTkMEryyxSiDnV883q1SBgdbtPczDrE9qOHttWYk5nSfmK544NjFy8XSE+depQOwtCP2nn4hhcpX+FxJwFOj9ZV5cDToN4NoHS775IySxu8hz2Aa3zgy93eKEQk2R8NMGOB7lBl2kggZZojrJrm6yvMQgMufB9u9FCu3YRukdqk5E/94kir5xXi/Z2bU75Gjz69tf8k5GJDUL63XeNF8jlygqGg+99KLEkxwKfrFqJn test";
         assert_eq!(rsa_bits(line), Some(2048));
+    }
+
+    #[test]
+    fn mldsa_hybrids_have_the_sizes_ssh_keygen_prints() {
+        for (algorithm, bits) in [(CoreAlg::Mldsa44Ed25519, 512), (CoreAlg::Mldsa87P384, 640)] {
+            let key = SshKey {
+                algorithm,
+                ..SshKey::default()
+            };
+            assert_eq!(key_bits(&key), bits, "{algorithm:?}");
+        }
+    }
+
+    #[test]
+    fn batch_views_match_single_item_views() {
+        let mut vault = Vault::open_in_memory().unwrap();
+        vault
+            .create_with_params("pw", hatoba_core::crypto::KdfParams::for_tests())
+            .unwrap();
+
+        let key_id = vault
+            .put(
+                None,
+                Item::Key(SshKey {
+                    name: "k1".into(),
+                    ..SshKey::default()
+                }),
+            )
+            .unwrap();
+        let proxy_id = vault
+            .put(
+                None,
+                Item::Proxy(Proxy {
+                    name: "p1".into(),
+                    address: "10.0.0.1".into(),
+                    port: 1080,
+                    ..Proxy::default()
+                }),
+            )
+            .unwrap();
+        let group_id = vault
+            .put(
+                None,
+                Item::Group(Group {
+                    name: "g1".into(),
+                    ..Group::default()
+                }),
+            )
+            .unwrap();
+        vault.set_dashboard_shown(&group_id, false).unwrap();
+
+        let host_id = vault
+            .put(
+                None,
+                Item::Host(Host {
+                    name: "h1".into(),
+                    address: "192.0.2.1".into(),
+                    auth: HostAuth::Key {
+                        key_id: key_id.clone(),
+                    },
+                    proxy: HostProxy::Proxy {
+                        proxy_id: proxy_id.clone(),
+                    },
+                    group_id: Some(group_id.clone()),
+                    ..Host::default()
+                }),
+            )
+            .unwrap();
+        vault.set_last_connected(&host_id, 123_456).unwrap();
+        vault.set_host_os(&host_id, Some("debian")).unwrap();
+        vault.set_host_show_stats(&host_id, true).unwrap();
+        vault.set_dashboard_shown(&host_id, false).unwrap();
+
+        let host2_id = vault
+            .put(
+                None,
+                Item::Host(Host {
+                    name: "h2".into(),
+                    address: "192.0.2.2".into(),
+                    ..Host::default()
+                }),
+            )
+            .unwrap();
+        assert!(!host2_id.is_empty());
+
+        let telnet_id = vault
+            .put(
+                None,
+                Item::TelnetHost(TelnetHost {
+                    name: "t1".into(),
+                    address: "192.0.2.3".into(),
+                    proxy: HostProxy::Proxy {
+                        proxy_id: proxy_id.clone(),
+                    },
+                    ..TelnetHost::default()
+                }),
+            )
+            .unwrap();
+        vault.set_last_connected(&telnet_id, 789_012).unwrap();
+
+        let expected_hosts: Vec<HostView> = vault
+            .hosts()
+            .iter()
+            .map(|(id, h)| host_view(id, h, &vault))
+            .collect();
+        assert_eq!(
+            serde_json::to_value(host_views(&vault)).unwrap(),
+            serde_json::to_value(expected_hosts).unwrap()
+        );
+
+        let expected_telnet: Vec<TelnetHostView> = vault
+            .telnet_hosts()
+            .iter()
+            .map(|(id, h)| telnet_host_view(id, h, &vault))
+            .collect();
+        assert_eq!(
+            serde_json::to_value(telnet_host_views(&vault)).unwrap(),
+            serde_json::to_value(expected_telnet).unwrap()
+        );
+
+        let expected_groups: Vec<GroupView> = vault
+            .groups()
+            .iter()
+            .map(|(id, g)| group_view(id, g, &vault))
+            .collect();
+        assert_eq!(
+            serde_json::to_value(group_views(&vault)).unwrap(),
+            serde_json::to_value(expected_groups).unwrap()
+        );
+
+        let expected_keys: Vec<KeyView> = vault
+            .keys()
+            .iter()
+            .map(|(id, k)| key_view(id, k, &vault))
+            .collect();
+        assert_eq!(
+            serde_json::to_value(key_views(&vault)).unwrap(),
+            serde_json::to_value(expected_keys).unwrap()
+        );
+
+        let expected_proxies: Vec<ProxyView> = vault
+            .proxies()
+            .iter()
+            .map(|(id, p)| proxy_view(id, p, &vault))
+            .collect();
+        assert_eq!(
+            serde_json::to_value(proxy_views(&vault)).unwrap(),
+            serde_json::to_value(expected_proxies).unwrap()
+        );
+
+        let snap = workspace_snapshot(&vault);
+        let mut sorted_hosts = host_views(&vault);
+        sorted_hosts.sort_by_cached_key(|h| h.name.to_lowercase());
+        let mut sorted_telnet = telnet_host_views(&vault);
+        sorted_telnet.sort_by_cached_key(|h| h.name.to_lowercase());
+        let mut sorted_groups = group_views(&vault);
+        sorted_groups.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name)));
+        let mut sorted_keys = key_views(&vault);
+        sorted_keys.sort_by_cached_key(|k| k.name.to_lowercase());
+        let mut sorted_proxies = proxy_views(&vault);
+        sorted_proxies.sort_by_cached_key(|p| p.name.to_lowercase());
+        assert_eq!(
+            serde_json::to_value(&snap.hosts).unwrap(),
+            serde_json::to_value(&sorted_hosts).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&snap.telnet_hosts).unwrap(),
+            serde_json::to_value(&sorted_telnet).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&snap.groups).unwrap(),
+            serde_json::to_value(&sorted_groups).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&snap.keys).unwrap(),
+            serde_json::to_value(&sorted_keys).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&snap.proxies).unwrap(),
+            serde_json::to_value(&sorted_proxies).unwrap()
+        );
     }
 }

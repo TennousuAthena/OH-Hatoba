@@ -14,7 +14,6 @@ use hatoba_core::model::{McpServer, McpTransport};
 /// Tools of the `big` mock server, each with a long description, so that their definitions
 /// come to more than a tenth of [`WINDOW`] while the list of their names stays within 2% of it.
 const BIG_TOOLS: usize = 40;
-/// The context window of the deferred tests' model.
 const WINDOW: u64 = 30_000;
 
 fn mcp_reply(id: &Value, result: Value) -> ResponseTemplate {
@@ -23,8 +22,6 @@ fn mcp_reply(id: &Value, result: Value) -> ResponseTemplate {
         .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-/// A Streamable HTTP MCP server named `name` that lists `tools` and answers a call of the tool
-/// `t` with the text `"{reply} t"`.
 async fn http_mcp(name: &'static str, tools: Vec<Value>, reply: &'static str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(path("/mcp"))
@@ -62,7 +59,6 @@ async fn http_mcp(name: &'static str, tools: Vec<Value>, reply: &'static str) ->
     server
 }
 
-/// A Streamable HTTP MCP server with [`BIG_TOOLS`] tools, `tool_00` and on.
 async fn big_mock() -> MockServer {
     let tools: Vec<Value> = (0..BIG_TOOLS)
         .map(|n| {
@@ -93,8 +89,7 @@ fn big_server(mock: &MockServer) -> McpServer {
     }
 }
 
-/// The two servers of the deferred tests: `files` (the stdio mock, 5 tools, `notify` adds one)
-/// and `big` (HTTP, on by default). Returns their ids and the `big` mock, which must live on.
+/// The `big` mock must live on.
 async fn servers(f: &Fixture) -> (String, String, MockServer) {
     let mock = big_mock().await;
     let files = put_server(&f.vault, stdio_server("files"));
@@ -103,7 +98,6 @@ async fn servers(f: &Fixture) -> (String, String, MockServer) {
     (files, big, mock)
 }
 
-/// The text a user entry was stored with.
 fn user_text(entry: &AiEntry) -> &str {
     match &entry.body {
         EntryBody::User { text, .. } => text,
@@ -111,7 +105,6 @@ fn user_text(entry: &AiEntry) -> &str {
     }
 }
 
-/// The user entries of a conversation.
 fn user_texts(f: &Fixture, conversation_id: &str) -> Vec<String> {
     f.entries(conversation_id)
         .iter()
@@ -128,7 +121,6 @@ fn call_proxy(id: &str, tool: &str, arguments: Value) -> (String, String, Value)
     )
 }
 
-/// A Chat Completions response that calls tools: `(id, name, arguments)`.
 fn calls_of(list: &[(String, String, Value)]) -> ResponseTemplate {
     let list: Vec<(&str, &str, Value)> = list
         .iter()
@@ -138,7 +130,6 @@ fn calls_of(list: &[(String, String, Value)]) -> ResponseTemplate {
 }
 
 impl Sink {
-    /// Waits for the `n`th response that asked for tool results.
     async fn tool_calls_done(&self, n: usize) {
         self.until("done with tool calls", |events| {
             events
@@ -155,8 +146,6 @@ impl Sink {
     }
 }
 
-/// What every request of a deferred conversation sends before its messages: the tools and the
-/// system prompt, serialized.
 fn prefix(body: &Value) -> (String, String) {
     (
         serde_json::to_string(&body["tools"]).unwrap(),
@@ -233,7 +222,6 @@ async fn servers_that_come_or_go_between_replies_are_noted() {
     let (conv, _) = f.exchange(None, "which MCP servers?", f.context()).await;
     f.exchange(Some(&conv), "and now?", without_big.clone())
         .await;
-    // Nothing changed since.
     f.exchange(Some(&conv), "still?", without_big).await;
     f.exchange(Some(&conv), "back?", f.context()).await;
 
@@ -263,7 +251,6 @@ async fn servers_that_come_or_go_between_replies_are_noted() {
             Some(both)
         ]
     );
-    // The notes go to the model with the message, as stored.
     let last = f.requests().await.pop().unwrap();
     assert_eq!(user_messages(&last), expected);
     f.mcp.shutdown().await;
@@ -306,7 +293,6 @@ async fn deferred_mcp_tools_are_searched_and_called_through_fixed_tools() {
 
     let (started, sink) = f.send(None, "use the tools").await;
     let conv = started.conversation.id;
-    // The first message lists the tools after its mode: `big` first, servers sorted by name.
     let first = user_texts(&f, &conv).remove(0);
     assert!(
         first.starts_with(&manual("<mcp_tools servers=\"2\" tools=\"45\">\n")),
@@ -325,7 +311,6 @@ async fn deferred_mcp_tools_are_searched_and_called_through_fixed_tools() {
     assert!(found.contains("## mcp__files__echo\nServer: files\nDescription: Echoes text\nInput schema: {\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}"), "{found}");
 
     sink.tool_calls_done(2).await;
-    // AI-31, AI-19: the card's tool is the one the call names, with its Always allow.
     set_always_allow(&mut lock(&f.vault), &files, Some("echo"), true).unwrap();
     let info = |arguments: Value| {
         proxy_info(
@@ -347,7 +332,6 @@ async fn deferred_mcp_tools_are_searched_and_called_through_fixed_tools() {
         (files.as_str(), "files", "echo")
     );
     assert!(tool.tool.always_allow);
-    // A call that cannot run gets its error without asking.
     let mismatch = info(json!({"tool": "mcp__files__echo", "arguments": {"text": 5}}));
     assert!(!mismatch.runs && mismatch.tool.is_some());
     let unknown = info(json!({"tool": "mcp__nope__x"}));
@@ -400,7 +384,6 @@ async fn deferred_mcp_tools_are_searched_and_called_through_fixed_tools() {
     assert_eq!(sink.ended().await, AiTurnEndReason::Completed);
     f.idle(&conv).await;
 
-    // The next message lists the new list; the one after it, with nothing changed, none.
     f.exchange(Some(&conv), "again", f.context()).await;
     f.exchange(Some(&conv), "and again", f.context()).await;
     let texts = user_texts(&f, &conv);
@@ -414,12 +397,10 @@ async fn deferred_mcp_tools_are_searched_and_called_through_fixed_tools() {
 
     let requests = f.requests().await;
     assert_eq!(requests.len(), 5);
-    // The tool definitions and the system prompt never changed: the provider's cache serves them.
     assert_eq!(tool_names(&requests[0]), deferred_tools());
     for request in &requests[1..] {
         assert_eq!(prefix(request), prefix(&requests[0]));
     }
-    // What the search returned reached the model in its result.
     assert!(
         tool_message(&requests[1], "c1")["content"]
             .as_str()
@@ -448,7 +429,6 @@ async fn a_deferred_conversation_keeps_its_tools_when_servers_go() {
     let (files, big, _mock) = servers(&f).await;
     let (conv, _) = f.exchange(None, "hello", f.context()).await;
 
-    // AI-30: `big` switched off for the conversation.
     let without_big = AiTurnContext {
         disabled_mcp_servers: vec![big.clone()],
         ..f.context()
@@ -474,7 +454,6 @@ async fn a_deferred_conversation_keeps_its_tools_when_servers_go() {
     sink.ended().await;
     f.idle(&conv).await;
 
-    // A server deleted (on another device, say) after the request offered its tool.
     let (_, sink) = f.send_with(Some(&conv), "files", without_big.clone()).await;
     sink.tool_calls_done(1).await;
     lock(&f.vault).delete(&files).unwrap();
@@ -515,7 +494,6 @@ async fn a_deferred_conversation_keeps_its_tools_when_servers_go() {
         "{}",
         texts[3]
     );
-    // Five tools, then none: well below the threshold, and the tools stay as they were.
     let requests = f.requests().await;
     for request in &requests {
         assert_eq!(prefix(request), prefix(&requests[0]));
@@ -524,7 +502,6 @@ async fn a_deferred_conversation_keeps_its_tools_when_servers_go() {
     f.mcp.shutdown().await;
 }
 
-/// A Streamable HTTP MCP server named `twin` with one tool, `act`, whose result is `"{label} act"`.
 async fn twin(f: &Fixture, label: &'static str) -> (String, MockServer) {
     let tools =
         vec![json!({"name": "act", "description": "Acts.", "inputSchema": {"type": "object"}})];
@@ -539,9 +516,6 @@ async fn twin(f: &Fixture, label: &'static str) -> (String, MockServer) {
     (id, server)
 }
 
-/// AI-30 numbers colliding names in the order of the servers a request offers, so a server that
-/// goes away mid-turn renames the other's tool. The model was told the names by the message's
-/// list, so a call by such a name still means the tool the list named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_keeps_its_tool_when_a_server_goes_mid_turn() {
     let f = Fixture::new(vec![
@@ -563,7 +537,6 @@ async fn a_name_keeps_its_tool_when_a_server_goes_mid_turn() {
         "{}",
         texts[0]
     );
-    // The server whose tool the list names `mcp__twin__act` goes away.
     let first = f.mcp.offered(&conv, "mcp__twin__act").unwrap().server_id;
     let (gone, stays) = if first == a { (&a, "b") } else { (&b, "a") };
     lock(&f.vault).delete(gone).unwrap();
@@ -592,9 +565,6 @@ async fn a_name_keeps_its_tool_when_a_server_goes_mid_turn() {
     f.mcp.shutdown().await;
 }
 
-/// After a restart or the lock nothing is recorded for a deferred conversation, so a retry records
-/// the offer of its request: a name means the conversation's tool, not one of every server running
-/// on the device numbered together, whatever the conversation's tools menu says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retry_after_the_lock_resolves_names_through_the_conversation_tools() {
     let f = Fixture::new(vec![
@@ -617,7 +587,6 @@ async fn a_retry_after_the_lock_resolves_names_through_the_conversation_tools() 
     assert_eq!(failed, AiTurnEndReason::Error);
     assert!(user_texts(&f, &conv)[0].contains("- twin (1 tool): mcp__twin__act\n"));
 
-    // The lock stops the servers and forgets what was recorded.
     {
         let mut v = lock(&f.vault);
         f.manager.stop_all(&mut v);
@@ -625,7 +594,6 @@ async fn a_retry_after_the_lock_resolves_names_through_the_conversation_tools() 
     }
     f.mcp.stop_all(&f.vault).await;
     lock(&f.vault).unlock(PW).unwrap();
-    // Another conversation's request starts every server, `off` too.
     f.mcp
         .offer(&f.vault, &f.context(), &CancellationToken::new())
         .await;
@@ -647,9 +615,7 @@ async fn a_retry_after_the_lock_resolves_names_through_the_conversation_tools() 
     f.mcp.shutdown().await;
 }
 
-/// More than 128 tools in a request, built-in ones included, defer the MCP tools however little of
-/// a large window their definitions take, since OpenAI's Chat Completions API refuses more; 128
-/// do not. Once deferred, they stay deferred with 128 again.
+/// OpenAI's Chat Completions API refuses more than 128 tools.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn more_than_128_tools_defer_them_in_a_large_window() {
     let f = Fixture::new(vec![answer("One."), answer("Two."), answer("Three.")]).await;
@@ -716,7 +682,6 @@ async fn a_compaction_lists_the_tools_again_and_keeps_the_prefix() {
     side.unwrap();
     f.exchange(Some(&conv), "again", f.context()).await;
 
-    // The summary carries the mode, so only the first message names it.
     let texts = user_texts(&f, &conv);
     let note = manual("");
     assert!(texts[0].starts_with(&note));
@@ -733,7 +698,6 @@ async fn a_compaction_lists_the_tools_again_and_keeps_the_prefix() {
     f.mcp.shutdown().await;
 }
 
-/// An answer whose request the provider counted as `prompt_tokens` tokens.
 fn answer_using(text: &str, prompt_tokens: u64) -> ResponseTemplate {
     sse(&[
         json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": text}}]}),
@@ -748,7 +712,6 @@ fn answer_using(text: &str, prompt_tokens: u64) -> ResponseTemplate {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_message_that_defers_does_not_compact_for_the_tools_it_drops() {
     let f = Fixture::new(vec![answer_using("One.", 26_900), answer("Two.")]).await;
-    // A window large enough for the tools, then a model with a smaller one.
     f.set_context_window(100_000);
     let (_files, _big, _mock) = servers(&f).await;
     let (conv, _) = f.exchange(None, "hello", f.context()).await;
@@ -768,9 +731,6 @@ async fn the_message_that_defers_does_not_compact_for_the_tools_it_drops() {
     f.mcp.shutdown().await;
 }
 
-/// When the message that defers the MCP tools needs a compaction all the same, its Compact
-/// request is the next request (AI-21): it offers `search_tools` and `call_mcp_tool`, as the
-/// message's requests do, and not the definitions it leaves out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_compaction_before_the_message_that_defers_offers_the_deferred_tools() {
     let f = Fixture::new(vec![
@@ -798,7 +758,6 @@ async fn the_compaction_before_the_message_that_defers_offers_the_deferred_tools
     f.mcp.shutdown().await;
 }
 
-/// Waits until a turn is registered, which then waits on the MCP servers its message starts.
 async fn turn_registered(f: &Fixture) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while crate::ai::guard(&f.manager.0.turns).is_empty() {
@@ -836,7 +795,6 @@ async fn a_message_stopped_while_the_servers_start_is_not_stored() {
     assert_eq!(stopped.code, ErrorCode::Cancelled);
     assert_eq!(user_texts(&f, &conv), [manual("hello")]);
 
-    // AI-26: an edit stopped meanwhile leaves the message it edits and the reply after it.
     let entries = f.entries(&conv);
     let hello = f.user_ids(&conv)[0].clone();
     let edit = {
@@ -864,8 +822,6 @@ async fn a_message_stopped_while_the_servers_start_is_not_stored() {
     assert_eq!(stopped.code, ErrorCode::Cancelled);
     assert_eq!(f.entries(&conv), entries);
 
-    // A new conversation: its id reaches the panel before the wait, and a stop by that id stores
-    // nothing and creates no conversation.
     let spawn_new = |f: &Fixture| {
         let sink = Arc::new(Sink::default());
         let (manager, vault, env, context) =
@@ -908,7 +864,6 @@ async fn a_message_stopped_while_the_servers_start_is_not_stored() {
     assert_eq!(stopped.code, ErrorCode::Cancelled);
     assert!(lock(&f.vault).get(&opened).is_none());
 
-    // A new conversation, then the lock, while the server is still starting.
     let (send, _) = spawn_new(&f);
     turn_registered(&f).await;
     {
@@ -927,7 +882,6 @@ async fn a_message_stopped_while_the_servers_start_is_not_stored() {
     f.mcp.shutdown().await;
 }
 
-/// An Anthropic response that calls `name` with `input`, as the call `id`.
 fn anthropic_use(id: &str, name: &str, input: &Value) -> ResponseTemplate {
     let events = [
         json!({"type": "message_start", "message": {"id": "msg_1", "type": "message",

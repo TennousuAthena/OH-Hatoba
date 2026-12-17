@@ -92,7 +92,7 @@ export const ja: Messages = {
   },
   cta: {
     title: "Hatoba を使ってみる",
-    body: "無料のオープンソース。Windows 10・11、x86_64 の Linux、Apple シリコン搭載の Mac（試験的）に対応しています。",
+    body: "無料のオープンソース。Windows 10・11、x86_64 の Linux、Apple シリコン搭載の Mac に対応しています。",
   },
   footer: {
     releases: "リリース",
@@ -113,7 +113,7 @@ export const ja: Messages = {
       windows: "Windows 10 または 11（x64）。",
       linux:
         "x86_64。同期は認証情報を Secret Service に保存するため、GNOME Keyring、KWallet などの Secret Service プロバイダーが必要です。",
-      macos: "Apple シリコン、macOS 13 以降。このビルドは試験的なものです。",
+      macos: "Apple シリコン、macOS 13 以降。",
     },
     files: {
       nsis: "インストーラー（.exe）",
@@ -125,10 +125,11 @@ export const ja: Messages = {
     install: "インストール方法",
     packageManager: "パッケージマネージャー",
     packages: {
-      windows:
-        "[Scoop](https://scoop.sh) の Extras バケットから Hatoba をインストールできます。その後は `scoop update hatoba` で更新します。",
-      linux:
-        "Arch Linux とその派生ディストリビューションでは、yay などの AUR ヘルパーで AUR から [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin) をインストールできます。その後はシステムと一緒に更新されます。",
+      winget:
+        "[winget](https://learn.microsoft.com/windows/package-manager/winget/) で Hatoba をインストールできます。",
+      scoop:
+        "[Scoop](https://scoop.sh) の Extras バケットからもインストールできます。その後は `scoop update hatoba` で更新します。",
+      aur: "Arch Linux とその派生ディストリビューションでは、yay などの AUR ヘルパーで AUR から [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin) をインストールできます。その後はシステムと一緒に更新されます。",
     },
     sha256: "SHA-256",
     copy: "コピー",

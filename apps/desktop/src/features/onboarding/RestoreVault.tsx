@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button, ErrorText, FooterSpacer, Icon, Segmented, StatusLine, TextField } from "@hatoba/ui";
 import { enterUnlocked } from "@/app/boot";
 import { errorMessage } from "@/app/errors";
+import { workspace } from "@/app/parts";
 import { useT } from "@/i18n";
 import { api, appError } from "@/ipc/api";
 import type { SyncConfigInput } from "@/ipc/types";
@@ -11,7 +12,6 @@ import s from "./RestoreVault.module.css";
 type Method = "worker" | "d1";
 type TestStatus = { state: "idle" } | { state: "running" } | { state: "ok" | "warn" | "error"; text: string };
 
-/** Accepts "host.workers.dev" as well as full URLs; returns null when it can't be an http(s) URL. */
 function normalizeWorkerUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -25,7 +25,6 @@ function normalizeWorkerUrl(raw: string): string | null {
   }
 }
 
-/** Flow B step 2: where the cloud vault lives, with a connection test (`initialized` must be true). */
 export function RestoreConnect({
   steps,
   onBack,
@@ -87,7 +86,6 @@ export function RestoreConnect({
     }
   };
 
-  // Enter tests first, then continues once the test passed.
   const submit = () => {
     if (!ready) return void test();
     const config = buildConfig();
@@ -210,7 +208,6 @@ export function RestoreConnect({
   );
 }
 
-/** Flow B step 3: master password, then pull and decrypt everything. */
 export function RestorePassword({
   steps,
   config,
@@ -229,6 +226,7 @@ export function RestorePassword({
     if (!password || busy) return;
     setBusy(true);
     setError(null);
+    workspace.preload();
     try {
       await api.vault_restore_from_cloud(config, password);
       setPassword("");

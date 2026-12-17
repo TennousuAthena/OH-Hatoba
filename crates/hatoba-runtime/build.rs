@@ -159,7 +159,7 @@ fn main() {
                     "let result = {call}; serde_json::to_value(result).map_err(|_| crate::error::AppError::internal(\"Could not encode command result\"))"
                 )
             };
-            dispatch.push_str(&format!("{name:?} => {{ #[allow(unused_imports)] use crate::commands::{module}::*; #[allow(unused_imports)] use crate::dto::*; #[allow(unused_imports)] use crate::host::ipc::Channel; {declarations} {result} }},\n"));
+            dispatch.push_str(&format!("{name:?} => {{ #[allow(unused_imports)] use crate::commands::{module}::*; #[allow(unused_imports)] use crate::dto::*; #[allow(unused_imports)] use crate::host::ipc::Channel; #[allow(unused_imports)] use crate::terminal::TermFrame; {declarations} {result} }},\n"));
         }
     }
     dispatch.push_str("_ => Err(error::AppError::invalid(\"command\", \"This command is unavailable on this host\")), } }\n");
@@ -171,29 +171,38 @@ fn main() {
         format!("pub const SUPPORTED_COMMANDS: &[&str] = &{:?};", supported),
     )
     .unwrap();
-    println!("cargo:rerun-if-changed={}", source.join("dto.rs").display());
-    let dto = syn::parse_file(&fs::read_to_string(source.join("dto.rs")).unwrap()).unwrap();
     let mut events = String::new();
-    for item in dto.items {
-        let Item::Struct(item) = item else {
-            continue;
-        };
-        for attr in item.attrs {
-            let text = attr.to_token_stream().to_string();
-            if !text.contains("event_name") {
+    let dto_path = source.join("dto");
+    println!("cargo:rerun-if-changed={}", dto_path.display());
+    let mut files: Vec<_> = fs::read_dir(dto_path)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    files.sort();
+    for file in files {
+        let dto = syn::parse_file(&fs::read_to_string(file).unwrap()).unwrap();
+        for item in dto.items {
+            let Item::Struct(item) = item else {
                 continue;
+            };
+            for attr in item.attrs {
+                let text = attr.to_token_stream().to_string();
+                if !text.contains("event_name") {
+                    continue;
+                }
+                let name = text
+                    .split("event_name")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .nth(1)
+                    .unwrap();
+                events.push_str(&format!(
+                    "impl host::Event for dto::{} {{ const NAME: &'static str = {name:?}; }}\n",
+                    item.ident
+                ));
             }
-            let name = text
-                .split("event_name")
-                .nth(1)
-                .unwrap()
-                .split('"')
-                .nth(1)
-                .unwrap();
-            events.push_str(&format!(
-                "impl host::Event for dto::{} {{ const NAME: &'static str = {name:?}; }}\n",
-                item.ident
-            ));
         }
     }
     fs::write(out.join("events.rs"), events).unwrap();

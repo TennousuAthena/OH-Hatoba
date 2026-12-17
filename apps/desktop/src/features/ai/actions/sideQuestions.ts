@@ -1,49 +1,45 @@
-/** Side questions (AI-42): asked about a conversation without stopping its turn, and never stored. */
-
 import { toast } from "@hatoba/ui";
 import { t } from "@/i18n";
 import { api, toAppError } from "@/ipc/api";
 import type { AiTurnContext } from "@/ipc/types";
 import { messageText } from "../queue";
 import { approvalCall, canAskSide, newSideQuestion, reduceSideEvent, sideRunning, type SideQuestion } from "../side";
-import { getSlot, patchSlot, slotOf, type QueuedMessage } from "../store";
+import { getSlot, inBackground, patchDraft, patchSlot, slotOf, type QueuedMessage } from "../store";
 import { extraId } from "./attach";
 import { aiErrorMessage, turnContext } from "./context";
 import { takeInput } from "./queued";
 
 let sideSeq = 0;
 
-/** What each side question asked from the input area took from it (AI-42), until it is answered or replaced. */
-const sideInputs = new Map<number, { raw: string; message: QueuedMessage }>();
+const sideInputs = new Map<number, { convId: string; raw: string; message: QueuedMessage }>();
 
-/** Updates the side question `id` in the slot that shows its conversation now: it may have moved meanwhile. */
+export function discardSideInputsFor(convId: string) {
+  for (const [id, entry] of sideInputs) {
+    if (entry.convId === convId) sideInputs.delete(id);
+  }
+}
+
 function patchSide(convId: string, id: number, update: (q: SideQuestion) => SideQuestion) {
   const target = slotOf(convId);
   if (target) patchSlot(target, (s) => (s.side?.id === id ? { side: update(s.side) } : {}));
 }
 
-/**
- * A side question from the input area was refused, failed or was stopped: what it took goes back, as for a
- * message that was not sent. The typed text fills the box only when it is empty, the pastes and files go
- * before those there, and the selection and diagnostics chips come back. Its bubble keeps Retry.
- */
 function giveBackSideInput(convId: string, id: number) {
   const taken = sideInputs.get(id);
   if (!taken) return;
   sideInputs.delete(id);
   const { message } = taken;
-  const stray = message.restore(message.chips).map((attachment) => ({ id: extraId(), attachment }));
   const target = slotOf(convId);
+  const chips = target && !inBackground(target) ? message.restore(message.chips) : message.chips;
+  const stray = chips.map((attachment) => ({ id: extraId(), attachment }));
   if (target)
     patchSlot(target, (s) => ({ draft: s.draft || taken.raw, extras: [...stray, ...message.extras, ...s.extras] }));
+  else patchDraft(convId, (d) => ({ draft: d.draft || taken.raw, extras: [...stray, ...message.extras, ...d.extras] }));
 }
 
 /**
- * AI-42: asks a side question about the slot's conversation without stopping its turn. From the input area
- * (`fromInput`) it is what the box holds, with the attachments a message would take, which leave the input
- * area; from an approval card only the card's text. The answer shows at the end of the conversation and is
- * not stored. A side question already on its way in the conversation is replaced, and what it took from the
- * input area stays out.
+ * A side question already on its way in the conversation is replaced, and what it took from the input area
+ * stays out.
  */
 export function askSideQuestion(slotId: string, raw: string, fromInput = true, shown: string = raw): boolean {
   const slot = getSlot(slotId);
@@ -61,14 +57,13 @@ export function askSideQuestion(slotId: string, raw: string, fromInput = true, s
   if (fromInput) {
     const taken = takeInput(slotId, typed);
     text = messageText(taken);
-    // What goes back into the box when the question fails: what was typed, `/btw` included (AI-50).
-    sideInputs.set(id, { raw: shown, message: taken });
+    // What goes back into the box when the question fails: what was typed, `/btw` included.
+    sideInputs.set(id, { convId, raw: shown, message: taken });
   }
   void runSide(slotId, newSideQuestion(id, convId, typed, text), context, approvalCall(slot));
   return true;
 }
 
-/** Retry on a side question that failed: the same question, with what it took from the input area. */
 export function retrySideQuestion(slotId: string) {
   const slot = getSlot(slotId);
   const q = slot.side;
@@ -103,10 +98,6 @@ async function runSide(slotId: string, q: SideQuestion, context: AiTurnContext, 
   }
 }
 
-/**
- * Stop on the side question, or Esc while it runs (AI-42): only the side question stops, never the turn,
- * and what it took from the input area goes back there.
- */
 export function stopSideQuestion(slotId: string) {
   const q = getSlot(slotId).side;
   if (!q || !sideRunning(q)) return;
@@ -115,15 +106,14 @@ export function stopSideQuestion(slotId: string) {
   void api.ai_side_stop(q.conversationId, q.id).catch(() => {});
 }
 
-/** × on the side question: it goes, and stops first when its answer is still on its way. */
 export function dismissSideQuestion(slotId: string) {
   stopSideQuestion(slotId);
   patchSlot(slotId, { side: null });
 }
 
 /**
- * A message discards the slot's side question (AI-42), whose bubble would otherwise stay below the new turn.
- * One still on its way stops first; what it took from the input area stays out, since it was asked.
+ * A message discards the slot's side question, whose bubble would otherwise stay below the new turn. What it
+ * took from the input area stays out, since it was asked.
  */
 export function discardSideQuestion(slotId: string) {
   const q = getSlot(slotId).side;

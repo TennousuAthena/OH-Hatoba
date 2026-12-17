@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/hatoba-ai", "crates/hatoba-assistant", "crates/hatoba-cli", "crates/hatoba-core", "crates/hatoba-ipc", "crates/hatoba-local", "crates/hatoba-net", "crates/hatoba-runtime", "crates/hatoba-ssh", "crates/hatoba-telnet", "apps/desktop/src-tauri", "platform/harmonyos/rust"]
 
 [workspace.package]
-version = "0.8.5"
+version = "0.8.10"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/scarletkc/Hatoba"
@@ -34,6 +34,15 @@ bytes = "1"
 futures = "0.3"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 specta-typescript = "0.0.12"
+
+[workspace.lints.rust]
+non_ascii_idents = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 [profile.release]
 codegen-units = 1

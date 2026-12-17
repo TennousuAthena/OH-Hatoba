@@ -7,7 +7,7 @@ use crate::{
 };
 
 pub fn app_info(app: AppHandle, _state: State<'_, AppState>) -> AppInfo {
-    AppInfo { version: app.package_info().version.clone(), platform: crate::platform::platform(), mica: false, local_user: String::new(), device_name: crate::platform::system::device_name(), package_manager: None }
+    AppInfo { version: app.package_info().version.clone(), platform: crate::platform::platform(), mica: false, local_user: String::new(), device_name: crate::platform::system::device_name(), package_manager: None, zoom: None }
 }
 pub fn activity_ping(state: State<'_, AppState>) { state.touch_activity(); }
 pub async fn app_quit(app: AppHandle) -> AppResult<()> { app.service("app_quit", serde_json::Value::Null).await.map(|_| ()) }

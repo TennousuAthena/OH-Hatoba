@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Icon, IconButton } from "@hatoba/ui";
 import { useApp } from "@/app/store";
 import { useT } from "@/i18n";
 import { cx } from "@/lib/cx";
-import { parseMessage, type Note } from "../attachments";
+import { parseMessage, type Note } from "@/lib/ai/attachments";
 import { AttachmentCardFor, ScreenCard } from "../composer/AttachmentChips";
 import { MODE_ICON } from "../tools";
 import { EditMessage } from "./EditMessage";
@@ -12,15 +12,13 @@ import { noteLabel, noteTitle } from "./notes";
 import s from "./Messages.module.css";
 
 /**
- * The user's message. Copy takes what was typed, without the attachments. With `onResend`, Edit
- * replaces it and sends it again (AI-26), and with `onFork`, Fork from Here copies the conversation up
- * to it into a new one (AI-43). The notes Hatoba stored before it (AI-05, AI-09) are dividers above
- * it, not part of the bubble; an edit shows them while it is sent, and Rust works them out again for
- * the new message. The conversation's `first` message shows no permission mode divider: its note
- * only tells the model the mode the conversation started in, which is no switch (AI-16).
- * `untracked` counts the file changes of the calls an edit deletes that this device cannot revert (AI-41).
+ * Copy takes what was typed, without the attachments. The notes Hatoba stored before a message are dividers
+ * above it, not part of the bubble; an edit shows them while it is sent, and Rust works them out again for
+ * the new message. The conversation's `first` message shows no permission mode divider: its note only tells
+ * the model the mode the conversation started in, which is no switch.
  */
-export function UserMessage({
+export const UserMessage = memo(function UserMessage({
+  entryId,
   text,
   at,
   pending,
@@ -29,25 +27,24 @@ export function UserMessage({
   onFork,
   untracked,
 }: {
+  entryId: string;
   text: string;
   at: number;
   pending: boolean;
   first: boolean;
-  onResend?: (text: string) => Promise<boolean>;
-  onFork?: () => void;
-  untracked: () => number;
+  onResend?: (entryId: string, text: string) => Promise<boolean>;
+  onFork?: (entryId: string) => void;
+  untracked: (entryId: string) => number;
 }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
-  // AI-10, AI-35: what was attached to the message is in blocks at its start, after Hatoba's notes.
   const parts = useMemo(() => parseMessage(text), [text]);
-  // AI-53: the memories a conversation starts with are the assistant's context, not a change to show.
+  // The memories a conversation starts with are the assistant's context, not a change to show.
   const notes = parts.notes
     .filter(
       (note) => note.kind !== "terminal_state" && note.kind !== "memory" && !(first && note.kind === "permission_mode"),
     )
     .map((note, i) => <NoteDivider key={i} note={note} />);
-  // AI-46: the screen the message showed is a collapsed block above its attachments.
   const screen = parts.notes.find((note) => note.kind === "terminal_state");
   if (editing && onResend)
     return (
@@ -55,9 +52,9 @@ export function UserMessage({
         {notes}
         <EditMessage
           parts={parts}
-          untracked={untracked() > 0}
+          untracked={untracked(entryId) > 0}
           onCancel={() => setEditing(false)}
-          onSend={onResend}
+          onSend={(next) => onResend(entryId, next)}
           onSent={() => setEditing(false)}
         />
       </>
@@ -77,7 +74,7 @@ export function UserMessage({
               onClick={() => setEditing(true)}
             />
           )}
-          {onFork && <ForkButton onFork={onFork} />}
+          {onFork && <ForkButton onFork={() => onFork(entryId)} />}
         </div>
         <div className={s.userStack}>
           {screen?.kind === "terminal_state" && <ScreenCard note={screen} />}
@@ -90,7 +87,7 @@ export function UserMessage({
       </div>
     </>
   );
-}
+});
 
 const NOTE_ICONS = {
   interrupted: "stop-circle",
@@ -104,13 +101,6 @@ const NOTE_ICONS = {
   memory: "brain",
 } as const;
 
-/**
- * A note Hatoba stored before a message: the user stopped the reply before it, the conversation moved
- * to another host, a terminal became attached or went away, it moved to another shell of the same
- * computer (§7.5), it went to another model, the user
- * reverted a file tool's change, it listed the deferred MCP tools (AI-45), or MCP servers' tools came
- * or went (AI-30).
- */
 function NoteDivider({ note }: { note: Note }) {
   const t = useT();
   const device = useApp.getState().info.device_name;

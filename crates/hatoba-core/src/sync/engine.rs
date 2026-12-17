@@ -1,17 +1,3 @@
-//! The sync engine: one round of pull → push (spec §6.3).
-//!
-//! ```text
-//! round:  pull pages from sync_cursor until has_more = false
-//!           · local row clean  → overwrite with the remote row
-//!           · local row dirty  → resolve (sync::conflict), log, maybe keep a conflict copy
-//!         push every dirty row in chunks of ≤ 100
-//!           · too large → not sent; counted as the server's `too_large`
-//!           · ok        → record revision; clear dirty only if the row was not edited meanwhile
-//!           · conflict  → resolve; if the local version still wins, retry once on top of the
-//!                         server revision
-//!         stamp sync_last_at
-//! ```
-//!
 //! **Locking discipline:** the vault lives behind a `std::sync::Mutex`. Every step locks it,
 //! reads or writes locally, and unlocks *before* any network `await`, so the UI thread is never
 //! blocked on I/O and the guard is never held across a suspension point.
@@ -37,20 +23,17 @@ use crate::sync::backend::{
 };
 use crate::sync::conflict::{DEFAULT_CONFLICT_SUFFIX, Decision, Side, conflict_copy, decide};
 use crate::sync::{CancelToken, SharedVault, lock_vault};
-use crate::vault::{SyncCtx, Vault, decode_envelope, seal_item};
+use crate::vault::{Vault, decode_envelope, seal_item};
+use crate::vault_sync::RefreshSummary;
 
-/// Items requested per pull page.
 pub const PULL_PAGE_SIZE: u32 = 500;
-/// Times one item may be pushed within a single round (the first push plus one retry).
 const MAX_PUSH_ATTEMPTS: u8 = 2;
 
-/// Tunables of a sync round.
 #[derive(Clone, Debug)]
 pub struct SyncOptions {
     /// Appended to the name of a preserved key conflict copy. The desktop app passes the
     /// localized "（冲突副本）".
     pub conflict_suffix: String,
-    /// Stops the round (see [`CancelToken`]). The default token is never cancelled.
     pub cancel: CancelToken,
 }
 
@@ -63,27 +46,40 @@ impl Default for SyncOptions {
     }
 }
 
-/// What a round did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SyncReport {
-    /// Remote items applied to the local store.
     pub pulled: u32,
-    /// Local changes accepted by the server.
     pub pushed: u32,
-    /// Conflicts resolved automatically (and logged).
     pub conflicts_resolved: u32,
-    /// Remote items that could not be decrypted and were left out of the vault.
     pub skipped: u32,
-    /// Local changes the server rejected for this round (for example `too_large`).
     pub failed: u32,
     /// The ids among `failed` that are larger than sync accepts (§6.2), held back unsent or
     /// refused by the server as `too_large`. They stay pending, and every round tries them again.
     pub too_large: Vec<String>,
-    /// Items still waiting to be pushed after the round.
     pub pending_after: u64,
+    /// Whether any pulled or conflict-resolved item in this round was outside the assistant's own
+    /// items ([`Item::is_ai_data`]).
+    #[serde(skip)]
+    pub touched_non_ai: bool,
 }
 
-/// Drives sync rounds for one vault against one backend.
+impl SyncReport {
+    /// Whether the round changed what the vault holds: items pulled, or conflicts resolved, which
+    /// can add a conflict copy. A round that only pushed or found nothing new changed nothing the
+    /// UI shows.
+    #[must_use]
+    pub fn changed_items(&self) -> bool {
+        self.pulled > 0 || self.conflicts_resolved > 0
+    }
+
+    /// Whether the round changed items and every changed item belongs to the assistant's own state
+    /// (conversations, message parts, and memories).
+    #[must_use]
+    pub fn changed_ai_only(&self) -> bool {
+        self.changed_items() && !self.touched_non_ai
+    }
+}
+
 pub struct SyncEngine {
     vault: SharedVault,
     backend: Arc<dyn SyncBackend>,
@@ -91,7 +87,6 @@ pub struct SyncEngine {
 }
 
 impl SyncEngine {
-    /// An engine with default options.
     #[must_use]
     pub fn new(vault: SharedVault, backend: Arc<dyn SyncBackend>) -> Self {
         Self {
@@ -101,40 +96,38 @@ impl SyncEngine {
         }
     }
 
-    /// Sets the suffix used for key conflict copies.
     #[must_use]
     pub fn with_conflict_suffix(mut self, suffix: impl Into<String>) -> Self {
         self.options.conflict_suffix = suffix.into();
         self
     }
 
-    /// Stops the engine's rounds once `cancel` is cancelled.
     #[must_use]
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
         self.options.cancel = cancel;
         self
     }
 
-    /// The vault this engine syncs.
     #[must_use]
     pub fn vault(&self) -> &SharedVault {
         &self.vault
     }
 
-    /// The backend this engine talks to.
     #[must_use]
     pub fn backend(&self) -> &Arc<dyn SyncBackend> {
         &self.backend
     }
 
-    /// Runs one sync round.
-    ///
-    /// # Errors
-    /// [`Error::Locked`] if the vault is locked; [`Error::Cancelled`] once the round's token is
-    /// cancelled; transport errors ([`Error::Offline`], [`Error::Unauthorized`], …). Local state
-    /// is consistent after any failure and the next round resumes where this one stopped.
     pub async fn sync(&self) -> Result<SyncReport> {
-        sync_round(&self.vault, self.backend.as_ref(), &self.options).await
+        let mut report = SyncReport::default();
+        self.sync_into(&mut report).await?;
+        Ok(report)
+    }
+
+    /// Like [`Self::sync`], but counts into `report`, which keeps what a failed round already
+    /// applied: the pages it pulled stay in the vault.
+    pub async fn sync_into(&self, report: &mut SyncReport) -> Result<()> {
+        sync_round_into(&self.vault, self.backend.as_ref(), &self.options, report).await
     }
 }
 
@@ -153,15 +146,22 @@ fn with_vault<T>(
     f(&mut guard)
 }
 
-/// One full round: pull, then push.
-///
-/// # Errors
-/// See [`SyncEngine::sync`].
 pub async fn sync_round(
     vault: &SharedVault,
     backend: &dyn SyncBackend,
     options: &SyncOptions,
 ) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    sync_round_into(vault, backend, options, &mut report).await?;
+    Ok(report)
+}
+
+pub(crate) async fn sync_round_into(
+    vault: &SharedVault,
+    backend: &dyn SyncBackend,
+    options: &SyncOptions,
+    report: &mut SyncReport,
+) -> Result<()> {
     let cancel = &options.cancel;
     with_vault(vault, cancel, |v| {
         if v.is_unlocked() {
@@ -170,22 +170,31 @@ pub async fn sync_round(
             Err(Error::Locked)
         }
     })?;
-    let mut report = SyncReport::default();
-    pull_all(vault, backend, options, &mut report).await?;
+    let pulled_changes = pull_all(vault, backend, options, report).await?;
     // Message parts of conversations deleted on either side, so their tombstones go out with
-    // this round's push (§13.7). A failure here leaves the parts for the next round.
+    // this round's push (§13.7). A failure here leaves the parts until a round that pulls
+    // changes or has AI rows to push, or the next unlock.
     with_vault(vault, cancel, |v| {
-        match v.ai_sweep_orphaned_parts() {
-            Ok(0) => {}
-            Ok(parts) => tracing::info!(parts, "deleted message parts of deleted conversations"),
-            Err(e) => tracing::warn!("could not delete orphaned message parts: {e}"),
+        if !v.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        if pulled_changes || v.has_pending_ai_rows()? {
+            match v.ai_sweep_orphaned_parts() {
+                Ok(0) => {}
+                Ok(parts) => {
+                    tracing::info!(parts, "deleted message parts of deleted conversations")
+                }
+                Err(e) => tracing::warn!("could not delete orphaned message parts: {e}"),
+            }
         }
         Ok(())
     })?;
-    push_all(vault, backend, options, &mut report).await?;
+    push_all(vault, backend, options, report).await?;
     with_vault(vault, cancel, |v| {
-        let now = v.clock.now_ms();
-        v.store.set_meta(meta::SYNC_LAST_AT, &now.to_string())?;
+        if !v.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        v.record_sync_completed()?;
         report.pending_after = v.pending_count();
         Ok(())
     })?;
@@ -198,29 +207,32 @@ pub async fn sync_round(
         pending = report.pending_after,
         "sync round finished"
     );
-    Ok(report)
+    Ok(())
 }
-
-// ---- pull ---------------------------------------------------------------------------------
 
 async fn pull_all(
     vault: &SharedVault,
     backend: &dyn SyncBackend,
     options: &SyncOptions,
     report: &mut SyncReport,
-) -> Result<()> {
+) -> Result<bool> {
     let cancel = &options.cancel;
+    let mut pulled_changes = false;
     loop {
         let since = with_vault(vault, cancel, |v| Ok(v.sync_cursor()))?;
         let page = cancel.guard(backend.pull(since, PULL_PAGE_SIZE)).await?;
         let has_more = page.has_more;
         let next = page.next_since;
-        with_vault(vault, cancel, |v| {
-            let mut ctx = v.sync_ctx()?;
-            apply_pull_page(&mut ctx, &page.items, next, options, report)
-        })?;
+        // Skip opening a write transaction on an empty page whose cursor did not move; a non-empty
+        // page still advances sync_cursor even when every item is this device's own echo.
+        if !page.items.is_empty() || next > since {
+            let page_changed = with_vault(vault, cancel, |v| {
+                apply_pull_page(v, &page.items, next, options, report)
+            })?;
+            pulled_changes |= page_changed;
+        }
         if !has_more {
-            return Ok(());
+            return Ok(pulled_changes);
         }
         if next <= since {
             // A server that says "more" but does not move the cursor would loop us forever.
@@ -253,24 +265,23 @@ pub(crate) async fn find_remote_item(
     }
 }
 
-/// Accumulates what one transaction changed, so the cache can be refreshed after commit.
 #[derive(Default)]
 struct Batch {
     touched: Vec<String>,
     pulled: u32,
     conflicts: u32,
     max_seq: u64,
+    touched_non_ai: bool,
 }
 
 fn apply_pull_page(
-    ctx: &mut SyncCtx<'_>,
+    vault: &mut Vault,
     items: &[RemoteItem],
     next_since: u64,
     options: &SyncOptions,
     report: &mut SyncReport,
-) -> Result<()> {
-    let (key, now) = (ctx.key, ctx.now);
-    let batch = ctx.store.transaction(|tx| {
+) -> Result<bool> {
+    let (summary, (changed, batch)) = vault.sync_transaction(|tx, key, now| {
         let mut batch = Batch::default();
         for remote in items {
             batch.max_seq = batch.max_seq.max(remote.seq);
@@ -289,33 +300,28 @@ fn apply_pull_page(
             .and_then(|n| u64::try_from(n).ok())
             .unwrap_or(0);
         let cursor = current.max(next_since).max(batch.max_seq);
-        tx.set_meta(meta::SYNC_CURSOR, &cursor.to_string())?;
-        Ok(batch)
+        if cursor > current {
+            tx.set_meta(meta::SYNC_CURSOR, &cursor.to_string())?;
+        }
+        let touched = std::mem::take(&mut batch.touched);
+        let changed = !touched.is_empty() || batch.conflicts > 0;
+        Ok((touched, (changed, batch)))
     })?;
-    finish_batch(ctx, batch, report)
+    finish_batch(summary, batch, report);
+    Ok(changed)
 }
 
-/// Refreshes the decrypted cache for everything a committed transaction touched and folds the
-/// counters into the report.
-fn finish_batch(ctx: &mut SyncCtx<'_>, batch: Batch, report: &mut SyncReport) -> Result<()> {
-    for id in &batch.touched {
-        if !ctx.refresh(id)? {
-            report.skipped += 1;
-        }
-    }
+fn finish_batch(summary: RefreshSummary, batch: Batch, report: &mut SyncReport) {
+    report.skipped += summary.skipped;
     report.pulled += batch.pulled;
     report.conflicts_resolved += batch.conflicts;
-    Ok(())
+    report.touched_non_ai |= summary.touched_non_ai || batch.touched_non_ai;
 }
 
-/// What happened to a remote row relative to the local one.
 #[derive(Debug, PartialEq, Eq)]
 enum Disposition {
-    /// The local row already reflects (or is newer than) this revision.
     UpToDate,
-    /// The row now mirrors the remote state and is clean.
     Adopted,
-    /// The local edit won; the row is still dirty, now based on the remote revision.
     LocalKept,
 }
 
@@ -361,7 +367,6 @@ fn apply_remote(
         return Ok(Disposition::Adopted);
     }
 
-    // Local has unpushed changes.
     if remote.revision <= local.revision {
         if from_push && remote.revision != local.revision {
             tx.set_row_revision(&remote.id, remote.revision)?;
@@ -437,6 +442,11 @@ fn resolve_conflict(
             created_at: now,
         })?;
         batch.conflicts += 1;
+        if local_item.as_ref().is_some_and(|i| !i.is_ai_data())
+            || remote_item.as_ref().is_some_and(|i| !i.is_ai_data())
+        {
+            batch.touched_non_ai = true;
+        }
     }
 
     match decision {
@@ -488,8 +498,6 @@ fn save_conflict_copy(
     Ok(())
 }
 
-// ---- push ---------------------------------------------------------------------------------
-
 fn to_change(row: &ItemRow) -> Change {
     Change {
         id: row.id.clone(),
@@ -500,7 +508,6 @@ fn to_change(row: &ItemRow) -> Change {
     }
 }
 
-/// Whether the row's envelope is longer than the server accepts (§6.2).
 fn too_large_to_send(row: &ItemRow) -> bool {
     !row.deleted
         && row
@@ -520,8 +527,7 @@ async fn push_all(
     let mut attempts: HashMap<String, u8> = HashMap::new();
     loop {
         let batch: Vec<ItemRow> = with_vault(vault, cancel, |v| {
-            Ok(v.store
-                .dirty_rows()?
+            Ok(v.dirty_rows()?
                 .into_iter()
                 .filter(|r| attempts.get(&r.id).copied().unwrap_or(0) < MAX_PUSH_ATTEMPTS)
                 .collect())
@@ -549,8 +555,7 @@ async fn push_all(
                 results.extend(cancel.guard(backend.push(changes)).await?);
             }
             let given_up = with_vault(vault, cancel, |v| {
-                let mut ctx = v.sync_ctx()?;
-                apply_push_results(&mut ctx, chunk, &results, options, report)
+                apply_push_results(v, chunk, &results, options, report)
             })?;
             for id in given_up {
                 attempts.insert(id, MAX_PUSH_ATTEMPTS);
@@ -559,31 +564,27 @@ async fn push_all(
     }
 }
 
-/// Records the outcome of one pushed chunk. Returns ids that should not be retried this round.
 fn apply_push_results(
-    ctx: &mut SyncCtx<'_>,
+    vault: &mut Vault,
     pushed: &[ItemRow],
     results: &[PushResult],
     options: &SyncOptions,
     report: &mut SyncReport,
 ) -> Result<Vec<String>> {
-    let (key, now) = (ctx.key, ctx.now);
     let by_id: HashMap<&str, &ItemRow> = pushed.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut pushed_ok = 0u32;
     let mut failed = 0u32;
     let mut too_large = Vec::new();
     let mut given_up = Vec::new();
 
-    let batch = ctx.store.transaction(|tx| {
+    let (summary, batch) = vault.sync_transaction(|tx, key, now| {
         let mut batch = Batch::default();
         for result in results {
             let Some(sent) = by_id.get(result.id()) else {
-                // The server answered about something we did not send; ignore it.
                 continue;
             };
             match result {
                 PushResult::Ok { id, revision, .. } => {
-                    // Clears `dirty` only if the row still holds exactly what was pushed.
                     tx.mark_pushed(
                         id,
                         *revision,
@@ -617,18 +618,18 @@ fn apply_push_results(
                 }
             }
         }
-        Ok(batch)
+        let touched = std::mem::take(&mut batch.touched);
+        Ok((touched, batch))
     })?;
     report.pushed += pushed_ok;
     report.failed += failed;
     report.too_large.extend(too_large);
-    finish_batch(ctx, batch, report)?;
+    finish_batch(summary, batch, report);
     Ok(given_up)
 }
 
 #[cfg(test)]
 mod tests {
-    // The engine is exercised end-to-end against `FakeBackend` in `sync::tests`.
     use super::*;
 
     #[test]

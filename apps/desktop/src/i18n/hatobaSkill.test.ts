@@ -6,24 +6,21 @@ import { AREAS, labelFiles } from "./hatobaSkillLabels";
 import { messages } from "./locales";
 
 /**
- * The built-in `hatoba` skill (crates/hatoba-ai/src/skills/builtin/hatoba) describes the current UI to the
- * AI assistant. It names labels in English, and its `references/labels/` files, written from the message
- * tables, give them in the other languages. A renamed or reworded label fails here until those files are
- * written again (docs/development.md).
+ * A renamed or reworded label fails here until the label files are written again
+ * (docs/development.md).
  */
 
 const SKILL_DIR = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../../crates/hatoba-ai/src/skills/builtin/hatoba",
 );
-/** Each file stays under this, half of `MAX_RESULT_CHARS` (crates/hatoba-ai/src/tools.rs), above which `read_skill` shortens a file. */
+/** Each file stays under this, half of `MAX_RESULT_CHARS` (crates/hatoba-ai/src/tools/results.rs), above which `read_skill` shortens a file. */
 const MAX_CHARS = 15_000;
-/** SKILL.md descriptions are limited to this many characters (spec AI-27). */
+/** SKILL.md descriptions are limited to this many characters. */
 const MAX_DESCRIPTION_CHARS = 1_024;
 const LABELS = "references/labels";
 
 interface SkillFile {
-  /** Path relative to the skill folder, with forward slashes. */
   name: string;
   text: string;
 }
@@ -46,10 +43,8 @@ const files: SkillFile[] = [
 const referenceFiles = files.filter((f) => f.name !== "SKILL.md");
 const generated = labelFiles();
 const mentions = (text: string) => new Set(text.match(/references\/[A-Za-z0-9_./-]+\.md/g) ?? []);
-/** SKILL.md names the label files by this pattern, with the languages and areas that fill it in. */
 const LABEL_PATTERN = "`references/labels/<language>-<area>.md`";
 
-/** The label files SKILL.md names by the pattern: those whose language it gives as `code` and whose area it has a row for. */
 function patternMentions(text: string): Set<string> {
   if (!text.includes(LABEL_PATTERN)) return new Set();
   return new Set(
@@ -158,7 +153,7 @@ describe("the skill's label files", () => {
     expect(unquotable).toEqual([]);
   });
 
-  // `pnpm --filter @hatoba/desktop exec vitest run -u src/i18n/hatobaSkill.test.ts` writes them again.
+  // `pnpm --filter @hatoba/desktop exec vitest run src/i18n/hatobaSkill.test.ts -u` writes them again.
   it.each(generated.map((f) => [f.path, f] as const))("%s matches the message tables", async (path, file) => {
     await expect(file.text).toMatchFileSnapshot(resolve(SKILL_DIR, path));
   });

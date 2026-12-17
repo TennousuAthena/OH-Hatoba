@@ -1,7 +1,7 @@
-import { useEffect } from "react";
-import { toast } from "@hatoba/ui";
+import { useEffect, type RefObject } from "react";
+import { focusOwner, toast } from "@hatoba/ui";
 import { useAi } from "@/features/ai/store";
-import { AI_TEXT_SIZE_DEFAULT, AI_TEXT_SIZE_MAX, AI_TEXT_SIZE_MIN } from "@/features/ai/textSize";
+import { AI_TEXT_SIZE_DEFAULT, AI_TEXT_SIZE_MAX, AI_TEXT_SIZE_MIN } from "@/lib/ai/textSize";
 import { t } from "@/i18n";
 import { api } from "@/ipc/api";
 import type { Platform } from "@/lib/platform";
@@ -14,21 +14,18 @@ import { showZoomHud } from "./ZoomHud";
 
 export type ZoomTarget = "terminal" | "ai" | "interface";
 
-/** What a zoom at `el` changes (TERM-13): the terminal font in a terminal, the AI text in the AI panel, else the interface. */
 export function zoomTarget(el: Element | null): ZoomTarget {
   if (el?.closest(".xterm")) return "terminal";
   if (el?.closest("[data-zoom='ai']")) return "ai";
   return "interface";
 }
 
-/** The next interface zoom step from `current`, no larger than `max`. */
 export function nextZoom(current: number, action: ZoomAction, max: number): number {
   if (action === "reset") return 100;
   const next = action === "in" ? ZOOM_STEPS.find((s) => s > current) : ZOOM_STEPS.findLast((s) => s < current);
   return Math.min(next ?? current, max);
 }
 
-/** The next size from `current`, one px a step within `min` and `max`. */
 export function nextSize(
   current: number,
   action: ZoomAction,
@@ -70,7 +67,6 @@ async function zoomInterface(action: ZoomAction) {
   showZoomHud(`${zoom.zoom}%`, null);
 }
 
-/** Every terminal tab takes the new size, which is the synced Settings → Terminal → Font Size. */
 function zoomTerminal(action: ZoomAction, el: Element | null, platform: Platform) {
   const { settings } = useTermSettings.getState();
   const reset = defaultTerminalSettings(platform).font_size;
@@ -83,7 +79,6 @@ function zoomTerminal(action: ZoomAction, el: Element | null, platform: Platform
   showZoomHud(`${font_size} px`, term?.getBoundingClientRect() ?? null);
 }
 
-/** The synced Settings → Appearance → AI Panel → Text Size; the panel's conversation and input take it at once. */
 export function setAiTextSize(text_size: number) {
   const { catalog } = useAi.getState();
   const settings = catalog.settings;
@@ -117,16 +112,8 @@ function zoom(action: ZoomAction, el: Element | null, platform: Platform) {
 
 /** Wheel pixels per font step: a mouse notch is about 100, a touchpad pinch many small deltas. */
 const WHEEL_STEP = 50;
-/** A pause this long starts the count again. */
 const WHEEL_IDLE_MS = 300;
 
-/**
- * TERM-13: the zoom keys change what has focus. Ctrl+wheel changes only the font of the terminal
- * under the pointer, as in Windows Terminal, and also while a program reads the mouse there.
- * Elsewhere a stray Ctrl+wheel or touchpad pinch would zoom the whole window, which editors leave to
- * the keys.
- * macOS has the keys only.
- */
 export function useZoomKeys(platform: Platform) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -134,13 +121,29 @@ export function useZoomKeys(platform: Platform) {
       if (!action) return;
       e.preventDefault();
       e.stopPropagation();
-      zoom(action, document.activeElement, platform);
+      zoom(action, focusOwner(document.activeElement), platform);
     };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [platform]);
+}
+
+/**
+ * Ctrl+wheel changes only the font of the terminal under the pointer, as in Windows Terminal, and
+ * also while a program reads the mouse there. Attached to each terminal container rather than
+ * `window` (and skipped on macOS, which has keys only) so scrolling elsewhere runs without a
+ * non-passive wheel listener.
+ */
+export function useTerminalWheelZoom(container: RefObject<HTMLElement | null>, platform: Platform) {
+  useEffect(() => {
+    if (platform === "macos") return;
+    const el = container.current;
+    if (!el) return;
     let wheel = 0;
     let lastWheel = 0;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey || e.metaKey || e.altKey || platform === "macos") return;
-      const target = e.target instanceof Element ? e.target : null;
+      if (!e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
       if (zoomTarget(target) !== "terminal") return;
       // Before xterm, which would scroll or report it to the program.
       e.preventDefault();
@@ -154,11 +157,7 @@ export function useZoomKeys(platform: Platform) {
       wheel = 0;
       zoomTerminal(action, target, platform);
     };
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("wheel", onWheel, { capture: true });
-    };
-  }, [platform]);
+    el.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => el.removeEventListener("wheel", onWheel, { capture: true });
+  }, [container, platform]);
 }

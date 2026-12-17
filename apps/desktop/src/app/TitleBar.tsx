@@ -1,17 +1,8 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Icon, Menu, useMenu, type MenuEntry } from "@hatoba/ui";
-import { AiPanelButton } from "@/features/ai/AiPanel";
+import { AiPanelButton } from "@/features/ai/AiPanelButton";
 import { tabActivity, useAi } from "@/features/ai/store";
 import { useT } from "@/i18n";
-import { api, isTauri } from "@/ipc/api";
 import type { LocalShellKind, LocalShellView } from "@/ipc/types";
 import { OsIcon } from "@/lib/OsIcon";
 import { shortcutLabel } from "@/lib/platform";
@@ -25,84 +16,13 @@ import { useApp } from "./store";
 import { useTabDrag } from "./tabDrag";
 import { useTabs, type TabStatus } from "./tabs";
 import { useOfferedUpdate } from "./update";
+import { WindowControls } from "./WindowChrome";
 import s from "./TitleBar.module.css";
 
-/** Area that drags the window; double-click toggles maximize (handled by Tauri). */
 export function TitlebarDrag({ className, children }: { className?: string; children?: ReactNode }) {
   return (
     <div className={className} data-tauri-drag-region>
       {children}
-    </div>
-  );
-}
-
-async function currentWindow() {
-  if (!isTauri()) return null;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  return getCurrentWindow();
-}
-
-/** Windows-style minimize / maximize / close (WIN-01). Hovering maximize shows Snap Layouts. */
-export function WindowControls() {
-  const t = useT();
-  const platform = useApp((st) => st.info.platform);
-  const [maximized, setMaximized] = useState(false);
-  const [focused, setFocused] = useState(true);
-  const snapTimer = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    let disposed = false;
-    const unlisten: (() => void)[] = [];
-    void currentWindow().then(async (w) => {
-      if (!w || disposed) return;
-      setMaximized(await w.isMaximized());
-      unlisten.push(await w.onResized(() => void w.isMaximized().then(setMaximized)));
-      unlisten.push(await w.onFocusChanged(({ payload }) => setFocused(payload)));
-    });
-    return () => {
-      disposed = true;
-      unlisten.forEach((u) => u());
-    };
-  }, []);
-
-  if (platform !== "windows" && platform !== "linux") return null;
-  // Glyphs are drawn with CSS so they look the same with or without Segoe Fluent Icons installed.
-  const glyph = (className: string) => <span className={className} />;
-
-  return (
-    <div className={cx(s.caption, !focused && s.captionInactive)}>
-      <button
-        type="button"
-        className={s.captionButton}
-        title={t("window.minimize")}
-        aria-label={t("window.minimize")}
-        onClick={() => void currentWindow().then((w) => w?.minimize())}
-      >
-        {glyph(s.glyphMin)}
-      </button>
-      <button
-        type="button"
-        className={s.captionButton}
-        title={maximized ? t("window.restore") : t("window.maximize")}
-        aria-label={maximized ? t("window.restore") : t("window.maximize")}
-        onClick={() => void currentWindow().then((w) => w?.toggleMaximize())}
-        onMouseEnter={() => {
-          if (platform !== "windows") return;
-          snapTimer.current = window.setTimeout(() => void api.window_snap_overlay().catch(() => {}), 650);
-        }}
-        onMouseLeave={() => window.clearTimeout(snapTimer.current)}
-      >
-        {maximized ? glyph(s.glyphRestore) : glyph(s.glyphMax)}
-      </button>
-      <button
-        type="button"
-        className={cx(s.captionButton, s.captionClose)}
-        title={t("window.close")}
-        aria-label={t("window.close")}
-        onClick={() => void currentWindow().then((w) => w?.close())}
-      >
-        {glyph(s.glyphClose)}
-      </button>
     </div>
   );
 }
@@ -114,10 +34,6 @@ const STATUS_DOT: Record<TabStatus, string> = {
   disconnected: "var(--fg3)",
 };
 
-/**
- * HOST-11: the tab host's OS, with the session status as the badge. A quick connection has no host, so
- * no OS; a local tab shows a terminal.
- */
 function TabOsIcon({
   hostId,
   local,
@@ -143,10 +59,7 @@ const SHELL_ICON: Record<LocalShellKind, string> = {
   wsl: "linux-logo",
 };
 
-/**
- * LOCAL-01: the menu beside New Tab, as in Windows Terminal: this computer's shells, read again each
- * time it opens so a shell installed meanwhile shows up, then New Tab's host list.
- */
+/** Read again each time it opens so a shell installed meanwhile shows up. */
 function useLocalMenu(onNewTab: () => void) {
   const t = useT();
   const menu = useMenu();
@@ -184,7 +97,6 @@ function useLocalMenu(onNewTab: () => void) {
   return { menu, open, entries };
 }
 
-/** AI-07: a tab whose conversation, or one it left in the background, is running a turn or waiting for approval. */
 function AiActivity({ slotId }: { slotId: string }) {
   const t = useT();
   const activity = useAi((st) => tabActivity(st, slotId));
@@ -240,10 +152,7 @@ function useOpenNewTabs(list: RefObject<HTMLDivElement | null>, tabs: { id: stri
   }, [list, tabs]);
 }
 
-/**
- * Lock and Settings, which act on the whole app, in the title bar every tab shares. Lock stays farthest from the
- * AI button and the window controls, as it can end every session (SEC-03).
- */
+/** Lock stays farthest from the AI button and the window controls, as it can end every session. */
 function AppButtons() {
   const t = useT();
   const platform = useApp((st) => st.info.platform);
@@ -275,7 +184,6 @@ function AppButtons() {
   );
 }
 
-/** Tab bar merged with the title bar (design TabBar + WIN-01). */
 export function TabBar({ onNewTab, onCloseTab }: { onNewTab: () => void; onCloseTab: (id: string) => void }) {
   const t = useT();
   const { tabs, active, activate } = useTabs();
@@ -284,7 +192,6 @@ export function TabBar({ onNewTab, onCloseTab }: { onNewTab: () => void; onClose
   const list = useRef<HTMLDivElement>(null);
   useOpenNewTabs(list, tabs);
 
-  // Left and Right select the tab beside, and the focus follows it there; Tab reaches only the selected tab.
   const onTabKey = (e: KeyboardEvent) => {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
@@ -383,34 +290,6 @@ export function TabBar({ onNewTab, onCloseTab }: { onNewTab: () => void; onClose
       <div className={s.drag} data-tauri-drag-region />
       <AppButtons />
       <AiPanelButton className={s.aiButton} activeClassName={s.aiButtonOn} dotClassName={s.aiDot} />
-      <WindowControls />
-    </div>
-  );
-}
-
-/**
- * Top strip for full-window screens without a tab bar (unlock, onboarding): a drag region with the
- * Windows caption buttons on the right. On macOS the native traffic lights sit on top of it.
- */
-export function WindowChrome({ transparent = true }: { transparent?: boolean }) {
-  const platform = useApp((st) => st.info.platform);
-  if (platform === "harmonyos") return null;
-
-  return (
-    <div
-      data-tauri-drag-region
-      style={{
-        position: "absolute",
-        top: 0,
-        left: 0,
-        right: 0,
-        height: "var(--titlebar-height)",
-        display: "flex",
-        justifyContent: "flex-end",
-        background: transparent ? "transparent" : "var(--win)",
-        zIndex: 10,
-      }}
-    >
       <WindowControls />
     </div>
   );

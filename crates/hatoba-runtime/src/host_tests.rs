@@ -36,7 +36,18 @@ fn app() -> AppHandle {
 async fn generated_dispatch_uses_real_vault_commands_and_preserves_agent_configuration() {
     let app = app();
     assert!(crate::SUPPORTED_COMMANDS.len() > 170);
-    assert!(!crate::SUPPORTED_COMMANDS.contains(&"local_open"));
+    for name in [
+        "workspace_snapshot",
+        "terminal_ack",
+        "hosts_delete",
+        "hosts_set_favorite",
+        "sftp_stat",
+    ] {
+        assert!(crate::SUPPORTED_COMMANDS.contains(&name), "{name}");
+    }
+    for name in ["local_open", "sftp_download_into", "sftp_edit_open"] {
+        assert!(!crate::SUPPORTED_COMMANDS.contains(&name), "{name}");
+    }
     assert_eq!(
         dispatch(&app, "app_info", json!({})).await.unwrap()["platform"],
         "harmonyos"
@@ -220,13 +231,27 @@ async fn telnet_dispatch_streams_bytes_and_rejects_input_while_locked() {
     .unwrap();
     let output = timeout(Duration::from_secs(5), async {
         let mut output = Vec::new();
+        let mut saw_session = false;
         loop {
             while let Some(message) = app.outbox().pop() {
                 if let Message::Binary(bytes) = message {
                     assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 71);
-                    assert_eq!(bytes[4], crate::commands::ssh::FRAME_DATA);
-                    output.extend_from_slice(&bytes[5..]);
                     app.ack(71, bytes.len() - 4).unwrap();
+                    if !saw_session {
+                        assert_eq!(bytes[4], crate::terminal::FRAME_SESSION);
+                        assert_eq!(&bytes[5..], session.as_str().unwrap().as_bytes());
+                        saw_session = true;
+                        continue;
+                    }
+                    assert_eq!(bytes[4], crate::terminal::FRAME_DATA);
+                    output.extend_from_slice(&bytes[5..]);
+                    dispatch(
+                        &app,
+                        "terminal_ack",
+                        json!({"sessionId":session, "bytes":bytes.len()-5}),
+                    )
+                    .await
+                    .unwrap();
                     if output.ends_with(b"server-ok") {
                         return output;
                     }

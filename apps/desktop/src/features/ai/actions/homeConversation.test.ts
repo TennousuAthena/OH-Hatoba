@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiConversationView, AiEntryView } from "@/ipc/types";
-import type { PasteAttachment } from "../attachments";
+import type { PasteAttachment } from "@/lib/ai/attachments";
 import { newTurn } from "../turn";
 
 // The action never calls the backend; this keeps the real IPC layer out of the test.
@@ -31,18 +31,22 @@ const view: AiConversationView = {
 const entry: AiEntryView = { role: "user", entry_id: "e1", created_at: 0, text: "Why does nginx return 502?" };
 const paste: PasteAttachment = { kind: "paste", text: "log", lines: 1 };
 
-/** The home tab with a stored conversation; `patch` changes it. */
 function homeSlot(patch: Partial<Slot> = {}): Slot {
   return { ...blankSlot("manual"), conversationId: view.id, conversation: view, entries: [entry], ...patch };
 }
 
 function setSlots(home: Slot | null, tab: Slot = blankSlot("manual")) {
-  useAi.setState({ slots: { ...(home ? { [HOME_SLOT]: home } : {}), [TAB]: tab }, selections: {}, diagnostics: {} });
+  useAi.setState({
+    slots: { ...(home ? { [HOME_SLOT]: home } : {}), [TAB]: tab },
+    drafts: {},
+    selections: {},
+    diagnostics: {},
+  });
 }
 
 beforeEach(() => setSlots(homeSlot()));
 
-describe("offersHomeConversation (AI-09)", () => {
+describe("offersHomeConversation", () => {
   it("offers an idle home conversation with messages to a new, empty conversation", () => {
     expect(offersHomeConversation(blankSlot("manual"), homeSlot())).toBe(true);
   });
@@ -67,7 +71,7 @@ describe("offersHomeConversation (AI-09)", () => {
   });
 });
 
-describe("continueHomeConversation (AI-09)", () => {
+describe("continueHomeConversation", () => {
   it("attaches the home conversation to the tab and gives the home tab a new one", () => {
     setSlots(homeSlot({ mode: "bypass", mcpOff: ["fs"] }));
     expect(continueHomeConversation(TAB)).toBe(true);
@@ -88,34 +92,34 @@ describe("continueHomeConversation (AI-09)", () => {
     expect(getSlot(HOME_SLOT)).toMatchObject({ draft: "", extras: [] });
   });
 
-  it("keeps each input where it is when the tab's input holds something", () => {
+  it("moves the home conversation's draft with it even when the tab's input holds something", () => {
     setSlots(homeSlot({ draft: "home draft", extras: [{ id: "x1", attachment: paste }] }), {
       ...blankSlot("manual"),
       draft: "tab draft",
     });
     continueHomeConversation(TAB);
-    expect(getSlot(TAB)).toMatchObject({ conversationId: view.id, draft: "tab draft", extras: [] });
-    expect(getSlot(HOME_SLOT)).toMatchObject({
-      conversationId: null,
+    expect(getSlot(TAB)).toMatchObject({
+      conversationId: view.id,
       draft: "home draft",
       extras: [{ id: "x1", attachment: paste }],
     });
+    expect(getSlot(HOME_SLOT)).toMatchObject({ conversationId: null, draft: "", extras: [] });
   });
 
-  it("counts the tab's selection and diagnostics chips as input it holds (AI-10)", () => {
+  it("keeps the tab's selection and diagnostics chips while moving the home conversation's draft", () => {
     const attach = [
       () => noteSelection(TAB, "502 Bad Gateway"),
       () => {
         askAiAboutConnection(TAB, "prod-api", "kind: timeout");
-        patchSlot(TAB, { draft: "" }); // leave only the chip, without the suggested question
+        patchSlot(TAB, { draft: "" });
       },
     ];
     for (const chip of attach) {
       setSlots(homeSlot({ draft: "home draft" }));
       chip();
       continueHomeConversation(TAB);
-      expect(getSlot(TAB)).toMatchObject({ conversationId: view.id, draft: "" });
-      expect(getSlot(HOME_SLOT)).toMatchObject({ conversationId: null, draft: "home draft" });
+      expect(getSlot(TAB)).toMatchObject({ conversationId: view.id, draft: "home draft" });
+      expect(getSlot(HOME_SLOT)).toMatchObject({ conversationId: null, draft: "" });
     }
   });
 

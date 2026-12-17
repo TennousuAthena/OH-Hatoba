@@ -16,9 +16,7 @@ export function PageHeader({
 }: {
   title: ReactNode;
   count?: ReactNode;
-  /** A SearchField before the buttons. */
   search?: ReactNode;
-  /** The buttons, which stay together in one row. */
   children?: ReactNode;
 }) {
   return (
@@ -45,11 +43,8 @@ export const SearchField = forwardRef<
     width?: number;
     onFocus?: () => void;
     onBlur?: () => void;
-    /** A list of suggestions under the field: its element id, whether it shows, and the active option's id. */
     popup?: { id: string; open: boolean; active?: string };
-    /** Shows a clear button with this label while the field has text. */
     clearLabel?: string;
-    /** Takes the whole width of its row, as in a side panel. */
     fill?: boolean;
     className?: string;
   }
@@ -122,7 +117,6 @@ export function Group({ children, style }: { children: ReactNode; style?: CSSPro
   );
 }
 
-/** A form row: 104px label column + control. In a narrow Group the label goes above the control. */
 export function FormRow({
   label,
   children,
@@ -133,7 +127,6 @@ export function FormRow({
 }: {
   label: ReactNode;
   children: ReactNode;
-  /** Override the grid columns of a wide row, e.g. "120px minmax(0,1fr)" for a longer label. */
   columns?: string;
   top?: boolean;
   error?: string | null;
@@ -178,41 +171,66 @@ export function RowValue({ children, mono }: { children: ReactNode; mono?: boole
   );
 }
 
-/** A script whose words have no spaces between them. */
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const LETTER_START = /^[\p{L}\p{N}]/u;
 const LETTER_END = /[\p{L}\p{N}ー]$/u;
-/** Japanese particles and endings, a word's one Han character, and katakana that goes on: part of the word before. */
-const JOINS_BEFORE = /^(?:[\p{Script=Hiragana}ー]+|\p{Script=Han})$/u;
+/** Japanese particles and endings, also those that go on in Han (を通して, に従って): part of the word before. */
+const PARTICLE = /^(?:[\p{Script=Hiragana}ー]+$|[をに])/u;
+/** A Han character the segmenter leaves alone, mostly the end of the word before it (服务|器). */
+const LONE_HAN = /^\p{Script=Han}$/u;
+/**
+ * Prefixes, which start the Han or katakana word after them (不|完整, 主|密码, 再|インストール). Before anything else
+ * they end a word, such as a name (阿里|云”), and after another lone Han character they stay with it, as the two can be
+ * one word (从|不).
+ */
+const PREFIX = /^[不未无無非新主再重自云雲子全各最总總]$/u;
+const PREFIXED = /^[\p{Script=Han}\p{Script=Katakana}]/u;
+/** Particles after which even a lone Han character starts the next word (的|密钥, を|待って). */
+const PHRASE_END = /^(?:[的了]|[\p{Script=Hiragana}ー]*[をにがはでとのもへやかて])$/u;
 const KATAKANA = /^[\p{Script=Katakana}ー]+$/u;
+/** A Japanese verb stem before a verb: one compound verb (貼り|付け, 切り|替わります). */
+const VERB_STEM = /\p{Script=Han}[いきぎしちひびみりえけげせぜねべめれじ]$/u;
+const VERB = /^\p{Script=Han}+\p{Script=Hiragana}/u;
+const HONORIFIC = /^[おご]$/u;
+const HAN_START = /^\p{Script=Han}/u;
+/** Words the segmenter's dictionary lacks, so it splits them into words it knows (工作|階段, 以上|傳到). */
+const WORDS = ["工作階段", "應用程式", "用户名", "保险库", "保險庫", "上传", "上傳"];
 const segmenters = new Map<string, Intl.Segmenter>();
 
 /**
  * The runs of `text` that a line must not break inside, for a `<wbr>` between each two under `word-break: keep-all`.
  * CJK has no spaces between words, so a browser would break between any two characters, also inside a word.
  * `Intl.Segmenter` finds the words, and a run ends between two words of which one is CJK. Its dictionary splits some
- * words (服务|器, イン|ポート), so a lone Han character, kana endings and katakana stay with the word before them.
- * Spaces and punctuation keep their own breaks under `keep-all`. Text without CJK is one run.
+ * words, so a lone Han character, kana endings and katakana stay with the word before them, a prefix with the word
+ * after it, and a Japanese compound verb stays whole. Spaces and punctuation keep their own breaks under `keep-all`.
+ * Text without CJK is one run.
  */
 export function wordRuns(text: string, locale?: string): string[] {
   if (!CJK.test(text) || typeof Intl.Segmenter !== "function") return [text];
-  const key = locale ?? "";
-  let segmenter = segmenters.get(key);
-  if (!segmenter) {
-    segmenter = new Intl.Segmenter(locale, { granularity: "word" });
-    segmenters.set(key, segmenter);
+  const inWord = new Set<number>();
+  for (const word of WORDS) {
+    for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + 1)) {
+      for (let i = at + 1; i < at + word.length; i++) inWord.add(i);
+    }
   }
+  const list = words(text, locale);
+  const prefix = (i: number) => PREFIX.test(list[i]?.segment ?? "") && PREFIXED.test(list[i + 1]?.segment ?? "");
   const runs: string[] = [];
   let previous = "";
-  for (const { segment } of segmenter.segment(text)) {
+  for (const [i, { segment, index }] of list.entries()) {
     const last = runs.at(-1);
+    const startsWord = !LONE_HAN.test(segment) || PHRASE_END.test(previous) || (prefix(i) && !LONE_HAN.test(previous));
     const breaks =
       last !== undefined &&
+      !inWord.has(index) &&
       LETTER_END.test(last) &&
       LETTER_START.test(segment) &&
       (CJK.test(previous) || CJK.test(segment)) &&
-      !JOINS_BEFORE.test(segment) &&
-      !(KATAKANA.test(previous) && KATAKANA.test(segment));
+      !PARTICLE.test(segment) &&
+      startsWord &&
+      !prefix(i - 1) &&
+      !(KATAKANA.test(previous) && KATAKANA.test(segment)) &&
+      !(VERB_STEM.test(last) && VERB.test(segment));
     if (last === undefined || breaks) runs.push(segment);
     else runs[runs.length - 1] = last + segment;
     previous = segment;
@@ -220,14 +238,39 @@ export function wordRuns(text: string, locale?: string): string[] {
   return runs;
 }
 
-/** Text that breaks a line only between words, also in Chinese and Japanese (`wordRuns`); other nodes as they are. */
-function WordBreaks({ children }: { children: ReactNode }) {
+/** The segmenter's words, with the honorific お or ご, which it splits off, back on the word after it (お|試し). */
+function words(text: string, locale?: string): { segment: string; index: number }[] {
+  const key = locale ?? "";
+  let segmenter = segmenters.get(key);
+  if (!segmenter) {
+    segmenter = new Intl.Segmenter(locale, { granularity: "word" });
+    segmenters.set(key, segmenter);
+  }
+  const result: { segment: string; index: number }[] = [];
+  for (const { segment, index } of segmenter.segment(text)) {
+    const before = result.at(-1);
+    if (before && HONORIFIC.test(before.segment) && HAN_START.test(segment)) before.segment += segment;
+    else result.push({ segment, index });
+  }
+  return result;
+}
+
+/** A command-line option, which browsers break after the hyphen that starts it (ssh -|L). */
+const OPTION = /((?<=^|[\s(（「『])--?[\p{L}\p{N}][\p{L}\p{N}-]*)/u;
+
+/**
+ * Only for an element with `word-break: keep-all`, which leaves the `<wbr>`s put between the runs of `wordRuns` as the
+ * only breaks inside CJK. A command-line option stays whole (ssh -L). Anything but a string passes through unchanged.
+ */
+export function WordBreaks({ children }: { children: ReactNode }) {
   if (typeof children !== "string") return children;
   const lang = typeof document === "undefined" ? undefined : document.documentElement.lang || undefined;
   return wordRuns(children, lang).map((run, i) => (
     <Fragment key={i}>
       {i > 0 && <wbr />}
-      {run}
+      {run.split(OPTION).map((part, j) => (
+        <Fragment key={j}>{j % 2 ? <span className={l.option}>{part}</span> : part}</Fragment>
+      ))}
     </Fragment>
   ));
 }
@@ -245,7 +288,6 @@ export function EmptyState({
   body?: ReactNode;
   actions?: ReactNode;
   foot?: ReactNode;
-  /** Sized for a side panel or a popover rather than a page. */
   compact?: boolean;
 }) {
   return (
@@ -276,7 +318,6 @@ export function Tag({ name }: { name: string }) {
   );
 }
 
-/** A tag with its remove button inside, in the tag field and the hosts tag filter. */
 export function TagChip({ name, removeLabel, onRemove }: { name: string; removeLabel: string; onRemove: () => void }) {
   return (
     <span className={l.tagChip}>
@@ -289,7 +330,6 @@ export function TagChip({ name, removeLabel, onRemove }: { name: string; removeL
   );
 }
 
-/** Chips + free text input. Enter / comma adds, Backspace on empty input removes the last tag. */
 export function TagInput({
   value,
   onChange,
@@ -373,7 +413,6 @@ export function Callout({
   );
 }
 
-/** 44px tinted status tile, e.g. green cloud-check for "Synced". */
 export function StatusTile({ icon, color }: { icon: string; color: string }) {
   return (
     <div className={l.tile} style={{ background: `color-mix(in srgb, ${color} 14%, transparent)`, color }}>

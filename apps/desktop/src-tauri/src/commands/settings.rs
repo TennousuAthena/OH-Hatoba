@@ -1,20 +1,13 @@
-//! Synced settings item (spec §5.1 `Settings`), device-local preferences, and the star prompt
-//! state.
-
 use crate::host::{AppHandle, State};
 use hatoba_core::Vault;
-use hatoba_core::model::{
-    CursorStyle, Item, RightClick as CoreRightClick, SETTINGS_ID, Settings,
-    TerminalSettings as CoreTerminal, ThemeMode,
-};
+use hatoba_core::model::{Item, SETTINGS_ID, Settings, TerminalSettings as CoreTerminal};
 use serde_json::{Map, Value};
 
 use crate::dto::{
-    CursorChoice, LocalPrefs, RightClick, SettingsPatch, SettingsView, StarPrompt,
-    TerminalSettings, TerminalSettingsPatch, ThemeChoice,
+    LocalPrefs, SettingsPatch, SettingsView, StarPrompt, TerminalSettings, TerminalSettingsPatch,
 };
 use crate::error::{AppError, AppResult};
-use crate::state::{AppState, now_ms};
+use crate::state::{AppState, blocking, now_ms};
 use crate::{lock, sync};
 
 /// Keys that builds before the terminal behaviour was synced kept in `local_prefs`.
@@ -28,23 +21,12 @@ pub fn settings_view(s: &Settings) -> SettingsView {
         terminal: TerminalSettings {
             font_family: s.terminal.font_family.clone(),
             font_size: s.terminal.font_size.into(),
-            theme: match s.terminal.theme {
-                ThemeMode::Light => ThemeChoice::Light,
-                ThemeMode::Dark => ThemeChoice::Dark,
-                ThemeMode::System => ThemeChoice::System,
-            },
+            theme: s.terminal.theme.into(),
             dark_scheme: s.terminal.dark_scheme.clone(),
             light_scheme: s.terminal.light_scheme.clone(),
-            cursor_style: match s.terminal.cursor_style {
-                CursorStyle::Bar => CursorChoice::Bar,
-                CursorStyle::Underline => CursorChoice::Underline,
-                CursorStyle::Block => CursorChoice::Block,
-            },
+            cursor_style: s.terminal.cursor_style.into(),
             scrollback: s.terminal.scrollback,
-            right_click: match s.terminal.right_click() {
-                CoreRightClick::Menu => RightClick::Menu,
-                CoreRightClick::CopyPaste => RightClick::CopyPaste,
-            },
+            right_click: s.terminal.right_click().into(),
             confirm_multiline_paste: s.terminal.confirm_multiline_paste(),
             suggest_commands: s.terminal.suggest_commands(),
         },
@@ -53,25 +35,24 @@ pub fn settings_view(s: &Settings) -> SettingsView {
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn settings_get(state: State<'_, AppState>) -> AppResult<SettingsView> {
-    state.with_unlocked(|v| Ok(settings_view(&v.settings())))
+pub async fn settings_get(state: State<'_, AppState>) -> AppResult<SettingsView> {
+    state
+        .with_unlocked_blocking(|v| Ok(settings_view(&v.settings())))
+        .await
 }
 
-/// Writes the fields `patch` sets over the stored settings; the others keep their stored values.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn settings_save(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    patch: SettingsPatch,
-) -> AppResult<()> {
-    if state.with_unlocked(|v| save_settings(v, &patch))? {
-        sync::local_change(&app);
-    }
-    Ok(())
+pub async fn settings_save(app: AppHandle, patch: SettingsPatch) -> AppResult<()> {
+    blocking(move || {
+        if crate::state::state(&app).with_unlocked(|v| save_settings(v, &patch))? {
+            sync::local_change(&app);
+        }
+        Ok(())
+    })
+    .await
 }
 
-/// Writes the fields `patch` sets over the stored settings and returns whether that changed them.
 /// The other fields keep their stored values, which may be newer than what the window that sent
 /// `patch` shows. Nothing is written when a field is invalid.
 fn save_settings(v: &mut Vault, patch: &SettingsPatch) -> AppResult<bool> {
@@ -102,11 +83,7 @@ fn patch_terminal(t: &mut CoreTerminal, patch: &TerminalSettingsPatch) -> AppRes
         t.font_size = font_size as u16;
     }
     if let Some(theme) = patch.theme {
-        t.theme = match theme {
-            ThemeChoice::Light => ThemeMode::Light,
-            ThemeChoice::Dark => ThemeMode::Dark,
-            ThemeChoice::System => ThemeMode::System,
-        };
+        t.theme = theme.into();
     }
     for (field, value, stored) in [
         ("dark_scheme", &patch.dark_scheme, &mut t.dark_scheme),
@@ -120,11 +97,7 @@ fn patch_terminal(t: &mut CoreTerminal, patch: &TerminalSettingsPatch) -> AppRes
         }
     }
     if let Some(cursor_style) = patch.cursor_style {
-        t.cursor_style = match cursor_style {
-            CursorChoice::Bar => CursorStyle::Bar,
-            CursorChoice::Underline => CursorStyle::Underline,
-            CursorChoice::Block => CursorStyle::Block,
-        };
+        t.cursor_style = cursor_style.into();
     }
     if let Some(scrollback) = patch.scrollback {
         if !(100..=200_000).contains(&scrollback) {
@@ -137,10 +110,7 @@ fn patch_terminal(t: &mut CoreTerminal, patch: &TerminalSettingsPatch) -> AppRes
     }
     // A behaviour field the user never changed stays unset (`TerminalSettings::set_right_click`).
     if let Some(right_click) = patch.right_click {
-        t.set_right_click(match right_click {
-            RightClick::Menu => CoreRightClick::Menu,
-            RightClick::CopyPaste => CoreRightClick::CopyPaste,
-        });
+        t.set_right_click(right_click.into());
     }
     if let Some(confirm) = patch.confirm_multiline_paste {
         t.set_confirm_multiline_paste(confirm);
@@ -151,8 +121,7 @@ fn patch_terminal(t: &mut CoreTerminal, patch: &TerminalSettingsPatch) -> AppRes
     Ok(())
 }
 
-/// A colour scheme id as the desktop app names them: lowercase words joined by hyphens. Which ids
-/// exist is up to the frontend, which reads one it does not know as its default scheme.
+/// Which ids exist is up to the frontend, which reads one it does not know as its default scheme.
 fn is_scheme_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -163,20 +132,13 @@ fn is_scheme_id(id: &str) -> bool {
 /// Readable while locked: the unlock screen needs the language.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn prefs_get(state: State<'_, AppState>) -> AppResult<LocalPrefs> {
-    let json = state.vault().local_prefs()?;
-    Ok(json
-        .map(|j| LocalPrefs::from_stored(&j))
-        .unwrap_or_default())
+pub async fn prefs_get(state: State<'_, AppState>) -> AppResult<LocalPrefs> {
+    state.vault_blocking(|v| crate::prefs::read(v)).await
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn prefs_save(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    mut prefs: LocalPrefs,
-) -> AppResult<()> {
+pub async fn prefs_save(app: AppHandle, mut prefs: LocalPrefs) -> AppResult<()> {
     prefs.auto_lock_minutes = prefs.auto_lock_minutes.min(MAX_AUTO_LOCK_MINUTES);
     prefs.ui_zoom = crate::platform::window::zoom_step(prefs.ui_zoom);
     prefs.dashboard_interval_secs = prefs.dashboard_interval_secs.clamp(1, 60);
@@ -189,16 +151,21 @@ pub fn prefs_save(
     }
     prefs.dashboard_hidden_columns.retain(|c| c.len() <= 32);
     prefs.dashboard_hidden_columns.truncate(32);
-    {
-        let mut vault = state.vault();
-        let json = merge_prefs(vault.local_prefs()?.as_deref(), &prefs)?;
-        vault.set_local_prefs(&json)?;
-    }
-    lock::refresh_policy(&state);
-    #[cfg(not(target_os = "macos"))]
-    crate::tray::refresh_close_action(&state);
-    crate::app_proxy::refresh(&app);
-    Ok(())
+    blocking(move || {
+        let state = crate::state::state(&app);
+        {
+            let mut vault = state.vault();
+            let json = merge_prefs(vault.local_prefs()?.as_deref(), &prefs)?;
+            vault.set_local_prefs(&json)?;
+            state.set_ui_zoom(prefs.ui_zoom);
+        }
+        lock::refresh_policy(&state);
+        #[cfg(not(target_os = "macos"))]
+        crate::tray::refresh_close_action(&state);
+        crate::app_proxy::refresh(&app);
+        Ok(())
+    })
+    .await
 }
 
 /// Writes `prefs` over the stored JSON. Keys this build does not know stay: the terminal
@@ -221,10 +188,6 @@ pub(crate) fn stored_prefs(json: Option<&str>) -> Map<String, Value> {
     }
 }
 
-/// Moves the right-click and multi-line paste prefs that older builds kept in `local_prefs`
-/// into the synced settings ([`Vault::adopt_device_terminal_prefs`]), then removes the keys from
-/// `local_prefs`, so it does its work once. Returns whether it wrote the settings.
-///
 /// It must run on the latest settings: right after unlock when sync is off
 /// ([`adopt_legacy_prefs_after_unlock`]), and otherwise after each successful sync round
 /// (`sync::run_round`). Until then [`merge_prefs`] keeps the keys.
@@ -244,9 +207,8 @@ pub fn adopt_legacy_prefs(vault: &mut Vault) -> AppResult<bool> {
     Ok(wrote)
 }
 
-/// The move after unlock. Without sync this device holds the only copy of the settings, so it
-/// runs now; with sync configured it waits for the first successful round, which pulls any
-/// newer settings first.
+/// Without sync this device holds the only copy of the settings, so it runs now; with sync
+/// configured it waits for the first successful round, which pulls any newer settings first.
 pub fn adopt_legacy_prefs_after_unlock(vault: &mut Vault) -> AppResult<bool> {
     if vault.sync_config()?.is_some() {
         return Ok(false);
@@ -254,24 +216,25 @@ pub fn adopt_legacy_prefs_after_unlock(vault: &mut Vault) -> AppResult<bool> {
     adopt_legacy_prefs(vault)
 }
 
-/// The home tab's star prompt (spec §9). The first read records when this device started waiting.
+/// The first read records when this device started waiting.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn star_prompt_get(state: State<'_, AppState>) -> AppResult<StarPrompt> {
-    load_star_prompt(&mut state.vault())
+pub async fn star_prompt_get(state: State<'_, AppState>) -> AppResult<StarPrompt> {
+    state.vault_blocking(load_star_prompt).await
 }
 
-/// The user starred, opened the bug report form, or closed the prompt: it never shows again.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn star_prompt_done(state: State<'_, AppState>) -> AppResult<()> {
-    let mut vault = state.vault();
-    let mut prompt = load_star_prompt(&mut vault)?;
-    prompt.done = true;
-    store_star_prompt(&mut vault, &prompt)
+pub async fn star_prompt_done(state: State<'_, AppState>) -> AppResult<()> {
+    state
+        .vault_blocking(|v| {
+            let mut prompt = load_star_prompt(v)?;
+            prompt.done = true;
+            store_star_prompt(v, &prompt)
+        })
+        .await
 }
 
-/// A missing or unreadable state starts the wait now.
 fn load_star_prompt(vault: &mut Vault) -> AppResult<StarPrompt> {
     if let Some(prompt) = vault
         .star_prompt()?
@@ -308,7 +271,6 @@ mod tests {
 
     const PW: &str = "correct horse battery staple";
 
-    /// A right-click value other than this platform's default.
     fn custom() -> RightClick {
         match RightClick::platform_default() {
             RightClick::Menu => RightClick::CopyPaste,
@@ -316,7 +278,6 @@ mod tests {
         }
     }
 
-    /// `local_prefs` as the last build that kept the terminal behaviour on the device wrote it.
     fn legacy_prefs(right_click: RightClick, confirm_multiline_paste: bool) -> String {
         json!({
             "language": "ja",
@@ -338,7 +299,6 @@ mod tests {
         vault
     }
 
-    /// Stores a settings item as a build without the terminal behaviour fields wrote it.
     fn put_older_settings(vault: &mut Vault, terminal: Value) {
         let plaintext = json!({"type": "settings", "terminal": terminal}).to_string();
         let item = Item::from_plaintext(plaintext.as_bytes()).unwrap();
@@ -364,7 +324,6 @@ mod tests {
         assert_eq!(settings.terminal.right_click, Some(custom()));
         assert_eq!(settings.terminal.confirm_multiline_paste, Some(false));
         assert_eq!(settings.terminal.font_size, 15);
-        // A newer write, so it wins over the older copy on the server.
         assert!(settings.updated_at > before);
         let prefs = stored(&vault);
         assert!(prefs.get("right_click").is_none());
@@ -377,7 +336,6 @@ mod tests {
     #[test]
     fn a_value_already_recorded_is_kept() {
         let mut vault = vault();
-        // Another device recorded the default and left the paste field unset.
         put_older_settings(
             &mut vault,
             json!({"right_click": RightClick::platform_default()}),
@@ -401,7 +359,6 @@ mod tests {
             .unwrap();
         adopt_legacy_prefs(&mut vault).unwrap();
 
-        // The user switches back on another device and the change syncs in.
         let mut settings = vault.settings();
         settings
             .terminal
@@ -427,7 +384,6 @@ mod tests {
         assert_eq!(vault.settings(), before);
         assert!(stored(&vault).get("right_click").is_none());
 
-        // So a device with a customised value can still bring it over.
         vault
             .set_local_prefs(&legacy_prefs(custom(), true))
             .unwrap();
@@ -437,7 +393,6 @@ mod tests {
 
     #[test]
     fn creates_the_settings_item_when_none_is_stored() {
-        // A vault restored from a backup that holds no settings item.
         let path = std::env::temp_dir().join(format!(
             "hatoba-settings-test-{}.hatoba",
             hatoba_core::new_id()
@@ -482,7 +437,6 @@ mod tests {
         assert_eq!(vault.settings(), before);
         assert_eq!(stored(&vault)["right_click"], json!(custom()));
 
-        // Without sync this device holds the only copy, so the move runs right away.
         vault.set_sync_config(None).unwrap();
         assert!(adopt_legacy_prefs_after_unlock(&mut vault).unwrap());
         assert_eq!(vault.settings().terminal.right_click, Some(custom()));
@@ -495,7 +449,6 @@ mod tests {
     #[test]
     fn a_save_from_a_stale_window_keeps_the_fields_it_leaves_out() {
         let mut vault = vault();
-        // Settings → Terminal reads the settings, then a sync round pulls another device's changes.
         let shown = settings_view(&vault.settings()).terminal;
         let mut pulled = vault.settings();
         pulled.terminal.scrollback = 50_000;
@@ -504,7 +457,6 @@ mod tests {
             .put(Some(SETTINGS_ID), Item::Settings(pulled))
             .unwrap();
 
-        // The user changes the font size in that window, which sends only that field.
         let bigger: SettingsPatch =
             serde_json::from_value(json!({"terminal": {"font_size": shown.font_size + 1}}))
                 .unwrap();
@@ -520,7 +472,6 @@ mod tests {
     #[test]
     fn a_patch_checks_only_the_fields_it_sets() {
         let mut vault = vault();
-        // Another device stored a size this one would refuse to save.
         put_older_settings(&mut vault, json!({"font_size": 60}));
         let scrollback = terminal(TerminalSettingsPatch {
             scrollback: Some(5_000),
@@ -530,7 +481,6 @@ mod tests {
         let t = vault.settings().terminal;
         assert_eq!((t.font_size, t.scrollback), (60, 5_000));
 
-        // An invalid field is refused, and the valid ones sent with it are not written either.
         let before = vault.settings();
         let font = || Some("Fira Code".to_owned());
         for (patch, field) in [
@@ -604,7 +554,6 @@ mod tests {
     fn a_patch_that_changes_nothing_writes_nothing() {
         let mut vault = vault();
         let before = vault.settings();
-        // The window sends back what it shows, the defaults of the unset behaviour fields included.
         let shown = settings_view(&before).terminal;
         let same = terminal(TerminalSettingsPatch {
             font_family: Some(shown.font_family.clone()),
@@ -636,7 +585,6 @@ mod tests {
 
     #[test]
     fn saving_prefs_keeps_the_keys_waiting_for_unlock() {
-        // The language changes on the lock screen before the first unlock after the upgrade.
         let prefs = LocalPrefs {
             language: Language::En,
             ..LocalPrefs::from_stored(&legacy_prefs(custom(), false))

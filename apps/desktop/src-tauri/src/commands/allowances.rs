@@ -1,20 +1,21 @@
-//! AI approvals saved on this device (AI-19): command prefixes and tools allowed on a host, and
-//! domains `fetch_url` may fetch. The frontend decides with them which calls ask; this module only
-//! keeps them, sealed in the vault's meta table and never synced.
+//! The frontend decides with them which calls ask; this module only keeps them, sealed in the
+//! vault's meta table and never synced.
 
 use crate::host::State;
+use hatoba_ai::tools::BuiltinTool;
 use hatoba_core::vault::Vault;
 
 use crate::dto::{AiAllowance, AiAllowanceKind};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// The tools a [`AiAllowanceKind::Tool`] approval can name.
-const TOOLS: [&str; 3] = ["edit_file", "write_file", "send_input"];
-/// Longest value or host reference kept, in characters.
+const TOOLS: [&str; 3] = [
+    BuiltinTool::EditFile.name(),
+    BuiltinTool::WriteFile.name(),
+    BuiltinTool::SendInput.name(),
+];
 const MAX_CHARS: usize = 1000;
 
-/// A text field of an approval, trimmed; `None` when empty.
 fn field(value: Option<&str>, name: &str) -> AppResult<Option<String>> {
     let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
@@ -25,7 +26,6 @@ fn field(value: Option<&str>, name: &str) -> AppResult<Option<String>> {
     Ok(Some(value.to_owned()))
 }
 
-/// Checks an approval and puts it in the form it is stored and compared in.
 fn normalize(a: &AiAllowance) -> AppResult<AiAllowance> {
     let host_id = field(a.host_id.as_deref(), "host_id")?;
     let target = field(a.target.as_deref(), "target")?;
@@ -33,7 +33,6 @@ fn normalize(a: &AiAllowance) -> AppResult<AiAllowance> {
         field(Some(&a.value), "value")?.ok_or_else(|| AppError::invalid("value", "it is empty"))?;
     let (host_id, target, value) = match a.kind {
         AiAllowanceKind::Command | AiAllowanceKind::Tool => {
-            // A host, named one way.
             if host_id.is_some() == target.is_some() {
                 return Err(AppError::invalid(
                     "host_id",
@@ -76,7 +75,6 @@ fn store(v: &mut Vault, list: &[AiAllowance]) -> AppResult<()> {
     Ok(v.set_ai_allowances(&json)?)
 }
 
-/// Adds an approval unless the list has it already.
 fn add(v: &mut Vault, allowance: &AiAllowance) -> AppResult<Vec<AiAllowance>> {
     let allowance = normalize(allowance)?;
     let mut list = load(v)?;
@@ -95,31 +93,32 @@ fn remove(v: &mut Vault, allowance: &AiAllowance) -> AppResult<Vec<AiAllowance>>
     Ok(list)
 }
 
-/// The AI approvals saved on this device, oldest first.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn ai_allowances_list(state: State<'_, AppState>) -> AppResult<Vec<AiAllowance>> {
-    state.with_unlocked(|v| load(v))
+pub async fn ai_allowances_list(state: State<'_, AppState>) -> AppResult<Vec<AiAllowance>> {
+    state.with_unlocked_blocking(|v| load(v)).await
 }
 
-/// Saves an approval on this device and returns them all.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn ai_allowance_add(
+pub async fn ai_allowance_add(
     state: State<'_, AppState>,
     allowance: AiAllowance,
 ) -> AppResult<Vec<AiAllowance>> {
-    state.with_unlocked(|v| add(v, &allowance))
+    state
+        .with_unlocked_blocking(move |v| add(v, &allowance))
+        .await
 }
 
-/// Removes a saved approval and returns what is left.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn ai_allowance_remove(
+pub async fn ai_allowance_remove(
     state: State<'_, AppState>,
     allowance: AiAllowance,
 ) -> AppResult<Vec<AiAllowance>> {
-    state.with_unlocked(|v| remove(v, &allowance))
+    state
+        .with_unlocked_blocking(move |v| remove(v, &allowance))
+        .await
 }
 
 #[cfg(test)]
@@ -154,7 +153,6 @@ mod tests {
             allowance(Domain, None, None, "docs.example.com")
         );
         let field = |a: AiAllowance| normalize(&a).unwrap_err().field.unwrap();
-        // A command or tool approval names one host, one way.
         assert_eq!(field(allowance(Command, None, None, "ls")), "host_id");
         assert_eq!(
             field(allowance(Tool, Some("h1"), Some("root@db:22"), "edit_file")),
@@ -188,7 +186,6 @@ mod tests {
         let edit = allowance(Tool, Some("h1"), None, "edit_file");
         add(&mut vault, &git).unwrap();
         add(&mut vault, &edit).unwrap();
-        // The same approval again, as typed differently, changes nothing.
         let list = add(
             &mut vault,
             &allowance(Command, None, Some("root@db:22"), "git pull "),

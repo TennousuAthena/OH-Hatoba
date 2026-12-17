@@ -1,8 +1,4 @@
-//! AI skill commands (spec §13.8, AI-27): Settings → AI creates, edits, imports, exports, enables
-//! and deletes skills, which `hatoba_assistant::skills` keeps in the vault. File IO runs off the
-//! async runtime.
-//!
-//! Skill text reaches the model as instructions, so it is never logged (SEC-04).
+//! Skill text reaches the model as instructions, so it is never logged.
 
 use std::path::Path;
 
@@ -39,7 +35,6 @@ pub async fn skill_get(state: State<'_, AppState>, id: String) -> AppResult<Skil
     state.with_unlocked(|v| skill_detail(v, &id))
 }
 
-/// The built-in `hatoba` skill (AI-34), with this app's version, for the viewer in Settings.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn skill_builtin_get(
@@ -50,7 +45,7 @@ pub async fn skill_builtin_get(
     state.with_unlocked(|v| Ok(builtin_view(v, &version)))
 }
 
-/// Validates like an import (AI-27); rejects with `invalid_input` naming the field.
+/// Rejects with `invalid_input` naming the field.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn skill_save(
@@ -86,7 +81,7 @@ pub async fn skill_set_enabled(
     Ok(())
 }
 
-/// Reads a folder or `.zip` the user picked; nothing is saved.
+/// Nothing is saved.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn skill_import_preview(
@@ -100,8 +95,7 @@ pub async fn skill_import_preview(
     state.with_unlocked(|v| Ok(preview(v, &import)))
 }
 
-/// Imports the skill at `path`, reading it again. `replace_id` replaces that skill; `rename`
-/// saves it under a new name.
+/// `replace_id` replaces that skill; `rename` saves it under a new name.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn skill_import(
@@ -121,7 +115,6 @@ pub async fn skill_import(
     Ok(view)
 }
 
-/// Writes the skill as a `.zip` to a path the user picked.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn skill_export(state: State<'_, AppState>, id: String, path: String) -> AppResult<()> {

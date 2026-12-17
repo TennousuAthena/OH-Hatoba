@@ -1,55 +1,37 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ConfirmHost, ToastHost, setOverlaysLocked } from "@hatoba/ui";
-import { toggleAiPanel } from "@/features/ai/actions";
-import { AiPanel } from "@/features/ai/AiPanel";
-import { EditFilesHost } from "@/features/ai/calls/EditFiles";
-import { useAiLifecycle } from "@/features/ai/lifecycle";
 import { clearReadouts } from "@/features/dashboard/readings";
-import { ForwardsPage } from "@/features/hosts/ForwardsPage";
-import { HostEditPage } from "@/features/hosts/HostEditPage";
-import { TelnetEditPage } from "@/features/hosts/TelnetEditPage";
-import { HostsPage } from "@/features/hosts/HostsPage";
-import { useHostsUi } from "@/features/hosts/ui";
-import { KeysPage } from "@/features/keys/KeysPage";
-import { Onboarding } from "@/features/onboarding/Onboarding";
-import { SettingsWindow } from "@/features/settings/SettingsWindow";
-import { SyncPage } from "@/features/sync/SyncPage";
-import { EditDialogs } from "@/features/sftp/EditDialogs";
-import { SessionDialogs } from "@/features/terminal/SessionDialogs";
-import { TerminalView } from "@/features/terminal/TerminalView";
 import { UnlockScreen } from "@/features/unlock/UnlockScreen";
 import { api } from "@/ipc/api";
 import { hostService } from "@/lib/hostServices";
-import type { SyncState } from "@/ipc/types";
-import { cx } from "@/lib/cx";
+import { useBackendEvent } from "@/ipc/useBackendEvent";
+import { useLazyModule } from "@/lib/lazyModule";
 import { applyZoom } from "@/lib/zoom";
-import { closeSessionTab, openLocalTerminal } from "@/session/connect";
-import { startForwardListeners } from "@/session/forwards";
 import { ClosePrompt, useTrayMenu } from "./ClosePrompt";
 import { ContextMenuHost } from "./ContextMenu";
+import { LoadFailed } from "./LoadFailed";
+import { addLockListener, noteLocked, removeLockListener } from "./boot";
+import { onboarding, workspace } from "./parts";
 import { ResizeHandles } from "./ResizeHandles";
 import { useVaultData } from "./data";
-import { useLaunches } from "./launch";
-import { useShortcuts, type ShortcutAction } from "./shortcuts";
 import { useZoomKeys } from "./zoomKeys";
 import { ZoomHud } from "./ZoomHud";
-import { Sidebar } from "./Sidebar";
-import { StarPrompt } from "./StarPrompt";
 import { TrafficLights } from "./TrafficLights";
-import { useApp, type Page } from "./store";
-import { useTabs } from "./tabs";
-import { TabBar } from "./TitleBar";
-import { useAutoUpdateCheck } from "./update";
-import s from "./App.module.css";
+import { useApp } from "./store";
+import { WindowChrome } from "./WindowChrome";
 
 // Synchronous with the phase change, so no dialog shows above the lock screen for a frame.
 useApp.subscribe((st) => setOverlaysLocked(st.phase === "locked"));
 
+/**
+ * What every phase needs, and the lock screen. The workspace and onboarding load on their own, so
+ * a locked vault shows its lock screen without them.
+ */
 export function App() {
   const phase = useApp((st) => st.phase);
-  const settingsOpen = useApp((st) => st.settingsOpen);
-  const hasSessions = useTabs((st) => st.tabs.length > 0);
   const platform = useApp((st) => st.info.platform);
+  const ws = useLazyModule(workspace, phase === "unlocked");
+  const wizard = useLazyModule(onboarding, phase === "onboarding");
 
   useEffect(() => {
     if (platform === "harmonyos" && phase !== "boot") {
@@ -61,50 +43,11 @@ export function App() {
   useGlobalEvents();
   useWindowChrome();
   useZoomKeys(platform);
-  useAiLifecycle();
-  useActivityPing(phase === "unlocked");
-  useAutoUpdateCheck(phase === "unlocked");
-  useLaunches(phase === "unlocked");
   useTrayMenu();
-  // FWD-05: wired once unlocked, and kept, so a connection lost behind the lock screen still notifies.
-  useEffect(() => {
-    if (phase === "unlocked") startForwardListeners();
-  }, [phase]);
 
   if (phase === "boot") return null;
-  if (phase === "onboarding")
-    return (
-      <>
-        <Onboarding />
-        <ConfirmHost />
-        <ClosePrompt />
-        <ToastHost />
-        <ZoomHud />
-        <ContextMenuHost platform={platform} />
-        <ResizeHandles platform={platform} />
-        <TrafficLights platform={platform} />
-      </>
-    );
-
-  const locked = phase === "locked";
-  return (
+  const overlays = (
     <>
-      {/* SEC-03: sessions stay mounted (and connected) behind the lock screen, but are hidden. */}
-      {(!locked || hasSessions) && (
-        <div
-          className={s.main}
-          aria-hidden={locked}
-          data-locked={locked || undefined}
-          style={locked ? { visibility: "hidden" } : undefined}
-        >
-          <Main />
-        </div>
-      )}
-      {locked && <UnlockScreen />}
-      {!locked && settingsOpen && <SettingsWindow onClose={() => useApp.getState().openSettings(false)} />}
-      {!locked && <SessionDialogs />}
-      <EditDialogs locked={locked} />
-      <EditFilesHost />
       <ConfirmHost />
       <ClosePrompt />
       <ToastHost />
@@ -114,162 +57,91 @@ export function App() {
       <TrafficLights platform={platform} />
     </>
   );
+  if (phase === "onboarding")
+    return (
+      <>
+        {wizard.module ? <wizard.module.Onboarding /> : wizard.failed && <Failed onRetry={wizard.retry} />}
+        {overlays}
+      </>
+    );
+
+  const locked = phase === "locked";
+  const Workspace = ws.module;
+  // Each part keeps its place in the list, so the lock screen stays mounted (and its unlock goes
+  // on) when the workspace's code arrives during an unlock.
+  return (
+    <>
+      {Workspace && <Workspace.WorkspaceMain />}
+      {locked && <UnlockScreen />}
+      {!locked && ws.failed && <Failed onRetry={ws.retry} />}
+      {Workspace && <Workspace.WorkspaceDialogs />}
+      {overlays}
+    </>
+  );
 }
 
-function Main() {
-  const page = useApp((st) => st.page);
-  const platform = useApp((st) => st.info.platform);
-  const aiOpen = useApp((st) => st.prefs.ai_panel_open);
-  const { tabs, active } = useTabs();
-  // Only the terminals stay mounted behind the lock screen; the home page and its dialogs go.
-  const locked = useApp((st) => st.phase === "locked");
-  // The navigation rail, on the home tab only (§9).
-  const rail = active === "home" && !locked;
-
-  const onShortcut = useCallback((action: ShortcutAction) => {
-    const app = useApp.getState();
-    // SEC-03: behind the lock screen the tabs stay as they are.
-    if (app.phase === "locked") return;
-    const tabsState = useTabs.getState();
-    switch (action) {
-      case "search":
-      case "newTab":
-        if (app.page.kind !== "hosts") {
-          app.navigate({ kind: "hosts", group: null });
-          useHostsUi.getState().clearFilters();
-        }
-        tabsState.activate("home");
-        app.focusSearch();
-        break;
-      case "newLocal":
-        void openLocalTerminal();
-        break;
-      case "closeTab":
-        if (tabsState.active !== "home") void closeSessionTab(tabsState.active);
-        break;
-      case "nextTab":
-        tabsState.cycle(1);
-        break;
-      case "prevTab":
-        tabsState.cycle(-1);
-        break;
-      case "settings":
-        app.openSettings(true);
-        break;
-      case "lock":
-        void app.lock();
-        break;
-      case "aiPanel":
-        toggleAiPanel();
-        break;
-    }
-  }, []);
-  useShortcuts(platform, onShortcut);
-
+function Failed({ onRetry }: { onRetry: () => void }) {
   return (
-    <div className={s.window}>
-      <TabBar onNewTab={() => onShortcut("newTab")} onCloseTab={(id) => void closeSessionTab(id)} />
-      <div className={s.workspace}>
-        {/* The rail navigates the home tab, so a session's tab has the window's whole width. */}
-        {rail && <Sidebar />}
-        <div className={cx(s.content, rail && s.contentBeside)}>
-          <div className={s.body}>
-            {rail && (
-              // A new page fades in, keyed so that going from one to another plays it again.
-              <div key={page.kind} className={s.page}>
-                <HomePage page={page} />
-              </div>
-            )}
-            {tabs.map((tab) => (
-              <TerminalView key={tab.id} tab={tab} active={active === tab.id} />
-            ))}
-            {rail && <StarPrompt />}
-          </div>
-          {/* §9: the AI panel shows the active tab's conversation (AI-07). */}
-          {aiOpen && <AiPanel slotId={active} />}
-        </div>
-      </div>
+    <div style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column", background: "var(--win)" }}>
+      <WindowChrome />
+      <LoadFailed onRetry={onRetry} />
     </div>
   );
 }
 
-function HomePage({ page }: { page: Page }) {
-  switch (page.kind) {
-    case "hosts":
-      return <HostsPage group={page.group} />;
-    case "host-edit":
-      return (
-        <HostEditPage
-          key={page.hostId ?? `new:${page.prefill ? JSON.stringify(page.prefill) : ""}${page.draft ? ":draft" : ""}`}
-          hostId={page.hostId}
-          groupId={page.groupId}
-          back={page.back}
-          prefill={page.prefill}
-          draft={page.draft}
-        />
-      );
-    case "telnet-edit":
-      return (
-        <TelnetEditPage
-          key={page.hostId ?? `new-telnet${page.draft ? ":draft" : ""}`}
-          hostId={page.hostId}
-          groupId={page.groupId}
-          back={page.back}
-          draft={page.draft}
-        />
-      );
-    case "keys":
-      return <KeysPage />;
-    case "sync":
-      return <SyncPage />;
-    case "forwards":
-      return <ForwardsPage hostId={page.hostId} />;
-  }
-}
-
-/** Backend → UI events (§10.2) that affect the whole app. */
 function useGlobalEvents() {
-  useEffect(() => {
-    // The state of the last sync status, to tell when a round ends.
-    let lastSync: SyncState | null = null;
-    const subs = [
-      api.listen("vault://locked", ({ reason }) => {
-        // HOST-14: the readings are not kept behind the lock screen.
-        clearReadouts();
-        useApp.setState({ lockReason: reason });
-        useApp.getState().setPhase("locked");
-        useApp.getState().openSettings(false);
-        void useApp.getState().refreshVault();
-      }),
-      api.listen("sync://status", (status) => {
-        useApp.getState().setSync(status);
-        // Pulls may have changed hosts, keys and settings; refresh what the UI shows. A round that
-        // fails after pulling has changed them too.
-        const roundEnded = lastSync === "syncing" && status.state !== "syncing";
-        lastSync = status.state;
-        if ((status.state === "idle" || roundEnded) && useApp.getState().phase === "unlocked") {
-          void useVaultData.getState().reload();
-          useApp.getState().refreshSynced();
-        }
-      }),
-      api.listen("window://zoom", (zoom) => {
-        useApp.setState({ zoom });
-        applyZoom(zoom.zoom);
-      }),
-      api
-        .listen("window://chrome", ({ floating }) => useApp.setState({ floating }))
-        // A chrome change between the boot-time read and this listener would be lost, so
-        // re-read once the listener is registered. Errors are ignored: the next event wins.
-        .then((un) => {
-          void api
-            .window_floating()
-            .then((floating) => useApp.setState({ floating }))
-            .catch(() => {});
-          return un;
-        }),
-    ];
-    return () => subs.forEach((p) => void p.then((un) => un()));
-  }, []);
+  const chromePushed = useRef(false);
+
+  useBackendEvent(
+    "vault://locked",
+    ({ reason }) => {
+      noteLocked();
+      // The readings are not kept behind the lock screen.
+      clearReadouts();
+      useApp.setState({ lockReason: reason });
+      useApp.getState().setPhase("locked");
+      useApp.getState().openSettings(false);
+      void useApp.getState().refreshVault();
+    },
+    { onSubscribed: addLockListener, onUnsubscribed: removeLockListener },
+  );
+
+  // The status says nothing about the items: a round that brings nothing new reads nothing again.
+  useBackendEvent("sync://status", (status) => useApp.getState().setSync(status));
+
+  // A pull or a write here, the assistant's included, which settings panes may show.
+  useBackendEvent("vault://changed", ({ scope }) => {
+    if (useApp.getState().phase !== "unlocked") return;
+    if (scope === "all") void useVaultData.getState().reload();
+    useApp.getState().refreshSynced();
+  });
+
+  useBackendEvent("window://zoom", (zoom) => {
+    useApp.setState({ zoom });
+    applyZoom(zoom.zoom);
+  });
+
+  useBackendEvent(
+    "window://chrome",
+    ({ floating }) => {
+      chromePushed.current = true;
+      useApp.setState({ floating });
+    },
+    {
+      // A chrome change between the boot-time read and this listener would be lost, so
+      // re-read once the listener is registered. Errors are ignored: the next event wins.
+      onSubscribed: (isActive) => {
+        if (useApp.getState().info.platform !== "linux") return;
+        chromePushed.current = false;
+        void api
+          .window_floating()
+          .then((floating) => {
+            if (isActive() && !chromePushed.current) useApp.setState({ floating });
+          })
+          .catch(() => {});
+      },
+    },
+  );
 }
 
 /**
@@ -283,26 +155,4 @@ function useWindowChrome() {
     if (floating) root.dataset.floating = "";
     else delete root.dataset.floating;
   }, [floating]);
-}
-
-/** Feeds the backend's idle auto-lock timer (SEC-02) with user activity, at most every 20 s. */
-function useActivityPing(enabled: boolean) {
-  const last = useRef(0);
-  useEffect(() => {
-    if (!enabled) return;
-    const ping = () => {
-      const now = Date.now();
-      if (now - last.current < 20_000) return;
-      last.current = now;
-      void api.activity_ping().catch(() => {});
-    };
-    window.addEventListener("keydown", ping, true);
-    window.addEventListener("mousedown", ping, true);
-    window.addEventListener("wheel", ping, { capture: true, passive: true });
-    return () => {
-      window.removeEventListener("keydown", ping, true);
-      window.removeEventListener("mousedown", ping, true);
-      window.removeEventListener("wheel", ping, true);
-    };
-  }, [enabled]);
 }

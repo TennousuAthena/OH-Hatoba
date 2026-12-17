@@ -1,9 +1,5 @@
-//! Anthropic Messages stream assembly.
-//!
-//! `raw` is the content block array: each block starts as `content_block_start` sent it and
-//! takes its deltas (`text_delta`, `thinking_delta`, `signature_delta`, `input_json_delta`,
-//! `citations_delta`; unknown deltas are merged field by field), so thinking signatures,
-//! redacted thinking and block types Hatoba does not know come back unchanged on replay.
+//! Unknown deltas are merged field by field, so thinking signatures, redacted thinking and block
+//! types Hatoba does not know come back unchanged on replay.
 //!
 //! Under `display: "updates"` reasoning blocks come back empty, and a `thinking` block with text
 //! right before a tool call is a progress update the model wrote for the user: its text is
@@ -15,16 +11,20 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use super::openai::merge_field;
+use super::request;
 use super::sse::SseEvent;
-use super::{Assembled, Assembler, StreamEvent};
+use super::{
+    Assembled, Assembler, ChatRequest, ProtocolAdapter, RefusalKey, RefusalMemory, StreamEvent,
+    may_refuse_updates, rejects_effort, rejects_only_replayed_raw, rejects_replayed_raw,
+};
 use crate::entry::{Finish, ToolCall, Usage};
 use crate::error::AiError;
 use crate::net::message_of;
+use crate::provider::ProviderConfig;
 
 #[derive(Debug, Default)]
 struct Block {
     value: Map<String, Value>,
-    /// `input_json_delta` fragments of a tool block, parsed at `content_block_stop`.
     partial_json: Option<String>,
     stopped: bool,
 }
@@ -39,8 +39,7 @@ struct UsageCounts {
 }
 
 impl UsageCounts {
-    /// Takes the counts present in a `usage` object (`message_delta` counts are cumulative and
-    /// override `message_start`'s).
+    /// `message_delta` counts are cumulative and override `message_start`'s.
     fn update(&mut self, usage: &Value) {
         for (key, slot) in [
             ("input_tokens", &mut self.input),
@@ -56,13 +55,10 @@ impl UsageCounts {
     }
 }
 
-/// Whether text from block `index` needs a blank line before it: there is text already, and a
-/// block of another kind came between it and this one.
 fn needs_separator(so_far: &str, last: Option<u64>, index: u64) -> bool {
     !so_far.is_empty() && last.is_some_and(|last| last != index && last + 1 != index)
 }
 
-/// Maps `stop_reason`.
 pub(crate) fn finish_of(reason: Option<&str>, has_calls: bool) -> Finish {
     match reason {
         Some("max_tokens" | "model_context_window_exceeded") => Finish::Length,
@@ -72,7 +68,6 @@ pub(crate) fn finish_of(reason: Option<&str>, has_calls: bool) -> Finish {
     }
 }
 
-/// The HTTP status an `error` event's type stands for.
 fn status_of(error_type: &str) -> u16 {
     match error_type {
         "invalid_request_error" => 400,
@@ -95,7 +90,6 @@ fn stream_error(event: &Value) -> AiError {
     }
 }
 
-/// Assembles one Anthropic Messages response.
 #[derive(Debug, Default)]
 pub(crate) struct AnthropicStream {
     blocks: BTreeMap<u64, Block>,
@@ -107,11 +101,7 @@ pub(crate) struct AnthropicStream {
     stop_reason: Option<String>,
     usage: UsageCounts,
     done: bool,
-    /// The request asked for `display: "updates"`, so thinking text right before a tool call is
-    /// a progress update.
     updates: bool,
-    /// Under `display: "updates"`, the text of the latest `thinking` block, until the next block
-    /// starts.
     held: Option<(u64, String)>,
 }
 
@@ -123,8 +113,6 @@ impl AnthropicStream {
         }
     }
 
-    /// Appends the text of a `thinking` block: reasoning, or under `display: "updates"` held
-    /// until the next block shows whether it is a progress update.
     fn push_thinking(
         &mut self,
         index: u64,
@@ -147,8 +135,6 @@ impl AnthropicStream {
         }
     }
 
-    /// Emits the held thinking text: answer text when a tool call follows it, reasoning
-    /// otherwise.
     fn release(&mut self, before_tool: bool, emit: &mut (dyn FnMut(StreamEvent) + Send)) {
         if let Some((index, text)) = self.held.take() {
             if before_tool {
@@ -167,8 +153,7 @@ impl AnthropicStream {
         }
     }
 
-    /// Appends answer text. Adjacent text blocks (as citations produce) join directly; text
-    /// after another kind of block (a tool call, thinking) starts after a blank line.
+    /// Adjacent text blocks (as citations produce) join directly.
     fn push_text(&mut self, index: u64, text: &str, emit: &mut (dyn FnMut(StreamEvent) + Send)) {
         if text.is_empty() {
             return;
@@ -182,7 +167,6 @@ impl AnthropicStream {
         emit(StreamEvent::Text(text.to_owned()));
     }
 
-    /// Appends reasoning, like [`Self::push_text`].
     fn push_reasoning(
         &mut self,
         index: u64,
@@ -471,6 +455,103 @@ impl Assembler for AnthropicStream {
             usage,
             raw,
         })
+    }
+}
+
+static REFUSED_UPDATES: RefusalMemory = RefusalMemory::new();
+
+/// Logs the refusal's status and not the provider's message.
+fn log_retry(err: &AiError, without: &str) {
+    tracing::info!(status = ?err.status(), without, "AI request retried");
+}
+
+pub(super) struct AnthropicAdapter {
+    allow_raw: bool,
+    with_effort: bool,
+    updates_key: RefusalKey,
+    with_updates: bool,
+    /// This request is the retry without progress updates, so a complete answer to it says they
+    /// were what the provider refused. A failure says nothing either way, and they stay off for
+    /// the rest of this call.
+    confirming: bool,
+}
+
+impl AnthropicAdapter {
+    pub(super) fn new(provider: &ProviderConfig, req: &ChatRequest<'_>) -> Self {
+        let updates_key = (provider.base_url.clone(), req.model.id.clone());
+        let with_updates = !REFUSED_UPDATES.refused(&updates_key);
+        Self {
+            allow_raw: true,
+            with_effort: true,
+            updates_key,
+            with_updates,
+            confirming: false,
+        }
+    }
+}
+
+impl ProtocolAdapter for AnthropicAdapter {
+    type Stream = AnthropicStream;
+    const PATH: &'static str = "/v1/messages";
+
+    fn build(&self, _provider: &ProviderConfig, req: &ChatRequest<'_>) -> request::Built {
+        request::anthropic(req, self.allow_raw, self.with_effort, self.with_updates)
+    }
+
+    fn retry(
+        &mut self,
+        built: &request::Built,
+        err: &AiError,
+        on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> bool {
+        self.confirming = false;
+        // Replayed thinking that no longer binds (after the system prompt or the tools changed,
+        // say) is no refusal of the display: rebuilding the entries keeps the progress updates.
+        if built.used_raw && rejects_only_replayed_raw(err) {
+            log_retry(err, "replayed blocks");
+            self.allow_raw = false;
+            return true;
+        }
+        if built.beta.is_some() && may_refuse_updates(err) {
+            log_retry(err, "progress updates");
+            self.with_updates = false;
+            self.confirming = true;
+            return true;
+        }
+        if built.sent_effort && rejects_effort(err) {
+            log_retry(err, "thinking level");
+            self.with_effort = false;
+            if built.effort.is_some() {
+                on_event(StreamEvent::EffortIgnored);
+            }
+            return true;
+        }
+        if built.used_raw && rejects_replayed_raw(err) {
+            log_retry(err, "replayed blocks");
+            self.allow_raw = false;
+            return true;
+        }
+        false
+    }
+
+    fn stream(&self, built: &request::Built) -> Self::Stream {
+        AnthropicStream::new(built.beta.is_some())
+    }
+
+    fn finish_stream(
+        &self,
+        built: &request::Built,
+        result: Result<Assembled, AiError>,
+        _request_id: Option<String>,
+    ) -> Result<Assembled, AiError> {
+        if result.is_ok() {
+            if self.confirming {
+                REFUSED_UPDATES.note_refused(&self.updates_key);
+            } else if built.beta.is_some() {
+                REFUSED_UPDATES.note_accepted(&self.updates_key);
+            }
+        }
+        result
     }
 }
 

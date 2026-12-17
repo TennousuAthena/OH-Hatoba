@@ -5,6 +5,7 @@ import {
   Icon,
   Menu,
   PopupSelect,
+  StatusLine,
   Switch,
   controlStyles,
   toast,
@@ -16,6 +17,7 @@ import { useApp } from "@/app/store";
 import { formatDateTime, formatRelative, useT } from "@/i18n";
 import { api, toAppError } from "@/ipc/api";
 import type { CliActivity, CliCommandView, CloseAction, Language } from "@/ipc/types";
+import { useBackendEvent } from "@/ipc/useBackendEvent";
 import { copyText } from "@/features/keys/clipboard";
 import { cx } from "@/lib/cx";
 import { pickSavePath } from "@/lib/native";
@@ -23,9 +25,7 @@ import { hostCapabilities, hostService } from "@/lib/hostServices";
 import { Pane, Section, SettingRow, usePrefs } from "./shared";
 import s from "./shared.module.css";
 
-/** Seconds between the dashboard's readings (HOST-14). */
 const INTERVALS = [1, 2, 3, 5, 10, 30, 60];
-/** The thresholds offered, in percent; 0 is off. */
 const THRESHOLDS = [0, 70, 75, 80, 85, 90, 95];
 const ALERTS = [
   ["dashboard_cpu_alert", "dashboard.settings.cpuAlert"],
@@ -38,11 +38,6 @@ function withCurrent(choices: number[], current: number): number[] {
   return choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b);
 }
 
-/**
- * Settings → General: the language, reachability dots (HOST-10), the close button (WIN-10), AI
- * notifications (AI-07), the `hatoba` command (HOST-13) and other programs' use of the saved hosts
- * through it (HOST-15), the dashboard (HOST-14), backup (VAULT-07).
- */
 export function GeneralPane() {
   const t = useT();
   const [prefs, setPrefs] = usePrefs();
@@ -165,7 +160,6 @@ export function GeneralPane() {
   );
 }
 
-/** The interface language, a device-local preference. */
 function LanguageRow() {
   const t = useT();
   const [prefs, setPrefs] = usePrefs();
@@ -202,13 +196,10 @@ function LanguageRow() {
   );
 }
 
-/** Installs the repository's `skills/hatoba-cli` for the user's coding agents (HOST-15). */
 const SKILL_INSTALL = "npx skills add scarletkc/Hatoba --skill hatoba-cli -g";
+const SKILL_UPDATE = "npx skills update hatoba-cli -g";
 
-/**
- * HOST-13: the `hatoba` command, and under it HOST-15's switch, the agent skill and what programs did
- * through it. The command lives in the system, so the rows ask the backend for its state.
- */
+/** The command lives in the system, so the rows ask the backend for its state. */
 function CliCommandRows() {
   const t = useT();
   const platform = useApp((a) => a.info.platform);
@@ -248,9 +239,9 @@ function CliCommandRows() {
     }
   };
 
-  const copySkillInstall = async () => {
+  const copySkillCommand = async (command: string) => {
     try {
-      await copyText(SKILL_INSTALL);
+      await copyText(command);
       toast(t("btn.copied"), "success");
     } catch {
       toast(t("err.internal"), "error");
@@ -260,7 +251,7 @@ function CliCommandRows() {
   const hint = (
     <>
       {t("settings.cli.hint")}
-      {/* HOST-15's switch shows only while the command is on, so say what it adds. */}
+      {/* The switch shows only while the command is on, so say what it adds. */}
       {cli && !cli.enabled && (
         <>
           <br />
@@ -306,14 +297,30 @@ function CliCommandRows() {
         <SettingRow
           label={t("settings.cliAccess.skill")}
           hint={
-            <>
-              {t("settings.cliAccess.skill.hint")}
-              <br />
-              <span className={cx(s.command, "selectable")}>{SKILL_INSTALL}</span>
-            </>
+            cli.skill_outdated ? (
+              <span className={s.hintLines}>
+                <StatusLine tone="update">{t("settings.cliAccess.skill.outdated")}</StatusLine>
+                <span>
+                  {t("settings.cliAccess.skill.update")}
+                  <br />
+                  <span className={cx(s.command, "selectable")}>{SKILL_UPDATE}</span>
+                </span>
+              </span>
+            ) : (
+              <>
+                {t("settings.cliAccess.skill.hint")}
+                <br />
+                <span className={cx(s.command, "selectable")}>{SKILL_INSTALL}</span>
+              </>
+            )
           }
         >
-          <Button onClick={() => void copySkillInstall()}>{t("settings.about.copyCommand")}</Button>
+          <Button
+            variant={cli.skill_outdated ? "primary" : undefined}
+            onClick={() => void copySkillCommand(cli.skill_outdated ? SKILL_UPDATE : SKILL_INSTALL)}
+          >
+            {t("settings.about.copyCommand")}
+          </Button>
         </SettingRow>
       )}
       {cli?.enabled && cli.access && <CliActivityList />}
@@ -327,29 +334,32 @@ const ACTIVITY_ICON: Record<CliActivity["kind"], string> = {
   download: "download-simple",
 };
 
-/** HOST-15: what programs did through the command since the unlock, newest first, under **Details**. */
 function CliActivityList() {
   const t = useT();
   const [entries, setEntries] = useState<CliActivity[] | null>(null);
   const [details, setDetails] = useState(false);
 
-  useEffect(() => {
-    let live = true;
-    // Listening first, so no use is missed; an event is newer than the list.
-    let pushed = false;
-    const sub = api.listen("cli://activity", (e) => {
-      pushed = true;
+  const pushed = useRef(false);
+
+  // Listening first, so no use is missed; an event is newer than the list.
+  useBackendEvent(
+    "cli://activity",
+    (e) => {
+      pushed.current = true;
       setEntries(e.entries);
-    });
-    void sub
-      .then(() => api.cli_activity_list())
-      .then((list) => live && !pushed && setEntries(list))
-      .catch(() => {});
-    return () => {
-      live = false;
-      void sub.then((un) => un());
-    };
-  }, []);
+    },
+    {
+      onSubscribed: (isActive) => {
+        pushed.current = false;
+        void api
+          .cli_activity_list()
+          .then((list) => {
+            if (isActive() && !pushed.current) setEntries(list);
+          })
+          .catch(() => {});
+      },
+    },
+  );
 
   const outcome = (a: CliActivity) => {
     if (a.state === "running") return t("settings.cliAccess.running");

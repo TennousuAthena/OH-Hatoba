@@ -1,5 +1,4 @@
-//! Compile-time checks that the public handles can be shared across tasks and threads
-//! (the Tauri shell keeps them in managed state).
+//! The Tauri shell keeps the public handles in managed state.
 
 use hatoba_ssh::{
     ConnectConfig, DynamicForward, FileEntry, ForwardHandle, HostKeyInfo, LocalForward, ParsedKey,
@@ -33,7 +32,6 @@ fn handles_are_send_sync_clone() {
     clone::<ShellEvent>();
 }
 
-/// The futures returned by the public async API must be `Send` so they can be spawned.
 #[test]
 fn futures_are_send() {
     fn assert_send<T: Send>(_: &T) {}
@@ -44,6 +42,7 @@ fn futures_are_send() {
         assert_send(&s.open_stats(std::time::Duration::from_secs(2)));
         assert_send(&s.disconnect());
         assert_send(&s.closed());
+        assert_send(&s.wait_latency_ms());
         assert_send(&s.local_forward(LocalForward {
             bind_address: String::new(),
             bind_port: 0,
@@ -61,6 +60,7 @@ fn futures_are_send() {
             bind_port: 0,
         }));
         assert_send(&sftp.list("/"));
+        assert_send(&sftp.list_with_stat("/"));
         assert_send(&sftp.home());
         assert_send(&sftp.remove_recursive("/x"));
         assert_send(&sftp.download("/a", std::path::Path::new("b"), |_| {}, Default::default()));

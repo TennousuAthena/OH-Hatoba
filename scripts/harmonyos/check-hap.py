@@ -29,9 +29,9 @@ def validate_unsigned(hap: Path, archive: ZipFile):
 
 def check_hap(hap: Path, require_release=False, require_unsigned=False):
     expected = json.loads((ROOT / "platform/harmonyos/AppScope/app.json5").read_text())["app"]
-    upstream = json.loads((ROOT / "platform/harmonyos/upstream.json").read_text())
+    upstream = json.loads((ROOT / "platform/harmonyos/upstream.candidate.json").read_text())
     version = json.loads((ROOT / "package.json").read_text())["version"]
-    assert expected["versionName"] == upstream["version"] == version, "HarmonyOS, upstream baseline and workspace versions differ"
+    assert expected["versionName"] == upstream["version"] == version, "HarmonyOS, upstream candidate and workspace versions differ"
     desktop = ROOT / "apps/desktop/src-tauri"
     product_name = json.loads((desktop / "tauri.conf.json").read_text())["productName"]
     strings = json.loads((ROOT / "platform/harmonyos/AppScope/resources/base/element/string.json").read_text())["string"]

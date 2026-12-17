@@ -1,5 +1,3 @@
-//! Settings → AI (spec §13): what `ai_settings_save` writes to the synced `Settings.ai`.
-
 use hatoba_core::Vault;
 use hatoba_core::model::{
     AI_TEXT_SIZE_MAX, AI_TEXT_SIZE_MIN, AiModelRef as CoreRef, AiProtocol as CoreProtocol,
@@ -7,7 +5,6 @@ use hatoba_core::model::{
     SearchProvider,
 };
 
-use crate::ai::core_effort;
 use crate::dto::{AiModelRef, AiSettingsPatch, Clearable};
 use crate::error::{AppError, AppResult};
 
@@ -18,10 +15,9 @@ pub fn find_search_provider(v: &Vault, id: &str) -> AppResult<SearchProvider> {
         .ok_or_else(|| AppError::not_found("search provider"))
 }
 
-/// The model reference the settings field `field` holds after `patch`, from `current`: one the
-/// user changed must name an existing provider that lists the model, and with `chats` a provider
-/// that chats, not a System One one (AI-47); an unchanged one is kept as it is, even when it
-/// dangles.
+/// A reference the user changed must name an existing provider that lists the model, and
+/// with `chats` a provider that chats, not a System One one; an unchanged one is kept as it
+/// is, even when it dangles.
 fn patched_model(
     v: &Vault,
     field: &str,
@@ -54,12 +50,10 @@ fn patched_model(
     }))
 }
 
-/// Writes the fields `patch` sets over the stored `Settings.ai`, as `settings_save` does for the
-/// terminal, and returns whether that changed them. A reference the user changed must point at an
-/// existing provider and model or search provider; an unchanged one is kept as it is, even when it
-/// dangles (e.g. the item it names has not synced to this device yet). The default model must be
-/// one that chats; the judge of Auto mode (AI-47) may be a model of any provider, a System One one
-/// included.
+/// A reference the user changed must point at an existing provider and model or search
+/// provider; an unchanged one is kept as it is, even when it dangles (e.g. the item it
+/// names has not synced to this device yet). The default model must be one that chats; the
+/// judge of Auto mode may be a model of any provider, a System One one included.
 pub fn save_ai_settings(v: &mut Vault, patch: &AiSettingsPatch) -> AppResult<bool> {
     let mut settings = v.settings();
     let current = &settings.ai;
@@ -104,7 +98,7 @@ pub fn save_ai_settings(v: &mut Vault, patch: &AiSettingsPatch) -> AppResult<boo
         default_effort: match patch.default_effort {
             Clearable::Keep => current.default_effort,
             Clearable::Clear => None,
-            Clearable::Set(effort) => Some(core_effort(effort)),
+            Clearable::Set(effort) => Some(effort.into()),
         },
         search_provider_id,
         native_search: patch.native_search.unwrap_or(current.native_search),

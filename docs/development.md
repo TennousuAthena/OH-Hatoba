@@ -18,7 +18,7 @@ pnpm tauri dev            # Start the desktop app
 pnpm dev                  # Start only the frontend, with a mock backend in the browser
 ```
 
-A release build runs one Hatoba at a time and hands the arguments of a second launch to it ([HOST-13](hatoba-spec.md#82-hosts)). A development build skips this, so it can run beside the installed app, unless `HATOBA_SINGLE_INSTANCE` is set.
+A release build runs one Hatoba at a time and hands the arguments of a second launch to it ([§8.2](hatoba-spec.md#82-hosts)). A development build skips this, so it can run beside the installed app, unless `HATOBA_SINGLE_INSTANCE` is set.
 
 In the browser, `pnpm dev` uses the mock backend in `apps/desktop/src/ipc/mock` with sample data. URL parameters switch demo states, such as `?state=locked` and `?sync=conflict`. The comment on `createMockApi` in `apps/desktop/src/ipc/mock/index.ts` lists most of them, and the AI mocks beside it (`ai.ts`, `aiExtensions.ts`, `aiMemory.ts`) list theirs.
 
@@ -53,7 +53,7 @@ pnpm typecheck && pnpm test           # Frontend type check and unit tests
 node --test "scripts/**/*.test.mjs"   # Release and CI scripts
 ```
 
-[§12 of the architecture and requirements](hatoba-spec.md#12-testing) describes what each suite covers.
+[§12 of the architecture and requirements](hatoba-spec.md#12-testing) lists what is checked by hand before a release.
 
 ### SSH integration tests
 
@@ -173,7 +173,7 @@ The Sync Worker job in CI runs the same check against the base branch, and fails
 
 The AI assistant ships with a built-in `hatoba` skill in [`crates/hatoba-ai/src/skills/builtin/hatoba`](../crates/hatoba-ai/src/skills/builtin/hatoba). Its `SKILL.md` and `references/` files describe the current interface, settings, and features, so the assistant can answer questions about Hatoba, and the [website](#website) publishes them as its docs. A pull request that adds, renames, or removes UI, settings, or a feature that the skill describes updates the skill in the same pull request.
 
-- Each file stays under 15,000 characters, half of `MAX_RESULT_CHARS` in `crates/hatoba-ai/src/tools.rs`, above which `read_skill` shortens a file.
+- Each file stays under 15,000 characters, half of `MAX_RESULT_CHARS` in `crates/hatoba-ai/src/tools/results.rs`, above which `read_skill` shortens a file.
 - Name UI labels in English, copied character for character from the `en` message tables in `apps/desktop/src/i18n/locales`. The other languages go in the label files, not the text.
 - The label files in `references/labels/` give those labels in each other language, by file and `## ` section, so the assistant can quote what the user sees. They are written from `AREAS` in `apps/desktop/src/i18n/hatobaSkillLabels.ts`, which lists the message keys of each section; only messages without a `|` can be listed, and a placeholder such as `{host}` stays in the text. To add a label, add its key there and write the files again (below). A new language gets its files from `LANGUAGE_NAME` in the same file, and each new file goes in `SKILL.md`'s list and in `crates/hatoba-ai/src/skills/builtin.rs`.
 - `{{HATOBA_VERSION}}` in `SKILL.md` is a placeholder that the app replaces with the running version.
@@ -181,7 +181,7 @@ The AI assistant ships with a built-in `hatoba` skill in [`crates/hatoba-ai/src/
 `apps/desktop/src/i18n/hatobaSkill.test.ts` runs with `pnpm test`. It checks the label files against the message tables, the sections they name, the frontmatter, the size limit, and the links between the files. After a label changes, write the label files again:
 
 ```bash
-pnpm --filter @hatoba/desktop exec vitest run -u src/i18n/hatobaSkill.test.ts
+pnpm --filter @hatoba/desktop exec vitest run src/i18n/hatobaSkill.test.ts -u
 ```
 
 ## Keep the coding agents' skill short
@@ -191,6 +191,8 @@ pnpm --filter @hatoba/desktop exec vitest run -u src/i18n/hatobaSkill.test.ts
 - what the help already says;
 - what agents do anyway, such as asking when several hosts fit, or passing a server's message on to the user;
 - general shell knowledge, such as quoting or batch flags. A Hatoba bug that agents trip over is fixed in Hatoba, not worked around in the skill.
+
+Claude Code, Codex, and DeepSeek Harness get the skill as a plugin from `hatoba-agent-plugin` on npm, whose source is [`packaging/agent-plugin`](../packaging/agent-plugin). For Claude Code and Codex it is a plugin with the manifest in `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`, which the marketplaces in the repository's [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json) and [`.agents/plugins/marketplace.json`](../.agents/plugins/marketplace.json) install from npm. For DeepSeek Harness it is a bundle: `dsh.bundle` in its `package.json` names `cordis.patch.yml`, which mounts `index.mjs`, a skill provider for the package's `skills/`, by the package's name. [`scripts/release/agent-plugin.mjs`](../scripts/release/agent-plugin.mjs) writes the package with `skills/hatoba-cli` and the release's version in each manifest, and each stable release publishes it, as [Package managers](releasing.md#package-managers) describes.
 
 ## Website
 

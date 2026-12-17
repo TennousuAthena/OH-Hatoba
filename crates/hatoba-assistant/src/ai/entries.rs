@@ -1,10 +1,8 @@
-//! A conversation's stored entries as the runtime reads and writes them, and its title (AI-23).
-
 use std::collections::HashMap;
 
 use hatoba_ai::entry::{AiEntry, EntryBody, ToolStatus, fix_up_missing_results};
-use hatoba_core::Vault;
 use hatoba_core::model::{AiConversation, Item};
+use hatoba_core::{AiEntriesStamp, Vault};
 use zeroize::Zeroizing;
 
 use super::blocks::leading_blocks;
@@ -13,7 +11,6 @@ use crate::dto::AiEntryView;
 use crate::error::{AppError, AppResult};
 use crate::now_ms;
 
-/// A conversation's stored entries, decoded, oldest first. Unreadable entries are left out.
 pub(super) struct Entries {
     pub(super) ids: Vec<String>,
     pub(super) list: Vec<AiEntry>,
@@ -27,8 +24,6 @@ impl Entries {
         ))
     }
 
-    /// The entries from `entry_id` on, that entry included if it is stored. Earlier entries are
-    /// not read from the store.
     pub(super) fn load_from(v: &Vault, conversation_id: &str, entry_id: &str) -> AppResult<Self> {
         Ok(Self::decode(
             conversation_id,
@@ -36,20 +31,56 @@ impl Entries {
         ))
     }
 
-    /// The entries from `response` on, or all of them before it is known: the checks of an open
-    /// call read only the conversation's newest response and what follows it.
+    pub(super) fn load_after(v: &Vault, conversation_id: &str, entry_id: &str) -> AppResult<Self> {
+        Ok(Self::decode(
+            conversation_id,
+            v.ai_entries_after(conversation_id, entry_id)?,
+        ))
+    }
+
+    /// The checks of an open call read only the conversation's newest response and what follows
+    /// it. Falls back to a full load when `response` was deleted since it was recorded.
     pub(super) fn load_open(
         v: &Vault,
         conversation_id: &str,
         response: Option<&str>,
     ) -> AppResult<Self> {
-        match response {
-            Some(id) => Self::load_from(v, conversation_id, id),
-            None => Self::load(v, conversation_id),
+        if let Some(id) = response {
+            let entries = Self::load_from(v, conversation_id, id)?;
+            if entries
+                .list
+                .iter()
+                .any(|e| matches!(e.body, EntryBody::Assistant(_)))
+            {
+                return Ok(entries);
+            }
+        }
+        Self::load(v, conversation_id)
+    }
+
+    pub(super) fn empty() -> Self {
+        Self {
+            ids: Vec::new(),
+            list: Vec::new(),
         }
     }
 
-    /// The id of the newest response.
+    pub(super) fn push(&mut self, entry_id: String, entry: AiEntry) {
+        self.ids.push(entry_id);
+        self.list.push(entry);
+    }
+
+    pub(super) fn extend(&mut self, other: Self) {
+        self.ids.extend(other.ids);
+        self.list.extend(other.list);
+    }
+
+    pub(super) fn truncate_from(&mut self, entry_id: &str) {
+        let keep = self.ids.partition_point(|id| id.as_str() < entry_id);
+        self.ids.truncate(keep);
+        self.list.truncate(keep);
+    }
+
     pub(super) fn newest_response(&self) -> Option<String> {
         let at = self
             .list
@@ -79,8 +110,6 @@ impl Entries {
         entries
     }
 
-    /// Index of the first entry of the context (AI-21): at or after `context_start`, which
-    /// entry ids order.
     pub(super) fn context_from(&self, context_start: Option<&str>) -> usize {
         context_start.map_or(0, |start| {
             self.ids.partition_point(|id| id.as_str() < start)
@@ -95,7 +124,6 @@ impl Entries {
             .collect()
     }
 
-    /// The results stored after the newest response for its calls `call_ids`, oldest first.
     pub(super) fn newest_results(&self, call_ids: &[String]) -> Vec<AiEntryView> {
         let after = self
             .list
@@ -113,29 +141,76 @@ impl Entries {
     }
 }
 
-/// Stores a result for every stored call that has none (§13.1), a cancelled one unless `known`
-/// has it, and returns them.
+pub(super) struct CachedEntries {
+    pub(super) entries: Entries,
+    pub(super) stamp: AiEntriesStamp,
+}
+
+impl CachedEntries {
+    pub(super) fn load(v: &Vault, conversation_id: &str) -> AppResult<Self> {
+        let entries = Entries::load(v, conversation_id)?;
+        let stamp = v.ai_entries_stamp();
+        Ok(Self { entries, stamp })
+    }
+
+    pub(super) fn from_parts(entries: Entries, stamp: AiEntriesStamp) -> Self {
+        Self { entries, stamp }
+    }
+
+    /// Reuses cached entries when no message part changed, reads only the entries after the last
+    /// one it holds when every change was an append, and reloads whole otherwise.
+    pub(super) fn sync(&mut self, v: &Vault, conversation_id: &str) -> AppResult<()> {
+        let now = v.ai_entries_stamp();
+        if now == self.stamp {
+            return Ok(());
+        }
+        // Past the last entry held rather than the newest header: an entry that was incomplete
+        // or unreadable when the cache was loaded is read again.
+        if now.rewrite_version == self.stamp.rewrite_version
+            && let Some(cursor) = self.entries.ids.last()
+        {
+            let added = Entries::load_after(v, conversation_id, cursor)?;
+            self.entries.extend(added);
+            self.stamp = now;
+            return Ok(());
+        }
+        self.entries = Entries::load(v, conversation_id)?;
+        self.stamp = now;
+        Ok(())
+    }
+
+    pub(super) fn push(&mut self, entry_id: String, entry: AiEntry, stamp: AiEntriesStamp) {
+        self.entries.push(entry_id, entry);
+        self.stamp = stamp;
+    }
+
+    pub(super) fn truncate_from(&mut self, entry_id: &str, stamp: AiEntriesStamp) {
+        self.entries.truncate_from(entry_id);
+        self.stamp = stamp;
+    }
+}
+
 /// `known`: the results of calls that ran when the turn stopped: what a tool that had ended
-/// returned, or a cancelled result that says what the call may have done (a write that may have
-/// changed the file, a command that may still run).
+/// returned, or a cancelled result that says what the call may have done (a write that may
+/// have changed the file, a command that may still run).
 pub(super) fn cancel_open_calls(
     v: &mut Vault,
     conversation_id: &str,
-    entries: &Entries,
+    entries: &mut Entries,
     mut known: HashMap<String, (ToolStatus, String)>,
 ) -> AppResult<Vec<AiEntryView>> {
     let now = now_ms();
-    fix_up_missing_results(&entries.list)
-        .into_iter()
-        .map(|call_id| {
-            let entry = match known.remove(&call_id) {
-                Some((status, content)) => AiEntry::tool(now, call_id, status, content),
-                None => AiEntry::cancelled_result(now, call_id),
-            };
-            let entry_id = append(v, conversation_id, &entry)?;
-            Ok(entry_view(&entry_id, &entry))
-        })
-        .collect()
+    let mut views = Vec::new();
+    for call_id in fix_up_missing_results(&entries.list) {
+        let entry = match known.remove(&call_id) {
+            Some((status, content)) => AiEntry::tool(now, call_id, status, content),
+            None => AiEntry::cancelled_result(now, call_id),
+        };
+        let entry_id = append(v, conversation_id, &entry)?;
+        views.push(entry_view(&entry_id, &entry));
+        entries.push(entry_id, entry);
+    }
+    Ok(views)
 }
 
 pub(super) fn append(v: &mut Vault, conversation_id: &str, entry: &AiEntry) -> AppResult<String> {
@@ -153,9 +228,8 @@ pub fn find_conversation(v: &Vault, id: &str) -> AppResult<AiConversation> {
         .ok_or_else(|| AppError::not_found("conversation"))
 }
 
-/// AI-23: the title starts as the first line of the first message, cut to 60 characters. The
-/// blocks the message starts with (spec §13.3) are skipped, so the title is the first non-empty
-/// line the user typed, or the first attachment's name when nothing was typed (the panel sends
+/// The blocks the message starts with are skipped, so the title is the first non-empty line
+/// the user typed, or the first attachment's name when nothing was typed (the panel sends
 /// nothing without typed text, so that is only a fallback). Hatoba's notes never title it.
 pub(super) fn title_of(text: &str) -> String {
     let (blocks, typed) = leading_blocks(text);

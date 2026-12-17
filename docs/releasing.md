@@ -1,6 +1,6 @@
 # Release Hatoba
 
-A release publishes one commit on `main` as a GitHub Release with the Windows installer, the Linux packages, and an experimental macOS build. The [Release workflow](../.github/workflows/release.yml) builds and signs them, waits for a maintainer to approve, and then tags the commit `vX.Y.Z` and publishes the release, from which installed apps update themselves. The scripts in [`scripts/release`](../scripts/release) prepare the version and run each step of the workflow. Run them from the repository root with Node.js 22 or later.
+A release publishes one commit on `main` as a GitHub Release with the Windows installer, the Linux packages, and the macOS build. The [Release workflow](../.github/workflows/release.yml) builds and signs them, waits for a maintainer to approve, and then tags the commit `vX.Y.Z` and publishes the release, from which installed apps update themselves. The scripts in [`scripts/release`](../scripts/release) prepare the version and run each step of the workflow. Run them from the repository root with Node.js 22 or later.
 
 ## Set up the release environment
 
@@ -32,6 +32,18 @@ Installed apps trust only the public key they were built with.
 - **Lost key or password.** No later release can update the installed apps. Generate a new key pair, replace the secrets and the public key, and say in the next release note that users must download and run that installer by hand once. Later versions update as before.
 - **Exposed key.** Whoever has the key and its password can sign installers that installed apps accept, if they can also get those apps to download them, for example by publishing a release in this repository. Replace the key as for a lost key, so that versions from the next release on reject installers signed with the exposed key.
 
+## Set up Windows code signing
+
+**Build (Windows)** code-signs the installers, their uninstallers, and the programs and plugins in them with a certificate profile in [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/), using `signtool` and Microsoft's Artifact Signing plugin. The job signs in to Azure with its OpenID Connect token from GitHub, so the repository holds no Azure password or key, and Azure accepts the token only from jobs in the `release-signing` environment, which allows only `main`. Do this once, after [Set up update signing](#set-up-update-signing):
+
+1. In Microsoft Entra ID, register an app without a client secret, and give it the **Artifact Signing Certificate Profile Signer** role on the certificate profile.
+2. Add a federated credential to the app with the issuer `https://token.actions.githubusercontent.com`, the audience `api://AzureADTokenExchange`, and the subject `repo:scarletkc@50803289/Hatoba@1409494183:environment:release-signing`. Azure accepts only this exact subject. GitHub writes the owner's and the repository's IDs into it: `gh api repos/scarletkc/Hatoba/actions/oidc/customization/sub` shows the part before `:environment:`.
+3. In the `release-signing` environment, add the secrets `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` with the app's client ID and tenant ID. Add the variables `ARTIFACT_SIGNING_ENDPOINT` with the endpoint of the Artifact Signing account's region, such as `https://eus.codesigning.azure.net`, `ARTIFACT_SIGNING_ACCOUNT` with the account's name, and `ARTIFACT_SIGNING_PROFILE` with the certificate profile's name.
+
+The job stops before compiling while any of the five is missing, and fails when the installer it built isn't signed. CI builds installers without code signing.
+
+Each signature carries a timestamp, so it stays valid after its certificate expires: Artifact Signing issues certificates that last three days. To sign with another Artifact Signing account, set it up as above and replace the five settings. Installed apps check an update only against the update signing key, so another code signing certificate doesn't affect updates.
+
 ## Prepare the version and the release note
 
 The app and the crates share one version. `VERSION_FILES` in [`scripts/release/version.mjs`](../scripts/release/version.mjs) lists the files that record it, and a test in CI fails when they disagree. The sync Worker has a version of its own, which the pull request that changes the Worker raises ([Raise the Worker version](development.md#raise-the-worker-version)), so a release leaves it as it is.
@@ -42,9 +54,9 @@ On a `release/vX.Y.Z` branch from the latest `main`, run:
 node scripts/release/bump.mjs minor --note "Release title"
 ```
 
-The version argument is `patch` (the default), `minor`, `major`, or an explicit version such as `1.2.3` or `v1.3.0-rc.1`. A version is `MAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`, `-beta.N`, or `-rc.N`, and the new version must be greater than the current one. From a prerelease, `patch` moves to its final release. The script also refreshes the snapshot of [models.dev](https://models.dev)'s data that the app uses until it fetches the data itself (`crates/hatoba-ai/src/models/models-dev.json`) with Cargo; when models.dev cannot be reached, it says so and the snapshot stays as it is. Add `--dry-run` to list the files without changing them.
+The version argument is `patch` (the default), `minor`, `major`, or an explicit version such as `1.2.3` or `v1.3.0-rc.1`. A version is `MAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`, `-beta.N`, or `-rc.N`, and the new version must be greater than the current one. From a prerelease, `patch` moves to its final release. When `skills/hatoba-cli` substantively changed since the previous release, the script also updates `metadata.hatoba-version` in `skills/hatoba-cli/SKILL.md` so the app knows installed copies from earlier releases are out of date; otherwise it leaves the skill untouched. The script also refreshes the snapshot of [models.dev](https://models.dev)'s data that the app uses until it fetches the data itself (`crates/hatoba-ai/src/models/models-dev.json`) with Cargo; when models.dev cannot be reached, it says so and the snapshot stays as it is. Add `--dry-run` to list the files without changing them.
 
-`--note` creates `docs/release-notes/X.Y.Z.md` with a `## Release title` heading. Below the heading, write what users get and what they must do, such as redeploying their Worker. A note is optional when an earlier release exists, but a note file must have both the heading and a body.
+`--note` creates `docs/release-notes/X.Y.Z.md` with a `## Release title` heading. Below the heading, write what users get and what they must do, such as redeploying their Worker. A note is optional when an earlier release exists, except when `skills/hatoba-cli` substantively changed since the previous release: then `metadata.hatoba-version` in `skills/hatoba-cli/SKILL.md` must match the release version and the note must explain what agents now do differently and include `npx skills update hatoba-cli -g`, or `node scripts/release/release.mjs check` fails. Every note file must have both the heading and a body.
 
 To release the version that the files already record, such as the first release, skip `bump.mjs` and create the note by hand. Without an earlier release there is no changelog, so the note is required.
 
@@ -59,30 +71,30 @@ Commit the changes, open a pull request titled `chore(release): prepare vX.Y.Z`,
 
 ## Publish
 
-1. The [Start release workflow](../.github/workflows/start-release.yml) runs the Release workflow on `main` when a push to `main` raises the version to one without a release tag. To run it yourself, choose `main` in **Actions → Release → Run workflow**. The workflow releases the release pull request's commit, where `main` got the version it records, or a later commit that changed that version's release note, such as a fix to it (`releaseCommit` in `release.mjs`). It does not release the latest commit: what is merged after them goes into the next release. The installers are built from that commit, and the release tags it.
+1. The [Start release workflow](../.github/workflows/start-release.yml) runs the Release workflow on `main` when a push to `main` raises the version to one without a release tag. To run it yourself, choose `main` in **Actions → Release → Run workflow**. The workflow releases the release pull request's commit, where `main` got the version it records, or a later commit that changed that version's release note, such as a fix to it (`releaseCommit` in [`scripts/release/target.mjs`](../scripts/release/target.mjs)). It does not release the latest commit: what is merged after them goes into the next release. The installers are built from that commit, and the release tags it.
 2. **Preflight** runs the script tests and checks that:
    - the version files agree, and `vX.Y.Z` does not point to another commit
-   - the release note is valid, or an earlier release exists to list changes from
+   - the release note is valid, or no note is required (an earlier release exists and `skills/hatoba-cli` did not substantively change since it); when `skills/hatoba-cli` substantively changed since the previous release, `metadata.hatoba-version` in `skills/hatoba-cli/SKILL.md` must match the release version and the note is required and must include `npx skills update hatoba-cli -g`
    - `plugins.updater.pubkey` in `tauri.conf.json` is a public key
-   - CI passed on the commit, or on an earlier commit that differs from it only in files CI skips (Markdown files and `docs/`) and in the release version. CI on the commit before the release pull request on `main` therefore covers it, unless `bump.mjs` also refreshed the models.dev snapshot. While such a run is still going, Preflight waits up to 40 minutes for it
+   - CI passed on the commit, or on an earlier commit that differs from it only in files CI skips (Markdown files and `docs/`) and in the release version. CI on the commit before the release pull request on `main` therefore covers it, unless `bump.mjs` also refreshed the models.dev snapshot. While such a run is still going, Preflight waits up to 40 minutes for it. A run on `main` passes without repeating the tests that the commit's pull request passed on the same files
    - the `release` environment requires a reviewer, and the `release-signing` environment allows deployments only from `main`
 
    It then writes the release notes to the run summary.
-3. Three jobs build the installers, sign the ones that installed apps update from with the update signing key, and check each signature against the public key in `tauri.conf.json`. Each job uploads its installers and their `.sig` signatures as an artifact. `INSTALLERS` in [`scripts/release/release.mjs`](../scripts/release/release.mjs) names the files.
-   - **Build (Windows)** uploads `Hatoba_X.Y.Z_windows-x64-setup.exe` as the `hatoba-windows` artifact.
+3. Three jobs build the installers, sign the ones that installed apps update from with the update signing key, and check each signature against the public key in `tauri.conf.json`. Each job uploads its installers and their `.sig` signatures as an artifact. `INSTALLERS` in [`scripts/release/installers.mjs`](../scripts/release/installers.mjs) names the files.
+   - **Build (Windows)** code-signs the installers and the programs in them, as [Set up Windows code signing](#set-up-windows-code-signing) describes, and uploads `Hatoba_X.Y.Z_windows-x64-setup.exe` and the [Microsoft Store](#microsoft-store) installer `Hatoba_X.Y.Z_windows-x64-store-setup.exe` as the `hatoba-windows` artifact.
    - **Build (Linux)** builds on Ubuntu 22.04, so that the packages run on systems with glibc 2.35 or later, and uploads `Hatoba_X.Y.Z_linux-x64.deb` and `Hatoba_X.Y.Z_linux-x64.AppImage` as the `hatoba-linux` artifact.
    - **Build (macOS)** builds for Apple Silicon and uploads `Hatoba_X.Y.Z_macos-apple-silicon.dmg`, which people download, and `Hatoba_X.Y.Z_macos-apple-silicon-update.app.tar.gz`, which installed apps update from, as the `hatoba-macos` artifact. The app is ad-hoc signed and not notarized.
 4. **Publish** waits for approval. Read the notes in the run summary, and run the manual checks in [§12 Testing](hatoba-spec.md#12-testing) with the installers from the artifacts. When someone with a Mac can, have them download the `hatoba-macos` artifact and open the DMG before you approve. Approve the deployment to publish, or reject it to stop without publishing.
 
 Publishing writes `SHA256SUMS.txt` with the checksum of each installer and `latest.json`, which tells installed apps the version, the release notes, and where to download the installer for their platform and package type. It then tags the commit `vX.Y.Z` and creates the release **Hatoba vX.Y.Z** with the installers, their signatures, and those two files. A prerelease is marked as a pre-release and never becomes the latest release. Installed apps find the release as soon as it is published, as [Distribution in §11](hatoba-spec.md#11-non-functional-requirements) describes.
 
-Last, the **Site** job runs the [Site workflow](../.github/workflows/site.yml), which rebuilds the website: its download page offers the newest stable release, or the newest prerelease while there is no stable one, and its docs and the demo on its home page become the built-in skill and the frontend as of that release. The workflow opens the demo before it deploys and stops if the demo doesn't reach its first approval card. `INSTALL_STEPS` in `release.mjs` holds the install steps that both the release notes and the download page give; the website's translations of them are in [`apps/site/src/i18n/install.ts`](../apps/site/src/i18n/install.ts), whose test fails until they follow a change to the English.
+Last, the **Site** job runs the [Site workflow](../.github/workflows/site.yml), which rebuilds the website: its download page offers the newest stable release, or the newest prerelease while there is no stable one, and its docs and the demo on its home page become the built-in skill and the frontend as of that release. The workflow opens the demo before it deploys and stops if the demo doesn't reach its first approval card. `INSTALL_STEPS` in [`scripts/release/notes.mjs`](../scripts/release/notes.mjs) holds the install steps that both the release notes and the download page give; the website's translations of them are in [`apps/site/src/i18n/install.ts`](../apps/site/src/i18n/install.ts), whose test fails until they follow a change to the English.
 
-For a stable release, the **winget** and **AUR** jobs then update Hatoba's packages, as [Package managers](#package-managers) describes.
+For a stable release, the **winget**, **AUR**, and **npm** jobs then update Hatoba's packages, as [Package managers](#package-managers) describes.
 
 ## Release notes
 
-`composeNotes` in [`scripts/release/release.mjs`](../scripts/release/release.mjs) builds the release notes from:
+`composeNotes` in [`scripts/release/notes.mjs`](../scripts/release/notes.mjs) builds the release notes from:
 
 1. The note in `docs/release-notes/X.Y.Z.md`, when there is one.
 2. Install instructions for each installer.
@@ -94,23 +106,24 @@ The previous release is the highest `vX.Y.Z` tag that the release commit contain
 
 ## Package managers
 
-Each stable release reaches winget, Scoop, and the AUR once it is published. Prereleases are not submitted.
+Each stable release reaches winget, Scoop, the AUR, and npm once it is published. Prereleases are not submitted.
 
-- **winget.** The **winget** job runs [WinGet Releaser](https://github.com/vedantmgoyal9/winget-releaser), which takes the manifests of the newest `ScarletKc.Hatoba` version in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs), points them at the release's Windows installer, and opens a pull request there from your fork. A winget moderator merges it.
+- **winget.** The **winget** job runs [Komac](https://github.com/russellbanks/Komac), which takes the manifests of the newest `ScarletKc.Hatoba` version in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs), points them at the release's Windows installer, and opens a pull request there from your fork. A winget moderator merges it. The job runs only the Komac release that `KOMAC_VERSION` names, and stops when its download doesn't match `KOMAC_SHA256`. To move to a newer Komac, for example when winget-pkgs asks for a newer manifest version, set `KOMAC_VERSION` to that release and `KOMAC_SHA256` to the checksum of its `x86_64-unknown-linux-gnu.tar.gz` in the release's `SHA256SUMS`.
 - **Scoop.** The `hatoba` manifest in the [Extras bucket](https://github.com/ScoopInstaller/Extras) has `checkver` and `autoupdate`: the bucket's Excavator workflow checks the latest stable release every four hours and updates the manifest's version and hash from `SHA256SUMS.txt`. Nothing runs in this repository.
 - **AUR.** While the repository variable `AUR_PUBLISH` is `true`, the **AUR** job sets `pkgver` in [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) to the release's version, fills in the checksums from the release, builds the package to check it, and pushes it with its `.SRCINFO` to [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin).
+- **npm.** While the repository variable `NPM_PUBLISH` is `true`, the **npm** job writes the coding agents' plugin in [`packaging/agent-plugin`](../packaging/agent-plugin) with the skill and the release's version, using [`scripts/release/agent-plugin.mjs`](../scripts/release/agent-plugin.mjs), and publishes it to npm as [`hatoba-agent-plugin`](https://www.npmjs.com/package/hatoba-agent-plugin), with provenance, unless npm already has that version, for example because it was published by hand. It publishes through trusted publishing, where npm accepts the job's GitHub identity in place of a token, so it runs on Node.js 24, whose npm supports it.
 
-They find the files by their names in the release (`INSTALLERS` in `release.mjs`). Renaming the Windows installer also needs a change to `installers-regex` of the winget job and to the `autoupdate` URL of the Scoop manifest. Renaming the deb package needs a change to the URL in `source` of the PKGBUILD.
+winget, Scoop, and the AUR find the files by their names in the release (`INSTALLERS` in [`scripts/release/installers.mjs`](../scripts/release/installers.mjs)). Renaming the Windows installer also needs a change to the installer URL in the winget job and to the `autoupdate` URL of the Scoop manifest. Renaming the deb package needs a change to the URL in `source` of the PKGBUILD.
 
 ### Set up the package managers
 
-Do this once. Until winget-pkgs has the package, the winget job leaves winget alone with a notice, and until `AUR_PUBLISH` is set, the AUR job is skipped.
+Do this once. Until `AUR_PUBLISH` and `NPM_PUBLISH` are set, the AUR and npm jobs are skipped.
 
 1. In the repository's **Settings → Environments**, create an environment named `packages`. Leave **Required reviewers** off. Under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`.
 2. For winget:
    1. Fork [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) to your account.
-   2. Create a classic personal access token with the `public_repo` and `workflow` scopes, and add it to the `packages` environment as the secret `WINGET_TOKEN`. WinGet Releaser does not support fine-grained tokens, and it needs `workflow` to sync the fork. The token can write to every public repository of its account: to keep it away from yours, fork and create the token on a separate account, and add `fork-user: <that account>` under `with` of the winget job in `release.yml`.
-   3. Submit the first version by hand, because WinGet Releaser only updates a package that winget-pkgs already has. Install [Komac](https://github.com/russellbanks/Komac), save the token with `komac token add`, and run:
+   2. Create a classic personal access token with the `public_repo` and `workflow` scopes, and add it to the `packages` environment as the secret `WINGET_TOKEN`. Komac can't open pull requests in winget-pkgs with a fine-grained token, and it needs `workflow` to sync the fork. The token can write to every public repository of its account: to keep it away from yours, fork and create the token on a separate account. Komac opens the pull requests from the fork of the token's account.
+   3. Submit the first version by hand, because the winget job builds each version from the manifests of the one before. Install [Komac](https://github.com/russellbanks/Komac), save the token with `komac token add`, and run:
 
       ```sh
       komac new ScarletKc.Hatoba --version X.Y.Z --urls https://github.com/scarletkc/Hatoba/releases/download/vX.Y.Z/Hatoba_X.Y.Z_windows-x64-setup.exe --publisher ScarletKc --package-name Hatoba --moniker hatoba --license MIT --submit
@@ -122,13 +135,44 @@ Do this once. Until winget-pkgs has the package, the winget job leaves winget al
    2. Generate an SSH key without a passphrase with `ssh-keygen -t ed25519 -N '' -C hatoba-bin -f <a folder outside the repository>/aur`. Add `aur.pub` under **My Account → SSH Public Key** on the AUR, and add the contents of `aur` to the `packages` environment as the secret `AUR_SSH_PRIVATE_KEY`. The key can push to every package of your AUR account.
    3. Once the account can push to `hatoba-bin`, add the repository variable `AUR_PUBLISH` with the value `true` under **Settings → Secrets and variables → Actions → Variables**.
 4. For Scoop, open a package request issue in [ScoopInstaller/Extras](https://github.com/ScoopInstaller/Extras/issues/new/choose), then a pull request that adds `bucket/hatoba.json` and closes the issue.
+5. For npm:
+   1. Publish the first version by hand, because npm sets up trusted publishing only for a package it already has. With an npm account that has two-factor authentication on, run:
+
+      ```sh
+      node scripts/release/agent-plugin.mjs target/hatoba-agent-plugin
+      cd target/hatoba-agent-plugin
+      npm login
+      npm publish
+      ```
+
+   2. On npmjs.com, in the package's **Settings**, under **Publishing access**, choose **Require two-factor authentication and disallow bypass 2fa tokens**, so that only trusted publishers and maintainers who pass two-factor authentication can publish.
+   3. Add the repository variable `NPM_PUBLISH` with the value `true`, as for `AUR_PUBLISH`.
+   4. At most two days before you approve the first release that publishes the package, add a trusted publisher in the package's **Settings**: choose **GitHub Actions**, and enter `scarletkc`, `Hatoba`, the workflow `release.yml`, and the environment `packages`. Under **Allowed actions**, allow `npm publish`: a new trusted publisher allows only `npm stage publish`, and the npm job runs `npm publish`. npm expires a trusted publisher that hasn't published within two days of being added, and the version published by hand doesn't count; the npm job publishes right after **Publish** is approved, and from then on the trusted publisher doesn't expire. A trusted publisher can't be edited once added; to correct one, or to replace one that expired, delete it and add it again.
 
 ### When a submission fails
 
-- **winget, before its pull request.** When the job stops before it opens a pull request, for example because `WINGET_TOKEN` expired or the fork could not be synced, fix the cause and choose **Re-run failed jobs**.
+- **winget, before its pull request.** When the job stops before it opens a pull request, for example because `WINGET_TOKEN` expired or the fork could not be synced, fix the cause and choose **Re-run failed jobs**. A rerun uses the release commit, so it cannot pick up a new Komac: when the pinned Komac is the cause, for example because its download no longer matches the checksum or winget-pkgs needs a newer version, update the pin on `main` for the next release, and submit this one by running the job's two `komac` commands by hand.
 - **winget, after its pull request.** Once the pull request exists, don't rerun the job: follow the bot's comments on the pull request, and push fixes to its branch in your fork. When an antivirus engine flags the installer, submit it to [Microsoft's file submission](https://www.microsoft.com/wdsi/filesubmission) as a false positive, then ask on the pull request for validation to run again.
 - **AUR.** A rerun uses the release commit, so it cannot pick up a fix to the PKGBUILD. When the test build fails, for example because the package needs a new dependency, fix `packaging/aur/PKGBUILD` on `main`, then push the fixed version by hand: clone `ssh://aur@aur.archlinux.org/hatoba-bin.git`, copy the PKGBUILD in, set `pkgver` (and raise `pkgrel` when the AUR already has that version), run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO`, and commit and push both files. When the push was refused, check the SSH key and the co-maintainer access, then rerun the job.
 - **Scoop.** When the manifest stops updating, fix it with a pull request to the Extras bucket.
+- **npm.** When the job fails, for example because the trusted publisher on npmjs.com names another workflow or environment, doesn't allow `npm publish`, or expired before its first publish, delete the trusted publisher, add it again as in [Set up the package managers](#set-up-the-package-managers), and choose **Re-run failed jobs**.
+
+## Microsoft Store
+
+In Partner Center, Hatoba is an EXE app whose package is the release's `Hatoba_X.Y.Z_windows-x64-store-setup.exe`. **Build (Windows)** bundles it with [`tauri.microsoftstore.conf.json`](../apps/desktop/src-tauri/tauri.microsoftstore.conf.json), so it differs from the other installer in two ways:
+
+- It carries the WebView2 Runtime, because a Store installer may not download anything while it runs.
+- It has no updater signature. Copies installed from the Store update themselves from the other installer, as winget's do.
+
+After each stable release, open Hatoba in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), update it with the new release's Store installer as the package URL, and submit it for certification.
+
+### Set up the Microsoft Store
+
+Do this once, with a Partner Center account whose publisher display name is `ScarletKc`, the `bundle.publisher` in [`tauri.conf.json`](../apps/desktop/src-tauri/tauri.conf.json). [Tauri's Store guide](https://v2.tauri.app/distribute/microsoft-store/) warns that the Store refuses a publisher that matches the product name.
+
+1. Under **Apps and games**, choose **New product**, then **EXE or MSI app**, and reserve the name Hatoba. A name that gets no submission within three months is released.
+2. Make the first submission by hand, because the Store's API can only update a product that has one. Under **Packages**, enter the Store installer of the latest stable release, the architecture x64, the app type EXE, the installer parameters `/S`, and the app's languages. Each later update changes only the package URL.
+3. Under **Properties**, give the privacy policy, [`PRIVACY.md`](../PRIVACY.md) on GitHub. Say in the description and in the submission that Hatoba shows replies from generative AI, as Store policy 11.16 requires.
 
 ## Retry a failed release
 

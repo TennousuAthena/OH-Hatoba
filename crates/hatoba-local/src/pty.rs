@@ -1,14 +1,13 @@
-//! A shell of this computer in a pseudo-terminal (LOCAL-01): ConPTY on Windows, a Unix PTY
-//! elsewhere, through `portable-pty`.
+//! The PTY's reads and writes block, so each runs on a thread of its own: the reader hands
+//! what it reads to a task that batches it as SSH output is batched, every 8 ms or once 32
+//! KB have built up, into a bounded channel. When the WebView falls behind, the channel
+//! fills, the reader waits, and the shell waits on its writes, so about 4 MB is held at
+//! most.
 //!
-//! The PTY's reads and writes block, so each runs on a thread of its own: the reader hands what
-//! it reads to a task that batches it as SSH output is batched (§10.3), every 8 ms or once 32 KB
-//! have built up, into a bounded channel. When the WebView falls behind, the channel fills, the
-//! reader waits, and the shell waits on its writes, so about 4 MB is held at most.
-//!
-//! The tab ends when the shell does. A process the shell left in the background can hold the PTY
-//! open, and ConPTY keeps its output open until the pseudo-console is closed, so once the shell
-//! has exited, what it printed last is read for a moment and the PTY is closed then.
+//! The tab ends when the shell does. A process the shell left in the background can hold
+//! the PTY open, and ConPTY keeps its output open until the pseudo-console is closed, so
+//! once the shell has exited, what it printed last is read for a moment and the PTY is
+//! closed then.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -23,16 +22,11 @@ use tokio::time::Instant;
 use crate::error::LocalError;
 use crate::shells::Shell;
 
-/// Output is sent at most this often while it keeps coming, as for an SSH shell.
 const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
-/// … or as soon as this much has built up.
 const FLUSH_BYTES: usize = 32 * 1024;
-/// Batches in flight to the WebView: about 4 MB before the shell waits.
 const EVENT_CAPACITY: usize = 128;
-/// How long what the shell printed last is still read after it exited.
 const EXIT_DRAIN: Duration = Duration::from_millis(300);
 
-/// A terminal size in character cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PtySize {
     pub cols: u16,
@@ -50,18 +44,17 @@ impl From<PtySize> for portable_pty::PtySize {
     }
 }
 
-/// What a local terminal sends.
 #[derive(Debug)]
 pub enum PtyEvent {
-    /// Output, in order.
     Data(Bytes),
-    /// The shell ended, with its exit status when known. Always the last event.
-    Exited { exit_status: Option<u32> },
+    /// Always the last event.
+    Exited {
+        exit_status: Option<u32>,
+    },
 }
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
-/// A running shell in a PTY. Dropping it, or [`close`](Self::close), ends the shell.
 pub struct LocalPty {
     master: Master,
     input: std::sync::mpsc::Sender<Vec<u8>>,
@@ -69,8 +62,6 @@ pub struct LocalPty {
 }
 
 impl LocalPty {
-    /// Starts `shell` in a new PTY of `size`, in `cwd`, with `env` added to Hatoba's own
-    /// environment, and returns the terminal and its events.
     pub fn spawn(
         shell: &Shell,
         size: PtySize,
@@ -127,7 +118,6 @@ impl LocalPty {
         ))
     }
 
-    /// Sends input to the shell, in order with earlier input.
     pub fn write(&self, data: Vec<u8>) -> Result<(), LocalError> {
         if data.is_empty() {
             return Ok(());
@@ -135,7 +125,6 @@ impl LocalPty {
         self.input.send(data).map_err(|_| LocalError::Closed)
     }
 
-    /// Tells the shell the terminal's new size.
     pub fn resize(&self, size: PtySize) {
         let master = self.master.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(master) = master.as_ref()
@@ -207,8 +196,6 @@ fn write_loop(mut writer: Box<dyn Write + Send>, input: &std::sync::mpsc::Receiv
     }
 }
 
-/// Batches the reader's output into events until the shell has exited and its last output is
-/// read, then closes the PTY and sends [`PtyEvent::Exited`].
 async fn pump(
     mut raw: mpsc::Receiver<Bytes>,
     mut exit: oneshot::Receiver<Option<u32>>,
@@ -228,7 +215,7 @@ async fn pump(
                 Some(chunk) => {
                     pending.extend_from_slice(&chunk);
                     if flush_at.is_none() || pending.len() >= FLUSH_BYTES {
-                        if !send_pending(&mut pending, &events).await {
+                        if !send_draining(&mut pending, &events, &mut drain_until).await {
                             return;
                         }
                         flush_at = Some(Instant::now() + FLUSH_INTERVAL);
@@ -254,7 +241,7 @@ async fn pump(
                 if pending.is_empty() {
                     flush_at = None;
                 } else {
-                    if !send_pending(&mut pending, &events).await {
+                    if !send_draining(&mut pending, &events, &mut drain_until).await {
                         return;
                     }
                     flush_at = Some(Instant::now() + FLUSH_INTERVAL);
@@ -279,7 +266,22 @@ async fn pump(
         .await;
 }
 
-/// Sends what has built up, at most [`FLUSH_BYTES`] an event. `false` once nobody listens.
+/// [`send_pending`] while the shell's last output is awaited. The time the consumer took to make
+/// room is not time the shell had to write it, so that wait is as much longer: a tab that has
+/// fallen behind still gets the output from before the exit.
+async fn send_draining(
+    pending: &mut BytesMut,
+    events: &mpsc::Sender<PtyEvent>,
+    drain_until: &mut Option<Instant>,
+) -> bool {
+    let started = Instant::now();
+    let sent = send_pending(pending, events).await;
+    if let Some(until) = drain_until {
+        *until += started.elapsed();
+    }
+    sent
+}
+
 async fn send_pending(pending: &mut BytesMut, events: &mpsc::Sender<PtyEvent>) -> bool {
     while !pending.is_empty() {
         let n = pending.len().min(FLUSH_BYTES);
@@ -305,6 +307,35 @@ mod tests {
 
     fn size() -> PtySize {
         PtySize { cols: 80, rows: 24 }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn output_from_before_the_exit_reaches_a_tab_that_fell_behind() {
+        // More than the event queue holds, so the pump has to wait for the tab.
+        const CHUNKS: usize = EVENT_CAPACITY + 64;
+        let (raw_tx, raw_rx) = mpsc::channel::<Bytes>(32);
+        let (exit_tx, exit_rx) = oneshot::channel();
+        let (events_tx, mut events) = mpsc::channel(EVENT_CAPACITY);
+        let pump = tokio::spawn(pump(raw_rx, exit_rx, events_tx, Master::default()));
+        let shell = tokio::spawn(async move {
+            for _ in 0..CHUNKS {
+                let _ = raw_tx.send(Bytes::from(vec![b'x'; FLUSH_BYTES])).await;
+            }
+        });
+        exit_tx.send(Some(3)).unwrap();
+        // The tab takes nothing for longer than the pump waits for a shell's last output.
+        tokio::time::sleep(EXIT_DRAIN * 3).await;
+        let mut bytes = 0;
+        let exit_status = loop {
+            match events.recv().await.unwrap() {
+                PtyEvent::Data(chunk) => bytes += chunk.len(),
+                PtyEvent::Exited { exit_status } => break exit_status,
+            }
+        };
+        assert_eq!(bytes, CHUNKS * FLUSH_BYTES);
+        assert_eq!(exit_status, Some(3));
+        shell.await.unwrap();
+        pump.await.unwrap();
     }
 
     async fn output_until(
@@ -338,6 +369,20 @@ mod tests {
         }
     }
 
+    /// sh's prompt in these tests: as root it would be `# `, and a user's `PS1`, or a file their
+    /// `ENV` names, could make it anything.
+    const PROMPT: &str = "hatoba> ";
+
+    fn prompt_env() -> [(String, String); 2] {
+        [("PS1".into(), PROMPT.into()), ("ENV".into(), String::new())]
+    }
+
+    /// macOS's sh can drop what is typed while it starts, so tests type after its prompt.
+    #[cfg(not(windows))]
+    async fn wait_for_prompt(events: &mut mpsc::Receiver<PtyEvent>) {
+        output_until(events, PROMPT).await;
+    }
+
     fn test_shell() -> Shell {
         #[cfg(windows)]
         {
@@ -362,19 +407,28 @@ mod tests {
     async fn runs_input_and_reports_the_exit_status() {
         let shell = test_shell();
         let (pty, mut events) =
-            LocalPty::spawn(&shell, size(), &[], std::env::temp_dir().parent()).unwrap();
+            LocalPty::spawn(&shell, size(), &prompt_env(), std::env::temp_dir().parent()).unwrap();
         pty.resize(PtySize {
             cols: 100,
             rows: 30,
         });
         // ConPTY asks where the cursor is before it starts the shell, and xterm.js answers; so
-        // does the test, which any shell takes as input it ignores.
-        pty.write(b"[1;1R".to_vec()).unwrap();
-        pty.write(b"echo hatoba-ok-$((40+2))%PROMPT:~0,0%\r".to_vec())
+        // does the test. sh would read the answer as the start of the command.
+        #[cfg(windows)]
+        pty.write(b"\x1b[1;1R".to_vec()).unwrap();
+        #[cfg(not(windows))]
+        wait_for_prompt(&mut events).await;
+        pty.write(b"echo hatoba-ok%PROMPT:~0,0%-$((40+2))\r".to_vec())
             .unwrap();
-        // sh expands $((…)), cmd the empty substring; either prints a line only the command could.
-        let (text, _) = output_until(&mut events, "hatoba-ok-").await;
-        assert!(text.contains("hatoba-ok-"), "{text}");
+        // cmd drops the empty substring and sh works out $((…)), so only the command's output
+        // has this, not the echo of what was typed.
+        let printed = if cfg!(windows) {
+            "hatoba-ok-$((40+2))"
+        } else {
+            "hatoba-ok%PROMPT:~0,0%-42"
+        };
+        let (text, _) = output_until(&mut events, printed).await;
+        assert!(text.contains(printed), "{text}");
         pty.write(b"exit 3\r".to_vec()).unwrap();
         let (_, exited) = output_until(&mut events, "").await;
         assert_eq!(exited, Some(Some(3)));
@@ -383,12 +437,13 @@ mod tests {
     #[tokio::test]
     async fn close_ends_the_shell() {
         let shell = test_shell();
-        let (pty, mut events) = LocalPty::spawn(&shell, size(), &[], None).unwrap();
+        let (pty, mut events) = LocalPty::spawn(&shell, size(), &prompt_env(), None).unwrap();
         // macOS's sh can outlive a hangup that comes while it is still starting, and a tab is
         // closed once its shell runs, so the test waits until sh has run a command. Only the
         // command's output, not its echo, has `hatoba-42`.
         #[cfg(not(windows))]
         {
+            wait_for_prompt(&mut events).await;
             pty.write(b"echo hatoba-$((40+2))\r".to_vec()).unwrap();
             output_until(&mut events, "hatoba-42").await;
         }

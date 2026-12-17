@@ -3,8 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PackageManager } from "@/ipc/types";
 
-// No Tauri here, so the pane talks to the mock backend. The app store follows the system theme
-// from its first import; jsdom has no matchMedia.
+// The app store follows the system theme from its first import; jsdom has no matchMedia.
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
 const { useApp } = await import("@/app/store");
@@ -18,9 +17,9 @@ let unmount: (() => void) | null = null;
 afterEach(() => {
   act(() => unmount?.());
   unmount = null;
+  useUpdate.setState({ install: null });
 });
 
-/** The About pane after a check found v0.2.0, in a copy that `manager` installed. */
 function open(manager: PackageManager | null) {
   useApp.setState((st) => ({ info: { ...st.info, package_manager: manager } }));
   useUpdate.setState({
@@ -72,5 +71,29 @@ describe("AboutPane", () => {
     expect(buttons(host)).not.toContain(t("settings.about.install"));
     expect(buttons(host)).not.toContain(t("settings.about.copyCommand"));
     expect(autoSwitch(host)).toBeNull();
+  });
+
+  it("moves the update progress bar with translateX for determinate downloads and leaves indeterminate animated by CSS", () => {
+    const host = open(null);
+
+    act(() => useUpdate.setState({ install: { kind: "starting" } }));
+    let bar = host.querySelector<HTMLElement>('[role="progressbar"]');
+    let fill = bar?.firstElementChild as HTMLElement | null;
+    expect(bar?.getAttribute("aria-valuenow")).toBeNull();
+    expect(fill?.style.transform).toBe("");
+    expect(fill?.style.width).toBe("");
+
+    act(() => useUpdate.setState({ install: { kind: "downloading", downloaded: 40, total: 100 } }));
+    bar = host.querySelector<HTMLElement>('[role="progressbar"]');
+    fill = bar?.firstElementChild as HTMLElement | null;
+    expect(bar?.getAttribute("aria-valuenow")).toBe("40");
+    expect(fill?.style.transform).toBe("translateX(-60%)");
+    expect(fill?.style.width).toBe("");
+
+    act(() => useUpdate.setState({ install: { kind: "installing" } }));
+    bar = host.querySelector<HTMLElement>('[role="progressbar"]');
+    fill = bar?.firstElementChild as HTMLElement | null;
+    expect(bar?.getAttribute("aria-valuenow")).toBe("100");
+    expect(fill?.style.transform).toBe("translateX(0%)");
   });
 });

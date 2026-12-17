@@ -147,10 +147,10 @@ if args.app:
 if report is None or not rendered or not business:
     raise RuntimeError("Did not observe both the native report and Web rendering confirmation; device validation failed")
 assert not diagnostic_failed and not console_error, "Current diagnostic run reported an error"
-baseline = json.loads((ROOT / "platform/harmonyos/upstream.json").read_text())
-assert report["host_protocol"] == baseline["hostProtocol"], "Host protocol mismatch"
-assert report["upstream_commit"] == baseline["commit"], "Installed app is not the recorded upstream baseline"
-assert report["upstream_version"] == baseline["version"], "Installed version mismatch"
+candidate = json.loads((ROOT / "platform/harmonyos/upstream.candidate.json").read_text())
+assert report["host_protocol"] == candidate["hostProtocol"], "Host protocol mismatch"
+assert report["upstream_commit"] == candidate["commit"], "Installed app is not the selected upstream candidate"
+assert report["upstream_version"] == candidate["version"], "Installed version mismatch"
 assert (report["target_os"], report["target_env"], report["architecture"]) == ("linux", "ohos", "aarch64"), "This is not the OHOS ARM64 native host"
 expected_checks = {"random_aead_and_tamper_rejection", "sqlite_schema", "ssh_ed25519_roundtrip", "tokio_runtime", "ai_provider_url_validation"}
 assert {check["name"] for check in report["checks"]} == expected_checks, "Probe checks changed; review the validation script"
@@ -182,9 +182,9 @@ if args.network:
     evidence["webSshTerminalTransport"] = web_terminal
     evidence["webTelnetTerminalTransport"] = web_telnet
     evidence["webFlowControlBudgetRecovered"] = flow_control
-    evidence["terminalBytesPerProtocol"] = 8 * 96 * 1024
+    evidence["terminalBytesPerProtocol"] = 24 * 96 * 1024
     evidence["webAiAssistantLifecycle"] = ai_lifecycle
-    evidence["scope"] = "Real OHOS native TLS trust/rejection, SSH authentication/host-key rejection/exec/PTY binary Unicode/resize, SFTP upload/download through descriptor grants with byte comparison and cancellation, local/remote/dynamic forwards, AI streaming and cancellation, HTTP MCP, OAuth PKCE/state callback and cancellation, descriptor-based config/skill imports and grant revocation, Web SSH/Telnet each transfer 768 KiB through xterm with consumption ACK/budget recovery/resize/close, typed-facade AI assistant send/Unicode stream/persistence/stop/cleanup, plus shared business IPC smoke including Telnet hosts and command history. Controlled generated-data fixtures; does not validate actual picker interaction, UI/IME, external account sign-in, or lifecycle recovery."
+    evidence["scope"] = "Real OHOS native TLS trust/rejection, SSH authentication/host-key rejection/exec/PTY binary Unicode/resize, SFTP upload/download through descriptor grants with byte comparison and cancellation, local/remote/dynamic forwards, AI streaming and cancellation, HTTP MCP, OAuth PKCE/state callback and cancellation, descriptor-based config/skill imports and grant revocation, Web SSH/Telnet each transfer 2304 KiB through xterm with consumption ACK/budget recovery/resize/close, typed-facade AI assistant send/Unicode stream/persistence/stop/cleanup, plus shared business IPC smoke including Telnet hosts and command history. Controlled generated-data fixtures; does not validate actual picker interaction, UI/IME, external account sign-in, or lifecycle recovery."
 if artifact:
     evidence["installedArtifact"] = artifact
 encoded = json.dumps(evidence, ensure_ascii=False, indent=2) + "\n"

@@ -88,7 +88,7 @@ export const zh: Messages = {
   },
   cta: {
     title: "开始使用 Hatoba",
-    body: "免费开源，支持 Windows 10 和 11、x86_64 架构的 Linux，以及搭载 Apple 芯片的 Mac（实验性）。",
+    body: "免费开源，支持 Windows 10 和 11、x86_64 架构的 Linux，以及搭载 Apple 芯片的 Mac。",
   },
   footer: {
     releases: "版本发布",
@@ -109,7 +109,7 @@ export const zh: Messages = {
       windows: "Windows 10 或 11（x64）。",
       linux:
         "x86_64。同步把凭据保存在 Secret Service 中，因此需要 GNOME Keyring、KWallet 或其他 Secret Service 提供程序。",
-      macos: "Apple 芯片，macOS 13 或更高版本。此版本为实验性版本。",
+      macos: "Apple 芯片，macOS 13 或更高版本。",
     },
     files: {
       nsis: "安装程序（.exe）",
@@ -121,9 +121,9 @@ export const zh: Messages = {
     install: "安装",
     packageManager: "使用包管理器",
     packages: {
-      windows: "从 [Scoop](https://scoop.sh) 的 Extras bucket 安装 Hatoba，之后用 `scoop update hatoba` 更新：",
-      linux:
-        "在 Arch Linux 及其衍生发行版上，用 yay 等 AUR 助手从 AUR 安装 [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin)，之后它会随系统一起更新：",
+      winget: "用 [winget](https://learn.microsoft.com/windows/package-manager/winget/) 安装 Hatoba：",
+      scoop: "也可以从 [Scoop](https://scoop.sh) 的 Extras bucket 安装，之后用 `scoop update hatoba` 更新：",
+      aur: "在 Arch Linux 及其衍生发行版上，用 yay 等 AUR 助手从 AUR 安装 [`hatoba-bin`](https://aur.archlinux.org/packages/hatoba-bin)，之后它会随系统一起更新：",
     },
     sha256: "SHA-256",
     copy: "复制",

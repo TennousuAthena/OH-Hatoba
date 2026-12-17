@@ -1,71 +1,56 @@
-//! MCP servers in the shell (spec §13.9): what each server is on this device, its live
-//! connection, and the tools a request offers the model.
+//! The device state is stored in the vault's device-local meta, readable while locked. A
+//! server with no entry is enabled iff it uses `http`, so a `stdio` server that arrives
+//! from another device stays off until the user turns it on here. What this device chose
+//! for a server while it used `http` does not hold once another device makes it a `stdio`
+//! server; a changed command line of a `stdio` server keeps the choice.
 //!
-//! - [`DeviceState`]: whether a server is enabled on this device and what it always allows
-//!   (AI-29, AI-31), stored in the vault's device-local meta, readable while locked. A server
-//!   with no entry is enabled iff it uses `http`, so a `stdio` server that arrives from another
-//!   device stays off until the user turns it on here. What this device chose for a server while
-//!   it used `http` does not hold once another device makes it a `stdio` server; a changed
-//!   command line of a `stdio` server keeps the choice.
-//! - [`McpManager`]: one entry per server started since unlock. A server starts when a request
-//!   needs its tools ([`McpManager::offer`]), when the panel's `/` or `@` menu opens
-//!   ([`McpManager::warm`]), or when the user starts it. It lists its tools, prompts and resources
-//!   once, its tools again before the next request after `tools/list_changed`, and its prompts
-//!   and resources again when a menu opens after their `list_changed`. Its state
-//!   (`stopped | starting | running | failed`, the error and the stderr tail) lives in memory
-//!   and goes to the WebView as `ai://mcp-status` on every change. Locking the vault and quitting
-//!   stop every server; a server whose configuration changed restarts.
-//! - [`Offer`]: the MCP tools one request offered, with the names the model sees (AI-30). A
-//!   conversation keeps the offer of its latest request, or of its latest `search_tools` call
-//!   (AI-45), so a call maps back to the server and tool that request or search named.
+//! A conversation keeps the offer of its latest request, or of its latest `search_tools`
+//! call, so a call maps back to the server and tool that request or search named.
 //!
-//! Locks: the vault mutex comes before the manager's own locks, never after; the servers map
-//! before a server's state, and one server's state at a time. Status events read the device
-//! state from the vault, so they are sent only without the vault guard.
+//! Locks: the vault mutex comes before the manager's own locks, never after; the servers
+//! map before a server's state, and one server's state at a time. Status events read the
+//! device state from the vault, so they are sent only without the vault guard.
 //!
-//! SEC-04: logs carry server ids, states, counts and error kinds; never environment or header
+//! Logs carry server ids, states, counts and error kinds; never environment or header
 //! values, tool arguments or results, a server's own messages, or its stderr.
 
-use std::collections::{BTreeMap, HashMap};
+mod device;
+mod offer;
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub use device::{
+    DeviceServer, DeviceState, config_view, core_transport, error_kind, find_server, proxy_info,
+    server_exists, server_gone, set_always_allow, set_enabled, tool_info, transport_config,
+    transport_view, with_default_path,
+};
+#[cfg(test)]
+use offer::MAX_FETCH_BYTES;
+use offer::{FETCH_TIMEOUT, Wanted, fits_message, list_extras, prompt_view, resource_view};
+pub use offer::{Offer, OfferedTool, tool_view};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use futures::future::join_all;
-use hatoba_ai::chat::ToolDef;
 use hatoba_ai::entry::ToolStatus;
-use hatoba_ai::mcp::deferred::ListedTool;
 use hatoba_ai::mcp::{
-    self, McpConnection, McpError, McpPrompt, McpResource, McpTool, McpTransportConfig, StderrTail,
+    McpConnection, McpError, McpPrompt, McpResource, McpTool, McpTransportConfig, StderrTail,
 };
-use hatoba_ai::provider::Protocol;
 use hatoba_ai::tools;
 use hatoba_core::Vault;
-use hatoba_core::model::{Item, McpServer, McpTransport};
+use hatoba_core::model::Item;
 use hatoba_core::sync::SharedVault;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::dto::{
-    AiTurnContext, McpPromptArgumentView, McpPromptView, McpProxyInfo, McpResourceView,
-    McpServerState, McpServerStatus, McpToolAnnotations, McpToolInfo, McpToolView,
-    McpTransportView,
-};
-use crate::error::{AppError, AppResult};
+use crate::dto::{AiTurnContext, McpServerState, McpServerStatus};
 use crate::http::Http;
 
-/// How long a server gets to start and answer `initialize` (and each `tools/list` page). Long
-/// enough for `npx -y` to download a package the first time.
+/// Long enough for `npx -y` to download a package the first time.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long one tool call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long getting a prompt or reading a resource for the panel's menus may take (AI-50, AI-51).
-const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most text a prompt or resource attaches: what a whole message may attach (AI-35,
-/// `MESSAGE_MAX_BYTES` in `attachments.ts`). A larger one is refused here rather than sent to the
-/// WebView to be refused there.
-const MAX_FETCH_BYTES: usize = 512 * 1024;
 /// How long stopping every server waits for the starts in flight to end (their children are
 /// killed as soon as they see the stop).
 const START_STOP_WAIT: Duration = Duration::from_secs(5);
@@ -74,8 +59,8 @@ fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs a task on the async runtime: the current one when there is one (commands, turns,
-/// tests), the app's otherwise ([`crate::runtime`]).
+/// The current runtime when there is one (commands, turns, tests), the app's otherwise
+/// ([`crate::runtime`]).
 fn spawn(task: impl Future<Output = ()> + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => {
@@ -87,442 +72,10 @@ fn spawn(task: impl Future<Output = ()> + Send + 'static) {
     }
 }
 
-// ───────────────────────── device-local state ─────────────────────────
-
-/// What this device keeps about each MCP server (AI-29, AI-31). Holds no secret.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceState {
-    #[serde(default)]
-    servers: BTreeMap<String, DeviceServer>,
-}
-
-/// One server on this device.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DeviceServer {
-    /// `None` until this device chose: the server is then enabled iff it uses `http` (AI-29).
-    pub enabled: Option<bool>,
-    /// Every tool of the server runs without asking in manual mode.
-    pub always_allow: bool,
-    /// These tools (the server's own names) run without asking in manual mode.
-    pub always_allow_tools: Vec<String>,
-    /// This entry was chosen while the server used `stdio`.
-    pub stdio: bool,
-}
-
-impl DeviceState {
-    /// The stored state; an unreadable one counts as empty. While unlocked, the entry of a
-    /// `stdio` server that was chosen while the server used `http` counts as absent, so the
-    /// server is off here, with no Always allow, until the user turns it on here (AI-29).
-    pub fn load(v: &Vault) -> Self {
-        let mut state = match v.mcp_device_state() {
-            Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_else(|_| {
-                tracing::warn!("the MCP device state is unreadable; starting from defaults");
-                Self::default()
-            }),
-            Ok(None) => Self::default(),
-            Err(_) => {
-                tracing::warn!("could not read the MCP device state");
-                Self::default()
-            }
-        };
-        for (id, server) in v.mcp_servers() {
-            if matches!(server.transport, McpTransport::Stdio { .. })
-                && state.servers.get(&id).is_some_and(|s| !s.stdio)
-            {
-                state.servers.remove(&id);
-            }
-        }
-        state
-    }
-
-    pub fn save(&self, v: &mut Vault) -> AppResult<()> {
-        let json = serde_json::to_string(self)
-            .map_err(|_| AppError::internal("could not encode the MCP device state"))?;
-        Ok(v.set_mcp_device_state(&json)?)
-    }
-
-    /// The entry of a server, or the defaults.
-    pub fn server(&self, id: &str) -> DeviceServer {
-        self.servers.get(id).cloned().unwrap_or_default()
-    }
-
-    /// The entry of a server, to change: what it holds is chosen for `transport`.
-    pub fn server_mut(&mut self, id: &str, transport: &McpTransport) -> &mut DeviceServer {
-        let here = self.servers.entry(id.to_owned()).or_default();
-        here.stdio = matches!(transport, McpTransport::Stdio { .. });
-        here
-    }
-
-    /// Keeps the entry of a server that is edited on this device, chosen for its new transport:
-    /// the user typed it here (AI-29).
-    pub fn edited(&mut self, id: &str, transport: &McpTransport) {
-        if self.servers.contains_key(id) {
-            self.server_mut(id, transport);
-        }
-    }
-
-    pub fn remove(&mut self, id: &str) {
-        self.servers.remove(id);
-    }
-
-    /// Whether the server is enabled on this device (AI-29).
-    pub fn enabled(&self, id: &str, transport: &McpTransport) -> bool {
-        if matches!(transport, McpTransport::Stdio { .. }) && !cfg!(feature = "local-processes") {
-            return false;
-        }
-        self.servers
-            .get(id)
-            .and_then(|s| s.enabled)
-            .unwrap_or(matches!(transport, McpTransport::Http { .. }))
-    }
-
-    /// Whether `tool` of the server runs without asking in manual mode (AI-31).
-    pub fn allows(&self, id: &str, tool: &str) -> bool {
-        self.servers
-            .get(id)
-            .is_some_and(|s| s.always_allow || s.always_allow_tools.iter().any(|t| t == tool))
-    }
-}
-
-// ───────────────────────── conversions ─────────────────────────
-
-/// What [`McpConnection::connect`] needs from a stored server.
-pub fn transport_config(t: &McpTransport) -> McpTransportConfig {
-    match t {
-        McpTransport::Stdio { command, args, env } => McpTransportConfig::Stdio {
-            command: command.clone(),
-            args: args.clone(),
-            env: env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        },
-        McpTransport::Http { url, headers } => McpTransportConfig::Http {
-            url: url.clone(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        },
-    }
-}
-
-/// A `stdio` server's configuration with `path` as its `PATH`, unless the server sets its own.
-/// The server is looked up on it and started with it. `http` servers and `None` change nothing.
-pub fn with_default_path(
-    config: McpTransportConfig,
-    path: Option<&std::ffi::OsStr>,
-) -> McpTransportConfig {
-    match (config, path) {
-        (
-            McpTransportConfig::Stdio {
-                command,
-                args,
-                mut env,
-            },
-            Some(path),
-        ) if !env.iter().any(|(name, _)| name == "PATH") => {
-            env.push(("PATH".into(), path.to_string_lossy().into_owned().into()));
-            McpTransportConfig::Stdio { command, args, env }
-        }
-        (config, _) => config,
-    }
-}
-
-/// A stored server's transport for the vault, from an import.
-pub fn core_transport(c: McpTransportConfig) -> McpTransport {
-    match c {
-        McpTransportConfig::Stdio { command, args, env } => McpTransport::Stdio {
-            command,
-            args,
-            env: env.into_iter().collect(),
-        },
-        McpTransportConfig::Http { url, headers } => McpTransport::Http {
-            url,
-            headers: headers.into_iter().collect(),
-        },
-    }
-}
-
-/// The transport for the WebView: names only, never values (AI-29).
-pub fn transport_view(t: &McpTransport) -> McpTransportView {
-    match t {
-        McpTransport::Stdio { command, args, env } => McpTransportView::Stdio {
-            command: command.clone(),
-            args: args.clone(),
-            env_keys: env.keys().cloned().collect(),
-        },
-        McpTransport::Http { url, headers } => McpTransportView::Http {
-            url: url.clone(),
-            header_keys: headers.keys().cloned().collect(),
-        },
-    }
-}
-
-/// [`transport_view`] of a configuration that is not stored yet (an import preview).
-pub fn config_view(c: &McpTransportConfig) -> McpTransportView {
-    match c {
-        McpTransportConfig::Stdio { command, args, env } => McpTransportView::Stdio {
-            command: command.clone(),
-            args: args.clone(),
-            env_keys: env.iter().map(|(k, _)| k.clone()).collect(),
-        },
-        McpTransportConfig::Http { url, headers } => McpTransportView::Http {
-            url: url.clone(),
-            header_keys: headers.iter().map(|(k, _)| k.clone()).collect(),
-        },
-    }
-}
-
-/// Whether the server's item is in the vault: one deleted on another device keeps its
-/// connection until the next request stops it, and must not run a call meanwhile.
-pub fn server_exists(v: &Vault, id: &str) -> bool {
-    v.get(id).and_then(Item::as_mcp_server).is_some()
-}
-
-/// The error result of a call whose server was deleted.
-pub fn server_gone(server_name: &str) -> String {
-    format!("The MCP server \"{server_name}\" was deleted, so the tool did not run.")
-}
-
-/// The kind of a failure, for logs (never its message, which may quote the server).
-pub fn error_kind(e: &McpError) -> &'static str {
-    match e {
-        McpError::Spawn(_) => "spawn",
-        McpError::CommandNotFound(_) => "command_not_found",
-        McpError::Connect(_) => "connect",
-        McpError::Protocol(_) => "protocol",
-        McpError::Server(_) => "server",
-        McpError::Closed => "closed",
-        McpError::Timeout => "timeout",
-        McpError::Cancelled => "cancelled",
-        McpError::InvalidUrl(_) => "invalid_url",
-        McpError::InvalidConfig(_) => "invalid_config",
-    }
-}
-
-// ───────────────────────── offers ─────────────────────────
-
-/// An MCP tool as a request offered it.
-#[derive(Clone, Debug)]
-pub struct OfferedTool {
-    /// The name the model sees, `mcp__<server>__<tool>` after cleaning (AI-30).
-    pub name: String,
-    pub server_id: String,
-    pub server_name: String,
-    pub tool: McpTool,
-}
-
-/// The MCP tools of one request, in the order they were offered.
-#[derive(Clone, Debug, Default)]
-pub struct Offer {
-    tools: Vec<OfferedTool>,
-}
-
-impl Offer {
-    /// Names every tool of `servers`, which are `(id, name, tools)` sorted by name, then id.
-    fn new(servers: &[(String, String, Vec<McpTool>)]) -> Self {
-        let input: Vec<(&str, Vec<&str>)> = servers
-            .iter()
-            .map(|(_, name, tools)| {
-                (
-                    name.as_str(),
-                    tools.iter().map(|t| t.name.as_str()).collect(),
-                )
-            })
-            .collect();
-        let names = mcp::tool_names(&input);
-        let tools = servers
-            .iter()
-            .zip(names)
-            .flat_map(|((id, server_name, tools), names)| {
-                tools.iter().zip(names).map(|(tool, name)| OfferedTool {
-                    name,
-                    server_id: id.clone(),
-                    server_name: server_name.clone(),
-                    tool: tool.clone(),
-                })
-            })
-            .collect();
-        Self { tools }
-    }
-
-    /// The tool definitions for a provider: descriptions as the server wrote them, schemas
-    /// cleaned for the protocol (AI-30).
-    pub fn tool_defs(&self, protocol: Protocol) -> Vec<ToolDef> {
-        self.tools
-            .iter()
-            .map(|t| ToolDef {
-                name: t.name.clone(),
-                description: t.tool.description.clone(),
-                input_schema: mcp::clean_schema(&t.tool.input_schema, protocol),
-            })
-            .collect()
-    }
-
-    /// The tools as the deferred list and `search_tools` see them (AI-45), in the offer's order.
-    pub fn listed(&self) -> Vec<ListedTool<'_>> {
-        self.tools
-            .iter()
-            .map(|t| ListedTool {
-                name: &t.name,
-                server_id: &t.server_id,
-                server: &t.server_name,
-                tool: &t.tool,
-            })
-            .collect()
-    }
-
-    /// The servers the tools come from, by name, as a response records them and the
-    /// `mcp_change` note names them (AI-30).
-    pub fn server_names(&self) -> Vec<String> {
-        mcp::change::server_names(self.tools.iter().map(|t| t.server_name.as_str()))
-    }
-
-    fn find(&self, name: &str) -> Option<&OfferedTool> {
-        self.tools.iter().find(|t| t.name == name)
-    }
-}
-
-/// The servers a conversation's requests offer the tools of, read from an unlocked vault.
-struct Wanted {
-    /// `(id, name, config)` of every server enabled on this device and not switched off for the
-    /// conversation, with or without a terminal tab (AI-09), sorted by name, then id.
-    wanted: Vec<(String, String, McpTransportConfig)>,
-    /// Every server's id.
-    live: Vec<String>,
-    /// The servers off on this device.
-    off: Vec<String>,
-}
-
-impl Wanted {
-    fn read(v: &Vault, disabled: &[String]) -> Self {
-        let device = DeviceState::load(v);
-        let servers = v.mcp_servers();
-        let live: Vec<String> = servers.iter().map(|(id, _)| id.clone()).collect();
-        let mut wanted: Vec<(String, String, McpTransportConfig)> = Vec::new();
-        let mut off = Vec::new();
-        for (id, s) in servers {
-            if !device.enabled(&id, &s.transport) {
-                off.push(id);
-            } else if !disabled.contains(&id) {
-                let config = transport_config(&s.transport);
-                wanted.push((id, s.name, config));
-            }
-        }
-        wanted.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        Self { wanted, live, off }
-    }
-}
-
-/// The view of an offered tool, with its Always allow on this device.
-pub fn tool_view(device: &DeviceState, tool: &OfferedTool) -> McpToolView {
-    let a = &tool.tool.annotations;
-    McpToolView {
-        name: tool.name.clone(),
-        tool: tool.tool.name.clone(),
-        description: tool.tool.description.clone(),
-        annotations: McpToolAnnotations {
-            title: a.title.clone(),
-            read_only_hint: a.read_only_hint,
-            destructive_hint: a.destructive_hint,
-            idempotent_hint: a.idempotent_hint,
-            open_world_hint: a.open_world_hint,
-        },
-        always_allow: device.allows(&tool.server_id, &tool.tool.name),
-    }
-}
-
-/// The view of a prompt (AI-50).
-fn prompt_view(prompt: &McpPrompt) -> McpPromptView {
-    McpPromptView {
-        name: prompt.name.clone(),
-        title: prompt.title.clone(),
-        description: prompt.description.clone(),
-        arguments: prompt
-            .arguments
-            .iter()
-            .map(|a| McpPromptArgumentView {
-                name: a.name.clone(),
-                description: a.description.clone(),
-                required: a.required,
-            })
-            .collect(),
-    }
-}
-
-/// The view of a resource (AI-51).
-fn resource_view(resource: &McpResource) -> McpResourceView {
-    McpResourceView {
-        uri: resource.uri.clone(),
-        name: resource.name.clone(),
-        title: resource.title.clone(),
-        description: resource.description.clone(),
-        mime_type: resource.mime_type.clone(),
-    }
-}
-
-/// The prompts and resources of a server, each listed when asked for (AI-50, AI-51). `None` for a
-/// list not asked for, or one whose listing failed: a server whose prompts or resources cannot be
-/// listed still serves its tools, so the failure is only logged, and the next menu opening lists
-/// them again.
-async fn list_extras(
-    id: &str,
-    conn: &McpConnection,
-    prompts: bool,
-    resources: bool,
-) -> (Option<Vec<McpPrompt>>, Option<Vec<McpResource>>) {
-    let prompts = async {
-        if !prompts {
-            return None;
-        }
-        conn.list_prompts()
-            .await
-            .inspect_err(|e| {
-                tracing::warn!(
-                    server_id = id,
-                    kind = error_kind(e),
-                    "MCP prompt listing failed"
-                );
-            })
-            .ok()
-    };
-    let resources = async {
-        if !resources {
-            return None;
-        }
-        conn.list_resources()
-            .await
-            .inspect_err(|e| {
-                tracing::warn!(
-                    server_id = id,
-                    kind = error_kind(e),
-                    "MCP resource listing failed"
-                );
-            })
-            .ok()
-    };
-    futures::join!(prompts, resources)
-}
-
-/// The text of a prompt or resource (`what`) of the server `server`, unless it is over
-/// [`MAX_FETCH_BYTES`], more than a message attaches (AI-35).
-fn fits_message(text: String, server: &str, what: &str) -> Result<String, String> {
-    if text.len() > MAX_FETCH_BYTES {
-        return Err(format!(
-            "the {what} of the MCP server \"{server}\" is over {} KB, more than a message can attach",
-            MAX_FETCH_BYTES / 1024
-        ));
-    }
-    Ok(text)
-}
-
-// ───────────────────────── the manager ─────────────────────────
-
-/// Where status changes go: the `ai://mcp-status` event in the app, a list in tests.
 pub trait McpEvents: Send + Sync + 'static {
     fn status(&self, status: McpServerStatus);
 }
 
-/// Why a server cannot take a call.
 enum Unavailable {
     Stopped,
     Failed(String),
@@ -533,52 +86,39 @@ enum Unavailable {
 /// kills a stdio server's process tree (an `npx` download, say) instead of letting it run on
 /// for up to [`START_TIMEOUT`] behind the lock screen, or past the app's exit.
 struct Start {
-    /// Aborts the start.
     cancel: CancellationToken,
     /// Cancelled when the start's task has ended, its child killed (a drop guard in the task).
     ended: CancellationToken,
 }
 
-/// What a start needs from [`ServerState::begin`].
 struct Begun {
     generation: u64,
-    /// The stderr buffer the start writes.
     stderr: StderrTail,
-    /// The previous connection, which the start shuts down first.
     old: Option<McpConnection>,
     cancel: CancellationToken,
     ended: CancellationToken,
 }
 
-/// What a stop leaves to finish outside the locks.
 struct Halted {
-    /// The connection to shut down.
     conn: Option<McpConnection>,
-    /// Ends when the aborted start's task has ended.
     start_ended: Option<CancellationToken>,
 }
 
-/// One server's live state.
 struct ServerState {
     /// Bumped by every start and stop, so that a start that was overtaken drops its result.
     generation: u64,
     phase: McpServerState,
-    /// The name and configuration of the current start.
     name: String,
     config: Option<McpTransportConfig>,
     conn: Option<McpConnection>,
-    /// The start in flight, if any.
     start: Option<Start>,
-    /// Shown with `failed` (AI-32); may quote the server, so never logged.
+    /// May quote the server, so never logged.
     error: Option<String>,
-    /// The stdio server's stderr, kept in memory only.
+    /// Kept in memory only.
     stderr: StderrTail,
-    /// The tools from the last successful listing.
     tools: Vec<McpTool>,
-    /// The prompts and resources from the last successful listing (AI-50, AI-51).
     prompts: Vec<McpPrompt>,
     resources: Vec<McpResource>,
-    /// A listing of the prompts or resources runs ([`McpManager::list_menus`]); one at a time.
     listing: bool,
 }
 
@@ -602,7 +142,6 @@ impl Default for ServerState {
 }
 
 impl ServerState {
-    /// Begins a start with `config`, aborting one that is still in flight.
     fn begin(&mut self, name: &str, config: &McpTransportConfig) -> Begun {
         self.generation += 1;
         self.phase = McpServerState::Starting;
@@ -629,7 +168,6 @@ impl ServerState {
         begun
     }
 
-    /// Stops, aborting a start in flight.
     fn halt(&mut self) -> Halted {
         self.generation += 1;
         self.phase = McpServerState::Stopped;
@@ -666,7 +204,6 @@ impl ServerState {
 
 struct Server {
     state: Mutex<ServerState>,
-    /// Woken when a start ends or the server stops.
     settled: tokio::sync::Notify,
 }
 
@@ -682,7 +219,6 @@ impl Server {
 /// one is right. It may block the first time.
 pub type DefaultPath = fn() -> Option<&'static std::ffi::OsStr>;
 
-/// The MCP servers' live state. Cheap to clone; every clone is the same manager.
 #[derive(Clone, Default)]
 pub struct McpManager(Arc<Inner>);
 
@@ -692,18 +228,15 @@ struct Inner {
     events: OnceLock<Arc<dyn McpEvents>>,
     default_path: OnceLock<DefaultPath>,
     servers: Mutex<HashMap<String, Arc<Server>>>,
-    /// The latest offer of each conversation.
     offers: Mutex<HashMap<String, Arc<Offer>>>,
 }
 
 impl McpManager {
-    /// Where status events go; set once at startup.
     pub fn set_events(&self, events: Arc<dyn McpEvents>) {
         let _ = self.0.events.set(events);
     }
 
-    /// Where the default `PATH` of `stdio` servers comes from ([`with_default_path`]); set once
-    /// at startup. Without it, they inherit the app's.
+    /// Without it, `stdio` servers inherit the app's.
     pub fn set_default_path(&self, default_path: DefaultPath) {
         let _ = self.0.default_path.set(default_path);
     }
@@ -716,7 +249,6 @@ impl McpManager {
         self.0.http.client()
     }
 
-    /// `http` servers that connect from now on go through `proxy`; `None` uses the system proxy.
     pub(crate) fn set_proxy(&self, proxy: Option<reqwest::Proxy>) {
         self.0.http.set_proxy(proxy);
     }
@@ -738,8 +270,6 @@ impl McpManager {
         guard(&self.0.servers).get(id).cloned()
     }
 
-    // ---- status ----
-
     /// The tools of every running server, named as one request offering all of them would
     /// name them (servers sorted by name, then id).
     fn current_tools(&self) -> Offer {
@@ -758,7 +288,7 @@ impl McpManager {
         Offer::new(&running)
     }
 
-    /// A server's state for the WebView. Never logged: `error` and `stderr` may quote it.
+    /// Never logged: `error` and `stderr` may quote the server.
     pub fn status(&self, device: &DeviceState, server_id: &str) -> McpServerStatus {
         let current = self.current_tools();
         let Some(server) = self.existing(server_id) else {
@@ -801,8 +331,7 @@ impl McpManager {
         }
     }
 
-    /// Sends the server's status. Reads the device state, so never call it with the vault
-    /// guard held.
+    /// Reads the device state, so never call it with the vault guard held.
     pub fn emit(&self, vault: &SharedVault, server_id: &str) {
         let Some(events) = self.0.events.get() else {
             return;
@@ -811,12 +340,10 @@ impl McpManager {
         events.status(self.status(&device, server_id));
     }
 
-    // ---- requests (AI-30) ----
-
-    /// The MCP tools a request offers: those of every server enabled on this device and not
-    /// switched off for the conversation, with or without a terminal tab (AI-09). Starts the
-    /// servers that are stopped and waits for them (until `cancel`), and relists a server's tools
-    /// after `tools/list_changed`. A server that cannot start offers nothing; its status says why.
+    /// Those of every server enabled on this device and not switched off for the conversation,
+    /// with or without a terminal tab. Starts the servers that are stopped and waits for them
+    /// (until `cancel`), and relists a server's tools after `tools/list_changed`. A server that
+    /// cannot start offers nothing; its status says why.
     pub async fn offer(
         &self,
         vault: &SharedVault,
@@ -846,11 +373,10 @@ impl McpManager {
         Offer::new(&servers)
     }
 
-    /// The MCP tools a side question's request offers (AI-42): those [`Self::offer`] would offer,
-    /// but only of the servers that run now with their configuration. Starts, restarts and
-    /// relists nothing, since no tool runs from a side question; a server that is not running
-    /// was left out of the conversation's latest request too, or stopped since. Reads the vault
-    /// `v` it is called under.
+    /// Those [`Self::offer`] would offer, but only of the servers that run now with their
+    /// configuration. Starts, restarts and relists nothing, since no tool runs from a side
+    /// question; a server that is not running was left out of the conversation's latest request
+    /// too, or stopped since. Reads the vault `v` it is called under.
     pub fn running_offer(&self, v: &Vault, context: &AiTurnContext) -> Offer {
         if !v.is_unlocked() {
             return Offer::default();
@@ -872,7 +398,6 @@ impl McpManager {
         Offer::new(&servers)
     }
 
-    /// Stops the servers whose item is gone (deleted on another device).
     fn prune(&self, vault: &SharedVault, live: &[String]) {
         let gone: Vec<(String, Arc<Server>)> = {
             let mut servers = guard(&self.0.servers);
@@ -924,8 +449,6 @@ impl McpManager {
         }
     }
 
-    /// The tools of a server, starting it when it is stopped (or restarting it when its
-    /// configuration changed). `None` when it is not running in the end.
     async fn ensure_running(
         &self,
         vault: &SharedVault,
@@ -1005,10 +528,10 @@ impl McpManager {
         }
     }
 
-    /// Starts a server in a task of its own, so a turn that stops waiting does not abort it:
-    /// connects, lists the tools, and records the outcome unless a stop or a newer start came
-    /// first, or the vault locked meanwhile. A stop or a newer start aborts it: dropping the
-    /// connect kills a stdio server's process tree.
+    /// Starts a server in a task of its own, so a turn that stops waiting does not abort it.
+    /// The outcome is recorded unless a stop or a newer start came first, or the vault locked
+    /// meanwhile; a stop or a newer start aborts it: dropping the connect kills a stdio
+    /// server's process tree.
     fn spawn_start(
         &self,
         vault: &SharedVault,
@@ -1112,17 +635,16 @@ impl McpManager {
             }
             server.settled.notify_waiters();
             drop(ended);
-            // The prompts and resources follow (AI-50, AI-51): the tools, which requests wait
-            // for, do not wait for them.
+            // The prompts and resources follow: the tools, which requests wait for, do not wait for
+            // them.
             if current {
                 manager.list_menus(&vault, &id).await;
             }
         });
     }
 
-    /// Lists the tools again after `tools/list_changed` (AI-30). A failed listing keeps the
-    /// old list (the flag stays set, so the next request tries again); a closed session fails
-    /// the server.
+    /// A failed listing keeps the old list (the flag stays set, so the next request tries
+    /// again); a closed session fails the server.
     async fn relist(
         &self,
         vault: &SharedVault,
@@ -1159,12 +681,9 @@ impl McpManager {
         server.settled.notify_waiters();
     }
 
-    // ---- the panel's menus (AI-50, AI-51) ----
-
-    /// The panel's `/` or `@` menu opened: starts the servers a conversation with `disabled`
-    /// switched off would offer the tools of, as its next message would ([`Self::offer`]), and
-    /// lists the prompts and resources of the running ones that are to be listed
-    /// ([`Self::list_menus`]). Returns at once; `ai://mcp-status` brings what changes.
+    /// Starts the servers a conversation with `disabled` switched off would offer the tools of,
+    /// as its next message would ([`Self::offer`]). Returns at once; `ai://mcp-status` brings
+    /// what changes.
     pub fn warm(&self, vault: &SharedVault, disabled: Vec<String>) {
         let (manager, vault) = (self.clone(), Arc::clone(vault));
         spawn(async move {
@@ -1191,12 +710,11 @@ impl McpManager {
         });
     }
 
-    /// Lists a running server's prompts and resources (AI-50, AI-51) that are to be listed: those
-    /// it offers and none listed yet, or whose `list_changed` arrived or whose last listing
-    /// failed. The start and a menu opening that waited for it both call this, and whichever runs
-    /// first lists them. One listing runs at a time per server, so an older list never replaces a
-    /// newer one; a `list_changed` that arrives during a listing leaves its flag set for the next.
-    /// A start or stop meanwhile drops what it listed. Sends the status when it stored a list.
+    /// The start and a menu opening that waited for it both call this, and whichever runs first
+    /// lists them. One listing runs at a time per server, so an older list never replaces a
+    /// newer one; a `list_changed` that arrives during a listing leaves its flag set for the
+    /// next. A start or stop meanwhile drops what it listed. Sends the status when it stored a
+    /// list.
     async fn list_menus(&self, vault: &SharedVault, id: &str) {
         let Some(server) = self.existing(id) else {
             return;
@@ -1251,8 +769,6 @@ impl McpManager {
         }
     }
 
-    /// The server a prompt or resource is fetched from for the panel: it exists, is enabled on
-    /// this device, and its connection is live, waiting while it starts.
     async fn fetch_connection(
         &self,
         vault: &SharedVault,
@@ -1304,7 +820,6 @@ impl McpManager {
         }
     }
 
-    /// Gets a prompt for the panel's `/` command (AI-50): its messages as text, or why it failed.
     pub async fn get_prompt(
         &self,
         vault: &SharedVault,
@@ -1325,7 +840,6 @@ impl McpManager {
             .and_then(|text| fits_message(text, &name, "prompt"))
     }
 
-    /// Reads a resource for the panel's `@` menu (AI-51): its text, or why it failed.
     pub async fn read_resource(
         &self,
         vault: &SharedVault,
@@ -1346,36 +860,31 @@ impl McpManager {
     }
 
     /// Keeps the offer a conversation's calls map back to: that of its latest request, or, once
-    /// its MCP tools are deferred (AI-45), that of its newest message or latest `search_tools`
-    /// call, whose names the model was told.
+    /// its MCP tools are deferred, that of its newest message or latest `search_tools` call,
+    /// whose names the model was told.
     pub fn record_offer(&self, conversation_id: &str, offer: Offer) {
         guard(&self.0.offers).insert(conversation_id.to_owned(), Arc::new(offer));
     }
 
-    /// Whether an offer is recorded for the conversation: none after a start of the app or the
-    /// lock until its next request, message or `search_tools` call (AI-45).
+    /// None after a start of the app or the lock until its next request, message or
+    /// `search_tools` call.
     pub fn has_offer(&self, conversation_id: &str) -> bool {
         guard(&self.0.offers).contains_key(conversation_id)
     }
 
-    /// The tool behind `name` in a call of the conversation: from the offer recorded last
-    /// ([`Self::record_offer`]), or, when this run of the app recorded none, from the running
-    /// servers. The approval card (`mcp_tool_info`) and the call (`ai_tool_run`) both resolve
-    /// names here, so they always name the same server: names are per offer, since cleaned
-    /// server names can collide and the tools menu changes which servers a conversation's
-    /// requests offer.
+    /// From the offer recorded last ([`Self::record_offer`]), or, when this run of the app
+    /// recorded none, from the running servers. The approval card (`mcp_tool_info`) and the
+    /// call (`ai_tool_run`) both resolve names here, so they always name the same server: names
+    /// are per offer, since cleaned server names can collide and the tools menu changes which
+    /// servers a conversation's requests offer.
     pub fn offered(&self, conversation_id: &str, name: &str) -> Option<OfferedTool> {
         self.latest(conversation_id).find(name).cloned()
     }
 
-    /// The tools recorded last for the conversation ([`Self::record_offer`]), or, when this run
-    /// of the app recorded none, those of the running servers.
     pub fn latest(&self, conversation_id: &str) -> Arc<Offer> {
         let offer = guard(&self.0.offers).get(conversation_id).cloned();
         offer.unwrap_or_else(|| Arc::new(self.current_tools()))
     }
-
-    // ---- calls (AI-30, AI-32) ----
 
     /// Calls an offered tool and returns the result to store: `ok`, `error` (the tool failed,
     /// the server is not running or failed, named with its error, or its item was deleted), or
@@ -1466,7 +975,6 @@ impl McpManager {
         outcome
     }
 
-    /// The live connection of a server, waiting while it starts.
     async fn connection(
         &self,
         vault: &SharedVault,
@@ -1530,10 +1038,6 @@ impl McpManager {
         server.settled.notify_waiters();
     }
 
-    // ---- lifecycle (AI-32) ----
-
-    /// `mcp_server_start`: starts the server now, or restarts it, and waits until it runs or
-    /// fails. Returns its status.
     pub async fn start_now(
         &self,
         vault: &SharedVault,
@@ -1606,7 +1110,6 @@ impl McpManager {
         }
     }
 
-    /// Stops a server (`mcp_server_stop`, or disabled on this device).
     pub async fn stop(&self, vault: &SharedVault, id: &str) {
         if let Some(conn) = self.existing(id).and_then(|server| server.halt().conn) {
             conn.shutdown().await;
@@ -1615,7 +1118,6 @@ impl McpManager {
         self.emit(vault, id);
     }
 
-    /// A deleted server: stopped and forgotten.
     pub async fn forget(&self, vault: &SharedVault, id: &str) {
         let server = guard(&self.0.servers).remove(id);
         if let Some(conn) = server.and_then(|s| s.halt().conn) {
@@ -1625,15 +1127,14 @@ impl McpManager {
         self.emit(vault, id);
     }
 
-    /// The vault locked (AI-32): stops every server (closing `http` sessions too) and forgets
-    /// their state, stderr and the offers of every conversation.
+    /// The vault locked: stops every server (closing `http` sessions too) and forgets their
+    /// state, stderr and the offers of every conversation.
     pub async fn stop_all(&self, vault: &SharedVault) {
         for id in self.stop_everything().await {
             self.emit(vault, &id);
         }
     }
 
-    /// The app quits: stops every server, without events.
     pub async fn shutdown(&self) {
         self.stop_everything().await;
     }
@@ -1669,84 +1170,3 @@ impl McpManager {
         servers.into_iter().map(|(id, _)| id).collect()
     }
 }
-
-// ───────────────────────── this device's choices and approval cards ─────────────────────────
-
-pub fn find_server(v: &Vault, id: &str) -> AppResult<McpServer> {
-    v.get(id)
-        .and_then(Item::as_mcp_server)
-        .cloned()
-        .ok_or_else(|| AppError::not_found("MCP server"))
-}
-
-pub fn set_enabled(v: &mut Vault, id: &str, enabled: bool) -> AppResult<()> {
-    let server = find_server(v, id)?;
-    let mut device = DeviceState::load(v);
-    device.server_mut(id, &server.transport).enabled = Some(enabled);
-    device.save(v)
-}
-
-/// AI-31 Always allow on this device: one tool (the server's own name) or the whole server.
-pub fn set_always_allow(v: &mut Vault, id: &str, tool: Option<&str>, allow: bool) -> AppResult<()> {
-    let server = find_server(v, id)?;
-    let mut device = DeviceState::load(v);
-    let here = device.server_mut(id, &server.transport);
-    match tool.map(str::trim) {
-        None => here.always_allow = allow,
-        Some("") => return Err(AppError::invalid("tool", "The tool name is empty.")),
-        Some(tool) => {
-            here.always_allow_tools.retain(|t| t != tool);
-            if allow {
-                here.always_allow_tools.push(tool.to_owned());
-            }
-        }
-    }
-    device.save(v)
-}
-
-/// The tool behind a name the model called in a conversation, for the approval card (AI-31):
-/// resolved like the call itself (`McpManager::offered`), so the card names the server that runs
-/// it. `None` when the conversation's offer has no such tool, or its server was deleted.
-pub fn tool_info(
-    v: &Vault,
-    mcp: &McpManager,
-    conversation_id: &str,
-    name: &str,
-) -> Option<McpToolInfo> {
-    let tool = mcp.offered(conversation_id, name)?;
-    let server = v.get(&tool.server_id).and_then(Item::as_mcp_server)?;
-    let device = DeviceState::load(v);
-    Some(McpToolInfo {
-        server_id: tool.server_id.clone(),
-        server_name: server.name.clone(),
-        always_ask: server.always_ask,
-        tool: tool_view(&device, &tool),
-    })
-}
-
-/// AI-45: what the approval card of a `call_mcp_tool` call needs, as `ai_tool_run` resolves the
-/// call: the tool it names, and whether it runs. A call that does not run (arguments that do not
-/// match the tool's input schema, a tool the conversation does not have, a deleted server) gets
-/// its error result without asking.
-pub fn proxy_info(
-    v: &Vault,
-    mcp: &McpManager,
-    conversation_id: &str,
-    arguments: &str,
-) -> McpProxyInfo {
-    match crate::ai::proxy_call(v, mcp, conversation_id, arguments) {
-        Ok((tool, _)) => McpProxyInfo {
-            tool: tool_info(v, mcp, conversation_id, &tool.name),
-            runs: true,
-        },
-        Err(_) => McpProxyInfo {
-            tool: hatoba_ai::mcp::deferred::parse_call(arguments)
-                .ok()
-                .and_then(|call| tool_info(v, mcp, conversation_id, &call.tool)),
-            runs: false,
-        },
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests;

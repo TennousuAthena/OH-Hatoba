@@ -1,18 +1,12 @@
-//! SFTP-05: remote files edited in a local editor.
-//!
-//! Opening a file downloads it into a folder of its own under `edits` in the app's data folder,
-//! keeping its name, and opens the copy in the editor. A worker per file checks the copy four
-//! times a second, and once a save has not changed for half a second, uploads it over the
-//! connection of the tab the file was opened from. Before each upload it compares the remote
-//! file's size and modification time with what it last downloaded or uploaded, so a change made
-//! on the server meanwhile is never overwritten without asking. Editing ends with Stop Editing,
-//! with the tab, or when Hatoba quits, and the copy is deleted then; the lock only pauses it. The
-//! copies a crash leaves are deleted at the next start.
+//! Before each upload it compares the remote file's size and modification time with what it last
+//! downloaded or uploaded, so a change made on the server meanwhile is never overwritten without
+//! asking. The lock only pauses editing; the copy is deleted when editing ends, and the copies a
+//! crash leaves at the next start.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use hatoba_ssh::{RemoteStat, SftpClient};
@@ -25,9 +19,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::commands::sftp::{client, run_transfer};
 use crate::dto::{RemoteEditEvent, RemoteEditState, RemoteEditView, TransferDirection};
 use crate::error::{AppError, AppResult, ErrorCode, SshErrorKind};
-use crate::state::state as app_state;
+use crate::state::{MutexExt, state as app_state};
 
-/// How often each copy is checked for saves.
 const POLL: Duration = Duration::from_millis(250);
 /// How long a save must stay unchanged before it uploads, since editors write in steps.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -39,12 +32,9 @@ pub struct RemoteEdits {
 
 #[derive(Default)]
 struct Inner {
-    /// `<app data>/edits`, set at startup.
     root: Option<PathBuf>,
     edits: HashMap<String, Arc<Edit>>,
-    /// The session of each tab with edits, while it is connected.
     sessions: HashMap<String, String>,
-    /// Hatoba may quit: the user answered for the saves that did not upload.
     quit: bool,
 }
 
@@ -52,7 +42,9 @@ struct Edit {
     id: String,
     tab_id: String,
     remote: String,
-    /// The folder of this file's copy, deleted when editing ends.
+    /// The path it was opened with, which the SFTP panel lists. Behind a symlink it differs from
+    /// `remote`, so an upload reports this one for the panel to refresh.
+    opened: String,
     dir: PathBuf,
     copy: PathBuf,
     commands: mpsc::UnboundedSender<Command>,
@@ -60,14 +52,11 @@ struct Edit {
 }
 
 enum Command {
-    /// The tab connected again: a save that waited for it uploads.
     Connected,
-    /// Uploads the copy now; `overwrite` skips the check for a change on the server.
     Upload {
         overwrite: bool,
         reply: oneshot::Sender<AppResult<()>>,
     },
-    /// Downloads the server's file into the copy again.
     Discard {
         reply: oneshot::Sender<AppResult<()>>,
     },
@@ -77,26 +66,20 @@ enum Command {
         upload: bool,
         reply: oneshot::Sender<bool>,
     },
-    /// Replies whether the copy differs from what the server has, or cannot be read.
-    Changed { reply: oneshot::Sender<bool> },
-    /// The vault locked: nothing uploads until it unlocks.
+    Changed {
+        reply: oneshot::Sender<bool>,
+    },
     Lock,
-    /// The vault unlocked: editing goes on, after asking about saves that did not upload.
     Unlock,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl Edit {
     fn view(&self) -> RemoteEditView {
-        lock(&self.view).clone()
+        self.view.lock_unpoisoned().clone()
     }
 }
 
 impl RemoteEdits {
-    /// Sets the folder the copies go into, and deletes what a crash left there.
     pub fn init(&self, data_dir: &Path) {
         let root = data_dir.join("edits");
         if let Err(e) = std::fs::remove_dir_all(&root)
@@ -104,13 +87,12 @@ impl RemoteEdits {
         {
             tracing::warn!("could not delete the copies of edited files: {e}");
         }
-        lock(&self.inner).root = Some(root);
+        self.inner.lock_unpoisoned().root = Some(root);
     }
 
-    /// Deletes every copy as the app quits.
     pub fn shutdown(&self) {
         let root = {
-            let mut inner = lock(&self.inner);
+            let mut inner = self.inner.lock_unpoisoned();
             inner.edits.clear();
             inner.root.clone()
         };
@@ -120,16 +102,14 @@ impl RemoteEdits {
     }
 
     pub fn list(&self) -> Vec<RemoteEditView> {
-        let inner = lock(&self.inner);
+        let inner = self.inner.lock_unpoisoned();
         let mut views: Vec<_> = inner.edits.values().map(|e| e.view()).collect();
         views.sort_by(|a, b| a.edit_id.cmp(&b.edit_id));
         views
     }
 
-    /// Records the session `tab_id` is connected with, or that it is not; saves that waited for
-    /// the connection upload.
     pub fn set_session(&self, tab_id: &str, session_id: Option<String>) {
-        let mut inner = lock(&self.inner);
+        let mut inner = self.inner.lock_unpoisoned();
         match session_id {
             Some(id) => inner.sessions.insert(tab_id.to_owned(), id),
             None => inner.sessions.remove(tab_id),
@@ -139,33 +119,30 @@ impl RemoteEdits {
         }
     }
 
-    /// The vault locked: editing pauses, so nothing uploads until the unlock.
     pub fn lock(&self) {
-        for edit in lock(&self.inner).edits.values() {
+        for edit in self.inner.lock_unpoisoned().edits.values() {
             let _ = edit.commands.send(Command::Lock);
         }
     }
 
-    /// The vault unlocked: editing goes on, and copies with saves that did not upload ask first.
     pub fn unlock(&self) {
-        for edit in lock(&self.inner).edits.values() {
+        for edit in self.inner.lock_unpoisoned().edits.values() {
             let _ = edit.commands.send(Command::Unlock);
         }
     }
 
-    /// Whether quitting waits for the user to answer for the edits first.
     pub fn holds_quit(&self) -> bool {
-        let inner = lock(&self.inner);
+        let inner = self.inner.lock_unpoisoned();
         !inner.quit && !inner.edits.is_empty()
     }
 
-    /// The user answered for the edits: Hatoba quits, deleting the copies.
     pub fn allow_quit(&self) {
-        lock(&self.inner).quit = true;
+        self.inner.lock_unpoisoned().quit = true;
     }
 
     fn get(&self, edit_id: &str) -> AppResult<Arc<Edit>> {
-        lock(&self.inner)
+        self.inner
+            .lock_unpoisoned()
             .edits
             .get(edit_id)
             .cloned()
@@ -200,7 +177,6 @@ impl RemoteEdits {
             .ask(edit_id, |reply| Command::Stop { upload, reply })
             .await
         {
-            // It ended meanwhile.
             Err(e) if e.code == ErrorCode::NotFound => Ok(true),
             other => other,
         }
@@ -220,11 +196,12 @@ impl RemoteEdits {
     }
 
     fn session_of(&self, tab_id: &str) -> Option<String> {
-        lock(&self.inner).sessions.get(tab_id).cloned()
+        self.inner.lock_unpoisoned().sessions.get(tab_id).cloned()
     }
 
     fn find(&self, tab_id: &str, remote: &str) -> Option<Arc<Edit>> {
-        lock(&self.inner)
+        self.inner
+            .lock_unpoisoned()
             .edits
             .values()
             .find(|e| e.tab_id == tab_id && e.remote == remote)
@@ -232,14 +209,15 @@ impl RemoteEdits {
     }
 
     fn root(&self) -> AppResult<PathBuf> {
-        lock(&self.inner)
+        self.inner
+            .lock_unpoisoned()
             .root
             .clone()
             .ok_or_else(|| AppError::internal("the folder for edited files is not set"))
     }
 
     fn remove(&self, edit: &Edit) {
-        let mut inner = lock(&self.inner);
+        let mut inner = self.inner.lock_unpoisoned();
         inner.edits.remove(&edit.id);
         if !inner.edits.values().any(|e| e.tab_id == edit.tab_id) {
             inner.sessions.remove(&edit.tab_id);
@@ -297,9 +275,10 @@ pub async fn open(
         app.clone(),
         session_id.clone(),
         TransferDirection::Download,
+        remote.clone(),
         name.clone(),
         Box::new({
-            let (sftp, remote, copy) = (sftp.clone(), remote.clone(), copy.clone());
+            let (sftp, remote, copy) = (sftp.alongside(), remote.clone(), copy.clone());
             move |progress, token| {
                 Box::pin(async move { sftp.download(&remote, &copy, progress, token).await })
             }
@@ -336,13 +315,14 @@ pub async fn open(
         id: id.clone(),
         tab_id,
         remote,
+        opened: path,
         dir,
         copy: copy.clone(),
         commands,
         view: Mutex::new(view.clone()),
     });
     let opened = {
-        let mut inner = lock(&edits.inner);
+        let mut inner = edits.inner.lock_unpoisoned();
         // Ending the tab's other edits during the download forgot its session.
         inner
             .sessions
@@ -387,7 +367,6 @@ pub async fn open(
     Ok(view)
 }
 
-/// Opens a copy in the editor set in Settings, or the system's app for its kind of file.
 pub async fn open_editor(copy: PathBuf, editor: Option<String>) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::platform::editor::open(&copy, editor.as_deref())
@@ -400,7 +379,6 @@ pub async fn open_editor(copy: PathBuf, editor: Option<String>) -> AppResult<()>
     })
 }
 
-/// Keeps the copies out of other local users' reach.
 fn restrict(root: &Path) {
     #[cfg(unix)]
     {
@@ -411,7 +389,6 @@ fn restrict(root: &Path) {
     let _ = root;
 }
 
-/// A tab's folder: its id, with anything a file name cannot hold left out.
 fn folder_name(tab_id: &str) -> String {
     let name: String = tab_id
         .chars()
@@ -458,13 +435,11 @@ fn digest(content: &[u8]) -> [u8; 32] {
 
 type Seen = Option<(u64, Option<SystemTime>)>;
 
-/// The copy's size and modification time, which change with each save.
 async fn seen(copy: &Path) -> Seen {
     let meta = tokio::fs::metadata(copy).await.ok()?;
     Some((meta.len(), meta.modified().ok()))
 }
 
-/// Whether the server's file is still the one last downloaded or uploaded.
 fn unchanged(now: &RemoteStat, then: &RemoteStat) -> bool {
     now.size == then.size && now.mtime == then.mtime
 }
@@ -474,26 +449,17 @@ enum Flow {
     End,
 }
 
-/// One edited file: watches its copy and writes it back, one step at a time.
 struct Worker {
     app: AppHandle,
     edit: Arc<Edit>,
-    /// The server's file as last downloaded or uploaded, whose size and modification time tell
-    /// whether it changed since.
     stat: RemoteStat,
-    /// The content the server has.
     synced: [u8; 32],
-    /// The copy as last checked.
     seen: Seen,
-    /// When the copy last changed, until its save is checked.
     changed_at: Option<Instant>,
     state: RemoteEditState,
     error: Option<String>,
-    /// Stop Editing waits for the copy to upload.
     finishing: bool,
-    /// The vault is locked: nothing uploads.
     locked: bool,
-    /// After the unlock, a save that did not upload waits for the user to upload or discard it.
     held: bool,
     /// A failed upload left the server's file partly written in place: the next one writes it
     /// again without asking about the change.
@@ -603,10 +569,8 @@ impl Worker {
         }
     }
 
-    /// Notices saves: once the copy has not changed for [`SETTLE`], a changed content uploads.
     async fn poll(&mut self) -> Flow {
         let now = seen(&self.edit.copy).await;
-        // Missing while an editor replaces it with a new file.
         if now.is_none() {
             return Flow::Go;
         }
@@ -622,7 +586,6 @@ impl Worker {
         match self.changed().await {
             Some(true) => self.upload(false).await.0,
             Some(false) => {
-                // Saved back to what the server has.
                 if matches!(
                     self.state,
                     RemoteEditState::Pending | RemoteEditState::Failed
@@ -642,7 +605,6 @@ impl Worker {
         Some(self.partial || digest(&content) != self.synced)
     }
 
-    /// The tab's SFTP client and session, while the tab is connected.
     async fn client(&self) -> Option<(String, SftpClient)> {
         let state = app_state(&self.app);
         let session_id = state.edits.session_of(&self.edit.tab_id)?;
@@ -650,7 +612,6 @@ impl Worker {
         Some((session_id, sftp))
     }
 
-    /// Whether the session is gone, so a failed step waits for the tab to connect again.
     fn disconnected(&self, session_id: &str) -> bool {
         match app_state(&self.app).ssh.get(session_id) {
             Ok(live) => live.session.is_closed(),
@@ -663,9 +624,9 @@ impl Worker {
     async fn upload(&mut self, overwrite: bool) -> (Flow, AppResult<()>) {
         // Nothing uploads behind the lock screen, also before the lock's command arrives: a save
         // made there asks after the unlock.
-        if !app_state(&self.app).vault().is_unlocked() {
+        if let Err(err) = app_state(&self.app).require_unlocked().map(drop) {
             self.locked = true;
-            return (Flow::Go, Err(AppError::locked()));
+            return (Flow::Go, Err(err));
         }
         let Some((session_id, sftp)) = self.client().await else {
             self.set(RemoteEditState::Pending, None);
@@ -689,7 +650,6 @@ impl Worker {
             Ok(now) => now,
             Err(e) => return self.failed(&session_id, e.into()),
         };
-        // Changed or deleted on the server.
         let ours = self.partial && now.is_some();
         if !overwrite && !ours && !now.is_some_and(|now| unchanged(&now, &self.stat)) {
             self.set(RemoteEditState::Conflict, None);
@@ -707,9 +667,10 @@ impl Worker {
             self.app.clone(),
             session_id.clone(),
             TransferDirection::Upload,
+            self.edit.opened.clone(),
             self.view_name(),
             Box::new({
-                let (sftp, remote, in_place) = (sftp.clone(), remote.clone(), in_place.clone());
+                let (sftp, remote, in_place) = (sftp.alongside(), remote.clone(), in_place.clone());
                 move |progress, token| {
                     Box::pin(async move {
                         sftp.write_back(content, &remote, old, &in_place, progress, token)
@@ -785,9 +746,10 @@ impl Worker {
             self.app.clone(),
             session_id,
             TransferDirection::Download,
+            remote.clone(),
             self.view_name(),
             Box::new({
-                let (sftp, copy, got) = (sftp.clone(), self.edit.copy.clone(), got.clone());
+                let (sftp, copy, got) = (sftp.alongside(), self.edit.copy.clone(), got.clone());
                 move |progress, token| {
                     Box::pin(async move {
                         sftp.download(&remote, &fresh, progress, token).await?;
@@ -797,7 +759,7 @@ impl Worker {
                         };
                         match replaced {
                             Ok(content) => {
-                                *lock(&got) = Some(digest(&content));
+                                *got.lock_unpoisoned() = Some(digest(&content));
                                 Ok(())
                             }
                             Err(e) => {
@@ -813,7 +775,8 @@ impl Worker {
             }),
         )
         .await?;
-        let synced = lock(&got)
+        let synced = got
+            .lock_unpoisoned()
             .take()
             .ok_or_else(|| AppError::internal("the discarded copy was not read"))?;
         self.synced = synced;
@@ -827,7 +790,7 @@ impl Worker {
     }
 
     fn view_name(&self) -> String {
-        lock(&self.edit.view).name.clone()
+        self.edit.view.lock_unpoisoned().name.clone()
     }
 
     fn set(&mut self, state: RemoteEditState, error: Option<String>) {
@@ -838,7 +801,7 @@ impl Worker {
 
     fn publish(&self) {
         let view = {
-            let mut view = lock(&self.edit.view);
+            let mut view = self.edit.view.lock_unpoisoned();
             view.state = self.state;
             view.error = self.error.clone();
             view.held = self.held;

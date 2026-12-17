@@ -1,5 +1,17 @@
 import { hostCapabilities } from "@/lib/hostServices";
-import { Button, Card, Group, LinkButton, StatusLine, Switch, confirm, toast, type StatusTone } from "@hatoba/ui";
+import {
+  Button,
+  Card,
+  Group,
+  LinkButton,
+  StatusLine,
+  Switch,
+  WordBreaks,
+  confirm,
+  overlayStyles,
+  toast,
+  type StatusTone,
+} from "@hatoba/ui";
 import { AppLogo } from "@/app/AppLogo";
 import { useApp } from "@/app/store";
 import { useTabs } from "@/app/tabs";
@@ -13,6 +25,7 @@ import { openExternal } from "@/lib/external";
 import { REPO_URL, WEBSITE_URL, bugReportUrl } from "@/lib/github";
 import { useTransfers } from "@/session/transfers";
 import { Pane, SettingRow, usePrefs } from "./shared";
+import shared from "./shared.module.css";
 import s from "./AboutPane.module.css";
 
 const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
@@ -23,7 +36,6 @@ type T = (key: MessageKey, params?: Params) => string;
 type Install = UpdateProgress | { kind: "starting" };
 interface Status {
   tone: StatusTone;
-  icon?: string;
   text: string;
 }
 
@@ -42,7 +54,6 @@ function installErrorKey(error: AppError): MessageKey {
   return "settings.about.installFailed";
 }
 
-/** The update row's status line, or null before the first check. */
 function updateStatus(
   t: T,
   {
@@ -67,39 +78,29 @@ function updateStatus(
   if (checking) return busy(t("settings.about.checking"));
   if (error) return failed(t(error.code === "sync_offline" ? "settings.about.offline" : "settings.about.failed"));
   if (installError) return failed(t(installErrorKey(installError)));
-  if (found)
-    return {
-      tone: "neutral",
-      icon: "arrow-circle-up",
-      text: t("settings.about.available", { version: found.version }),
-    };
+  if (found) return { tone: "update", text: t("settings.about.available", { version: found.version }) };
   if (checked) return { tone: "success", text: t("settings.about.latest") };
   return null;
 }
 
-/** How to update a copy that a package manager installed (spec §11). */
 function managerText(t: T, manager: PackageManager): string {
   if (manager === "scoop") return t("settings.about.manager.scoop", { command: SCOOP_UPDATE });
   if (manager === "aur") return t("settings.about.manager.aur");
   return t("settings.about.manager.other");
 }
 
-/** Percent downloaded, or null while the size is unknown. */
 function downloadPercent(install: Install): number | null {
   if (install.kind === "installing") return 100;
   if (install.kind !== "downloading" || !install.total) return null;
-  return Math.min(100, Math.round((install.downloaded / install.total) * 100));
+  return Math.max(0, Math.min(100, Math.round((install.downloaded / install.total) * 100)));
 }
 
-/**
- * Installs the update the last check found: **Download and Install** here, and the tray menu's
- * **Update to vX.Y.Z** (WIN-10). Asks first when closing Hatoba would end sessions or transfers.
- */
 export async function confirmInstall(t: T, target: AvailableUpdate) {
   // One line per count, so that each picks its own plural form.
   const sessions = useTabs.getState().tabs.filter((tab) => tab.status === "connected").length;
-  const transfers = useTransfers.getState().items.filter((item) => item.state === "running").length;
-  // With nothing to interrupt, it installs without asking.
+  const transfers = useTransfers
+    .getState()
+    .items.filter((item) => item.state === "running" || item.state === "waiting").length;
   const ok =
     (sessions === 0 && transfers === 0) ||
     (await confirm({
@@ -107,10 +108,14 @@ export async function confirmInstall(t: T, target: AvailableUpdate) {
       body: (
         <>
           {sessions > 0 && (
-            <span className={s.consequence}>{t("settings.about.install.sessions", { n: sessions })}</span>
+            <span className={cx(s.consequence, overlayStyles.dialogText)}>
+              <WordBreaks>{t("settings.about.install.sessions", { n: sessions })}</WordBreaks>
+            </span>
           )}
           {transfers > 0 && (
-            <span className={s.consequence}>{t("settings.about.install.transfers", { n: transfers })}</span>
+            <span className={cx(s.consequence, overlayStyles.dialogText)}>
+              <WordBreaks>{t("settings.about.install.transfers", { n: transfers })}</WordBreaks>
+            </span>
           )}
         </>
       ),
@@ -120,10 +125,6 @@ export async function confirmInstall(t: T, target: AvailableUpdate) {
   if (ok) await useUpdate.getState().installUpdate();
 }
 
-/**
- * Settings → About: the version, signed updates (spec §11) or how the package manager that
- * installed Hatoba updates it, and links to the source, license, and bug report form.
- */
 export function AboutPane() {
   const t = useT();
   const version = useApp((st) => st.info.version);
@@ -167,14 +168,10 @@ export function AboutPane() {
             label={t("settings.about.update")}
             hint={
               (status || manager) && (
-                <span className={s.progress}>
+                <span className={shared.hintLines}>
                   {status && (
                     <span role="status">
-                      <StatusLine
-                        tone={status.tone}
-                        icon={status.icon}
-                        className={cx(s.status, status.icon && s.available)}
-                      >
+                      <StatusLine tone={status.tone} className={s.status}>
                         {status.text}
                       </StatusLine>
                     </span>
@@ -189,7 +186,7 @@ export function AboutPane() {
                     >
                       <span
                         className={percent === null ? `${s.fill} ${s.fillUnknown}` : s.fill}
-                        style={percent === null ? undefined : { width: `${percent}%` }}
+                        style={percent === null ? undefined : { transform: `translateX(${percent - 100}%)` }}
                       />
                     </span>
                   )}

@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/scarletkc/Hatoba.git",
+  "commit": "0cc0fb43c0197f80da1853d1ff37d2e343480421",
+  "version": "0.8.10",
+  "hostProtocol": 1,
+  "minimumApi": 20,
+  "targetApi": 26
+}

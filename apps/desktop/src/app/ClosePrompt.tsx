@@ -1,29 +1,21 @@
 import { useEffect, useState } from "react";
 import { Button, Checkbox, Dialog } from "@hatoba/ui";
-import { confirmInstall } from "@/features/settings/AboutPane";
 import { translate, useT } from "@/i18n";
 import { api } from "@/ipc/api";
+import { useBackendEvent } from "@/ipc/useBackendEvent";
 import { useApp } from "./store";
 import { useOfferedUpdate, useUpdate } from "./update";
 import { hostCapabilities } from "@/lib/hostServices";
 
-/**
- * WIN-10: the close button's question on Windows and Linux, whether to minimize Hatoba to the
- * system tray or quit. The backend asks while the device pref says so and a tray shows; a
- * remembered choice goes into that pref, which Settings → General changes.
- */
 export function ClosePrompt() {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [remember, setRemember] = useState(false);
 
-  useEffect(() => {
-    const sub = api.listen("window://close-prompt", () => {
-      setRemember(false);
-      setOpen(true);
-    });
-    return () => void sub.then((un) => un());
-  }, []);
+  useBackendEvent("window://close-prompt", () => {
+    setRemember(false);
+    setOpen(true);
+  });
 
   if (!open) return null;
   const choose = async (action: "tray" | "quit") => {
@@ -59,12 +51,6 @@ export function ClosePrompt() {
   );
 }
 
-/**
- * WIN-10: the tray menu speaks the app's language, and **Lock** works while the vault is unlocked.
- * While a check has found a newer release, **Update to vX.Y.Z** opens Settings → About and installs
- * it as **Download and Install** there does, unless a package manager installed Hatoba. The backend
- * lists the running forwards (FWD-05) under these labels.
- */
 export function useTrayMenu() {
   const locale = useT().locale;
   const unlocked = useApp((st) => st.phase === "unlocked");
@@ -90,14 +76,14 @@ export function useTrayMenu() {
       .catch(() => {});
   }, [locale, unlocked, version, installing]);
 
-  useEffect(() => {
-    // The backend has already brought the window back.
-    const sub = api.listen("tray://update", () => {
-      const update = useUpdate.getState().result?.update;
-      if (useApp.getState().phase !== "unlocked" || !update) return;
-      useApp.getState().openSettings(true, "about");
-      void confirmInstall((key, params) => translate(locale, key, params), update);
-    });
-    return () => void sub.then((un) => un());
-  }, [locale]);
+  // The backend has already brought the window back.
+  useBackendEvent("tray://update", () => {
+    const update = useUpdate.getState().result?.update;
+    if (useApp.getState().phase !== "unlocked" || !update) return;
+    useApp.getState().openSettings(true, "about");
+    // The settings window that just opened loads the same code.
+    void import("@/features/settings/AboutPane")
+      .then(({ confirmInstall }) => confirmInstall((key, params) => translate(locale, key, params), update))
+      .catch((e: unknown) => console.error("update confirmation failed", e));
+  });
 }

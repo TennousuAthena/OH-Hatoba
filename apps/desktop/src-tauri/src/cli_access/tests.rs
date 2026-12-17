@@ -1,8 +1,14 @@
 use hatoba_assistant::ai::memory;
+use hatoba_cli::protocol::AuthKind;
 use hatoba_core::KdfParams;
-use hatoba_core::model::{Group, HostProxy, KeyAlgorithm, SshKey, TelnetHost};
+use hatoba_core::model::{Group, Host, HostProxy, KeyAlgorithm, SshKey, TelnetHost};
+use hatoba_core::vault::Vault;
 use zeroize::Zeroizing;
 
+use super::exec::pass_stdin;
+#[cfg(unix)]
+use super::server::peer_uid;
+use super::transfer::join_remote;
 use super::*;
 
 fn vault() -> Vault {
@@ -36,7 +42,6 @@ fn hosts_are_found_by_id_or_by_name() {
         .unwrap();
     assert_eq!(find_host(&v, &db).unwrap().0, db);
     assert_eq!(find_host(&v, "db").unwrap().0, db);
-    // As `hatoba <name>` finds it: without case, and around spaces.
     assert_eq!(find_host(&v, " my server ").unwrap().0, web);
 
     let missing = find_host(&v, "nope").unwrap_err();
@@ -71,7 +76,6 @@ fn a_telnet_host_is_left_out_and_named_as_one() {
             "{error}"
         );
     }
-    // An SSH host of the same name is the one a command means.
     let ssh = v
         .put(None, Item::Host(host("core switch", HostAuth::Agent)))
         .unwrap();
@@ -128,7 +132,6 @@ fn the_host_list_names_groups_and_jump_hosts_and_holds_no_secret() {
     assert_eq!(hosts[0].jump.as_deref(), Some("bastion"));
     assert_eq!(hosts[0].ai_notes, "Logs are in /var/log/app.");
     assert_eq!(hosts[1].auth, AuthKind::Password);
-    // A password that is not saved is asked for.
     assert_eq!(hosts[2].auth, AuthKind::Ask);
 
     let json = serde_json::to_string(&hosts).unwrap();
@@ -147,7 +150,6 @@ fn a_missing_password_says_how_to_give_it() {
         .unwrap();
     let message = config_error(&error, "db");
     assert!(message.starts_with("db has no saved password") && message.contains("--no-prompt"));
-    // Asked for in the window instead.
     let asking = Overrides {
         ask_password: true,
         ..Overrides::default()
@@ -158,11 +160,11 @@ fn a_missing_password_says_how_to_give_it() {
     assert_eq!(config_error(&AppError::locked(), "db"), LOCKED);
 }
 
-/// HOST-15: `hatoba memory` saves, lists and deletes under the `memory` tool's rules, among the
-/// global memories or a saved SSH host's.
 #[test]
 fn memory_commands_follow_the_memory_tools_rules() {
-    use hatoba_ai::tools::MemoryAction::{Delete, Save};
+    use hatoba_ai::entry::ToolStatus;
+    use hatoba_ai::tools::MemoryAction::{Delete, Edit, Read, Save};
+    use hatoba_ai::tools::{MemoryAction, MemoryArgs, MemoryScope};
     use hatoba_core::model::SETTINGS_ID;
 
     let mut v = vault();
@@ -179,66 +181,68 @@ fn memory_commands_follow_the_memory_tools_rules() {
     )
     .unwrap();
 
-    // Nothing yet: the listing says so beside an empty stdout, and JSON is an empty list.
     assert_eq!(
-        memories::list(&v, None, false).unwrap(),
+        memories::list(&v, "db", false).unwrap(),
         memories::Listing {
             text: String::new(),
-            notice: Some("no global memories are saved in Hatoba yet".into()),
+            notice: Some("no memories of db are saved in Hatoba yet".into()),
         }
     );
     assert_eq!(
-        memories::list(&v, Some("db"), false)
-            .unwrap()
-            .notice
-            .as_deref(),
-        Some("no global memories and no memories of db are saved in Hatoba yet")
-    );
-    assert_eq!(
-        memories::list(&v, Some("db"), true).unwrap(),
+        memories::list(&v, "db", true).unwrap(),
         memories::Listing {
             text: "[]\n".into(),
             notice: None,
         }
     );
 
-    let mut change = |host: Option<&str>, action, name: &str, content: Option<&str>| {
-        memories::change(
-            &mut v,
-            host,
-            action,
-            name.to_owned(),
-            content.map(str::to_owned),
-        )
+    let global = MemoryArgs {
+        content: Some("Chinese.".into()),
+        ..MemoryArgs::new(Save, MemoryScope::Global, "reply language")
+    };
+    assert_eq!(memory::run(&mut v, None, &global).0, ToolStatus::Ok);
+
+    let on_host =
+        |action: MemoryAction, name: &str| MemoryArgs::new(action, MemoryScope::Host, name);
+    let mut change = |host: &str, action, name: &str, content: Option<&str>| {
+        let args = MemoryArgs {
+            content: content.map(str::to_owned),
+            ..on_host(action, name)
+        };
+        memories::run(&mut v, host, args)
     };
     assert_eq!(
-        change(None, Save, "reply language", Some("Chinese.\n")).unwrap(),
-        "Saved the global memory \"reply language\"."
-    );
-    // A host is named by its name or its id, as for exec.
-    assert_eq!(
-        change(Some("DB"), Save, "sudo use", Some("Uses doas.")).unwrap(),
+        change("DB", Save, "sudo use", Some("Uses doas.")).unwrap(),
         "Saved the host memory \"sudo use\" of db."
     );
-    // A save under a name that exists replaces that memory.
-    change(Some(&db), Save, "sudo use", Some("Uses doas,\n\nnot sudo.")).unwrap();
+    change(&db, Save, "sudo use", Some("Uses doas,\n\nnot sudo.")).unwrap();
     assert_eq!(
-        change(None, Save, "empty", Some(" ")).unwrap_err(),
+        change("db", Save, "empty", Some(" ")).unwrap_err(),
         "The memory is empty. To remove a memory, delete it."
     );
     assert!(
-        change(Some("nope"), Save, "x", Some("y"))
+        change("nope", Save, "x", Some("y"))
             .unwrap_err()
             .contains("no saved host is named nope")
     );
     assert!(
-        change(Some("core switch"), Save, "x", Some("y"))
+        change("core switch", Save, "x", Some("y"))
             .unwrap_err()
             .contains("is a Telnet host")
     );
     assert_eq!(
-        change(None, Delete, "sudo use", None).unwrap_err(),
-        "There is no global memory named \"sudo use\". The global memories: \"reply language\"."
+        change("db", Delete, "reply language", None).unwrap_err(),
+        "There is no host memory named \"reply language\" of db. The host memories of db: \
+         \"sudo use\"."
+    );
+    assert_eq!(
+        change("db", Read, "reply language", None).unwrap_err(),
+        "There is no host memory named \"reply language\" of db. The host memories of db: \
+         \"sudo use\"."
+    );
+    assert_eq!(
+        change("db", Read, "sudo use", None).unwrap(),
+        "Uses doas,\n\nnot sudo."
     );
 
     let stored: Vec<(String, Option<String>)> = v
@@ -254,59 +258,134 @@ fn memory_commands_follow_the_memory_tools_rules() {
         ]
     );
 
-    // Without a host, the global ones; with it, the host's after them.
-    let day = memory::listed(&v, None)[0].updated.clone();
+    let day = memory::listed(&v, &memory::Scope::Host(db.clone()))[0]
+        .updated
+        .clone();
     assert_eq!(day.len(), 10, "{day}");
     assert_eq!(
-        memories::list(&v, None, false).unwrap(),
+        memories::list(&v, "db", false).unwrap(),
         memories::Listing {
-            text: format!("reply language (global, {day})\n  Chinese.\n"),
+            text: format!("sudo use ({day})\n  Uses doas,\n\n  not sudo.\n"),
             notice: None,
         }
     );
-    assert_eq!(
-        memories::list(&v, Some("db"), false).unwrap().text,
-        format!(
-            "reply language (global, {day})\n  Chinese.\n\nsudo use (host db, {day})\n  Uses \
-             doas,\n\n  not sudo.\n"
-        )
-    );
     let json: serde_json::Value =
-        serde_json::from_str(&memories::list(&v, Some("db"), true).unwrap().text).unwrap();
+        serde_json::from_str(&memories::list(&v, "db", true).unwrap().text).unwrap();
     assert_eq!(
         json,
         serde_json::json!([
             {
-                "name": "reply language",
-                "scope": "global",
-                "updated": day,
-                "content": "Chinese.",
-            },
-            {
                 "name": "sudo use",
-                "scope": "host",
-                "host": "db",
                 "updated": day,
                 "content": "Uses doas,\n\nnot sudo.",
             },
         ])
     );
 
+    // A memory with a description is listed by it, marked, and read when needed.
+    let deploy = |v: &mut _| {
+        let args = MemoryArgs {
+            description: Some("How db is deployed".to_owned()),
+            content: Some("Pull.\nRestart.".to_owned()),
+            ..on_host(Save, "deploy")
+        };
+        memories::run(v, "db", args)
+    };
+    deploy(&mut v).unwrap();
     assert_eq!(
-        memories::change(&mut v, Some("db"), Delete, "sudo use".into(), None).unwrap(),
+        memories::list(&v, "db", false).unwrap(),
+        memories::Listing {
+            text: format!(
+                "sudo use ({day})\n  Uses doas,\n\n  not sudo.\n\ndeploy ({day}, read when \
+                 needed)\n  How db is deployed\n"
+            ),
+            notice: Some(
+                "For the text of a memory marked read when needed: hatoba memory read --host \
+                 <host> <name>"
+                    .into()
+            ),
+        }
+    );
+    let listing = memories::list(&v, "db", true).unwrap();
+    assert!(
+        listing
+            .notice
+            .unwrap()
+            .ends_with("hatoba memory read --host <host> <name>")
+    );
+    let json: serde_json::Value = serde_json::from_str(&listing.text).unwrap();
+    assert_eq!(
+        json[1],
+        serde_json::json!({
+            "name": "deploy",
+            "updated": day,
+            "description": "How db is deployed",
+        })
+    );
+    assert_eq!(
+        memories::run(&mut v, "db", on_host(Read, "deploy")).unwrap(),
+        "Pull.\nRestart."
+    );
+
+    // An edit changes the text, the description, or both, and keeps the rest.
+    let edit = MemoryArgs {
+        old_string: Some("Restart.".into()),
+        new_string: Some("Restart caddy.".into()),
+        ..on_host(Edit, "deploy")
+    };
+    assert_eq!(
+        memories::run(&mut v, "db", edit).unwrap(),
+        "Edited the host memory \"deploy\" of db."
+    );
+    let describe = MemoryArgs {
+        description: Some("Release steps".into()),
+        ..on_host(Edit, "deploy")
+    };
+    memories::run(&mut v, "db", describe).unwrap();
+    let deployed = &memory::listed(&v, &memory::Scope::Host(db.clone()))[1];
+    assert_eq!(deployed.description.as_deref(), Some("Release steps"));
+    assert_eq!(
+        memories::run(&mut v, "db", on_host(Read, "deploy")).unwrap(),
+        "Pull.\nRestart caddy."
+    );
+    assert_eq!(
+        memories::run(&mut v, "db", on_host(Edit, "reply language")).unwrap_err(),
+        memories::run(&mut v, "db", on_host(Read, "reply language")).unwrap_err()
+    );
+    // A program reaches only a host's memories, whatever the scope it asks for.
+    let global_edit = MemoryArgs {
+        scope: MemoryScope::Global,
+        old_string: Some("Chinese".into()),
+        new_string: Some("English".into()),
+        ..on_host(Edit, "reply language")
+    };
+    assert!(
+        memories::run(&mut v, "db", global_edit)
+            .unwrap_err()
+            .starts_with("There is no host memory named \"reply language\" of db.")
+    );
+    assert_eq!(v.ai_memories()[0].1.content, "Chinese.");
+
+    assert_eq!(
+        memories::run(&mut v, "db", on_host(Delete, "deploy")).unwrap(),
+        "Deleted the host memory \"deploy\" of db."
+    );
+
+    assert_eq!(
+        memories::run(&mut v, "db", on_host(Delete, "sudo use")).unwrap(),
         "Deleted the host memory \"sudo use\" of db."
     );
     assert_eq!(v.ai_memories().len(), 1);
 
-    // While memory is off, nothing is listed or saved.
     let mut settings = v.settings();
     settings.ai.memory = false;
     v.put(Some(SETTINGS_ID), Item::Settings(settings)).unwrap();
-    assert_eq!(memories::list(&v, None, true).unwrap_err(), memory::OFF);
-    assert_eq!(
-        memories::change(&mut v, None, Save, "x".into(), Some("y".into())).unwrap_err(),
-        memory::OFF
-    );
+    assert_eq!(memories::list(&v, "db", true).unwrap_err(), memory::OFF);
+    let save = MemoryArgs {
+        content: Some("y".into()),
+        ..on_host(Save, "x")
+    };
+    assert_eq!(memories::run(&mut v, "db", save).unwrap_err(), memory::OFF);
     assert_eq!(v.ai_memories().len(), 1);
 }
 
@@ -324,9 +403,8 @@ fn a_sudo_password_is_kept_for_its_host_until_unused_for_15_minutes() {
         cli.kept_sudo("h1\nv1").as_deref().map(String::as_str),
         Some("pw")
     );
-    // The host connects another way now.
     assert!(cli.kept_sudo("h1\nv2").is_none());
-    lock(&cli.sudo).get_mut("h1\nv1").unwrap().used = SystemTime::now() - SUDO_KEPT;
+    cli.sudo.lock_unpoisoned().get_mut("h1\nv1").unwrap().used = SystemTime::now() - SUDO_KEPT;
     assert!(cli.kept_sudo("h1\nv1").is_none());
     assert_eq!(detail(true, "ls".into()), "sudo ls");
     assert_eq!(detail(false, "ls".into()), "ls");
@@ -340,4 +418,44 @@ fn requests_for_one_host_find_its_sudo_password_one_at_a_time() {
     assert!(cli.sudo_turn("h2\nv1").try_lock_owned().is_ok());
     drop(first);
     assert!(cli.sudo_turn("h1\nv1").try_lock_owned().is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_closed_before_it_is_accepted_is_still_the_users() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = std::env::temp_dir().join(format!("hatoba-peer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cli.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let owner = std::fs::metadata(&path).unwrap().uid();
+    let mut command = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    command.write_all(b"request and stdin").unwrap();
+    drop(command);
+    let (stream, _) = listener.accept().await.unwrap();
+    let uid = peer_uid(&stream);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(uid.unwrap(), owner);
+}
+
+#[tokio::test]
+async fn a_stdin_connection_passes_what_it_brings() {
+    let (give, take) = oneshot::channel::<Input>();
+    let (input, mut stdin) = mpsc::channel(4);
+    assert!(give.send(Box::new(&b"echo ok\n"[..])).is_ok());
+    assert!(pass_stdin(take, input).await);
+    assert_eq!(stdin.recv().await.unwrap(), b"echo ok\n");
+    assert!(stdin.recv().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stdin_connection_that_does_not_come_is_not_an_empty_stdin() {
+    let (_give, take) = oneshot::channel::<Input>();
+    let (input, mut stdin) = mpsc::channel(4);
+    let started = tokio::time::Instant::now();
+    assert!(!pass_stdin(take, input).await);
+    assert_eq!(started.elapsed(), REQUEST_WAIT);
+    assert!(stdin.recv().await.is_none());
 }

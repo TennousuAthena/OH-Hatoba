@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { DisclosureCaret, Icon, controlStyles } from "@hatoba/ui";
 import { useT, type MessageKey } from "@/i18n";
 import type { AiFileChange, AiToolCall } from "@/ipc/types";
@@ -8,11 +8,12 @@ import type { HostInfo } from "../calls/hostInfo";
 import { callRevealKey, type LiveResponse } from "../turn";
 import { Markdown } from "./Markdown";
 import { CopyButton, ForkButton, MessageTime } from "./MessageActions";
-import type { ReplyEnd } from "./replies";
 import s from "./Messages.module.css";
 
-/** The reply of the turn: what streams of it, or until then what it waits for, in the place its text will take. */
-export function LiveMessage({
+const EMPTY_CALLS: readonly AiToolCall[] = [];
+const STREAMING_VIEW: CallView = { kind: "streaming" };
+
+export const LiveMessage = memo(function LiveMessage({
   slotId,
   live,
   pending,
@@ -23,26 +24,24 @@ export function LiveMessage({
   pending: MessageKey | null;
   host: HostInfo | null;
 }) {
+  const calls = live?.toolCalls ?? EMPTY_CALLS;
+  const views = useMemo(() => calls.map(() => STREAMING_VIEW), [calls]);
   return (
     <div className={cx(s.item, s.enter)}>
       <AssistantMessage
         slotId={slotId}
         text={live?.text ?? ""}
         reasoning={live?.reasoning || null}
-        calls={live?.toolCalls ?? []}
-        view={() => ({ kind: "streaming" })}
+        calls={calls}
+        views={views}
         host={host}
         streaming
         pending={pending}
       />
     </div>
   );
-}
+});
 
-/**
- * The first line of a reply with nothing to show yet. It has the reasoning header's place and size, so the header
- * (the same "Thinking" with its caret) or the reply's text takes over where it stands.
- */
 export function PendingLine({ label }: { label: MessageKey }) {
   const t = useT();
   return (
@@ -57,64 +56,87 @@ export function PendingLine({ label }: { label: MessageKey }) {
   );
 }
 
-export function AssistantMessage({
+interface AssistantMessageProps {
+  slotId: string;
+  entryId?: string;
+  text: string;
+  reasoning: string | null;
+  calls: readonly AiToolCall[];
+  views: readonly CallView[];
+  changes?: readonly (AiFileChange | undefined)[];
+  busy?: boolean;
+  host: HostInfo | null;
+  streaming?: boolean;
+  noAnswerShown?: boolean;
+  flash?: string | null;
+  replyText?: string;
+  replyAt?: number;
+  onFork?: (entryId: string) => void;
+  pending?: MessageKey | null;
+}
+
+function sameList<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+  return true;
+}
+
+function sameAssistantProps(prev: AssistantMessageProps, next: AssistantMessageProps): boolean {
+  return (
+    prev.slotId === next.slotId &&
+    prev.entryId === next.entryId &&
+    prev.text === next.text &&
+    prev.reasoning === next.reasoning &&
+    prev.calls === next.calls &&
+    sameList(prev.views, next.views) &&
+    sameList(prev.changes, next.changes) &&
+    prev.busy === next.busy &&
+    prev.host === next.host &&
+    prev.streaming === next.streaming &&
+    prev.noAnswerShown === next.noAnswerShown &&
+    prev.flash === next.flash &&
+    prev.replyText === next.replyText &&
+    prev.replyAt === next.replyAt &&
+    prev.onFork === next.onFork &&
+    prev.pending === next.pending
+  );
+}
+
+export const AssistantMessage = memo(function AssistantMessage({
   slotId,
   entryId,
   text,
   reasoning,
   calls,
-  view,
-  change,
+  views,
+  changes,
   busy,
   host,
   streaming,
   noAnswerShown,
   flash,
-  reply,
+  replyText,
+  replyAt,
   onFork,
   pending,
-}: {
-  slotId: string;
-  /** The stored entry; a reply still streaming has none. */
-  entryId?: string;
-  text: string;
-  reasoning: string | null;
-  calls: AiToolCall[];
-  view: (call: AiToolCall) => CallView;
-  /** AI-41: the change a call made that this device keeps, to revert. */
-  change?: (call: AiToolCall) => AiFileChange | undefined;
-  /** The conversation is not idle, so nothing is reverted now. */
-  busy?: boolean;
-  host: HostInfo | null;
-  streaming?: boolean;
-  /** The turn's outcome below says that this reply has no answer (§13.1), so the reply does not say it too. */
-  noAnswerShown?: boolean;
-  /** The highlighted search hit (AI-24). */
-  flash?: string | null;
-  /** The finished reply this entry ends: its text for Copy, and when it ended. */
-  reply?: ReplyEnd;
-  /** AI-43: Fork from Here under the finished reply. */
-  onFork?: () => void;
-  /** What a streaming reply with nothing to show waits for. */
-  pending?: MessageKey | null;
-}) {
+}: AssistantMessageProps) {
   const thinking = !!streaming && !text && calls.length === 0;
   return (
     <div className={s.assistant}>
       {pending && <PendingLine label={pending} />}
       {reasoning && <Reasoning text={reasoning} active={thinking} />}
       {text && <Markdown text={text} streaming={streaming && calls.length === 0} />}
-      {/* No answer: nothing at all, or only reasoning. */}
       {!text.trim() && calls.length === 0 && !streaming && !noAnswerShown && <EmptyReply />}
-      {calls.map((call) => {
+      {calls.map((call, i) => {
         const reveal = entryId ? callRevealKey(entryId, call.id) : undefined;
         return (
           <ToolBlock
             key={call.id}
             slotId={slotId}
             call={call}
-            view={view(call)}
-            change={change?.(call)}
+            view={views[i]}
+            change={changes?.[i]}
             busy={!!busy}
             host={host}
             reveal={reveal}
@@ -122,23 +144,22 @@ export function AssistantMessage({
           />
         );
       })}
-      {reply && (
+      {replyAt !== undefined && (
         <div className={s.replyFoot}>
-          {reply.text && <CopyButton text={reply.text} />}
-          {onFork && <ForkButton onFork={onFork} />}
-          <MessageTime at={reply.at} />
+          {replyText && <CopyButton text={replyText} />}
+          {onFork && entryId && <ForkButton onFork={() => onFork(entryId)} />}
+          <MessageTime at={replyAt} />
         </div>
       )}
     </div>
   );
-}
+}, sameAssistantProps);
 
 export function EmptyReply() {
   const t = useT();
   return <div className={s.muted}>{t("ai.emptyReply")}</div>;
 }
 
-/** AI-06: reasoning above the answer, collapsed by default. */
 function Reasoning({ text, active }: { text: string; active: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);

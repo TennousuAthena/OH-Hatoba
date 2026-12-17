@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import {
   ErrorText,
   HintText,
@@ -20,12 +29,15 @@ import { api } from "@/ipc/api";
 import type { AppError, FileEntry } from "@/ipc/types";
 import { writeClipboard } from "@/lib/clipboard";
 import { cx } from "@/lib/cx";
+import { isHarmonyOS } from "@/ipc/api";
 import { hostCapabilities } from "@/lib/hostServices";
+import { isMac } from "@/lib/platform";
+import { ALONE, nextSelection, type PickKeys } from "@/lib/selection";
 import { editFile } from "@/session/edits";
-import { useTransfers } from "@/session/transfers";
+import { browseDirectory } from "./directory";
 import { EditList } from "./EditList";
 import { fileIcon } from "./fileIcon";
-import { pickSavePath, pickUploadFiles } from "./native";
+import { pickDownloadFolder, pickSavePath, pickUploadFiles } from "./native";
 import { joinPath, parentPath, splitLastSegment } from "./paths";
 import { TransferList } from "./TransferList";
 import { useFileDrop } from "./useFileDrop";
@@ -33,7 +45,6 @@ import s from "./SftpPanel.module.css";
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-/** Folders first, then names (dot-files sort before letters). */
 function sortEntries(list: FileEntry[]): FileEntry[] {
   return [...list].sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || collator.compare(a.name, b.name));
 }
@@ -44,7 +55,6 @@ function shortDate(ms: number | null): string {
   return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/** SFTP-04: permissions, exact size and modification time on hover. */
 function tooltip(e: FileEntry): string {
   const lines = [
     e.name,
@@ -61,8 +71,12 @@ function tooltip(e: FileEntry): string {
   return lines.join("\n");
 }
 
+function revealRow(list: Element, index: number) {
+  list.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
+}
+
 interface Props {
-  /** The terminal tab, whose edited files (SFTP-05) outlive a reconnect. */
+  /** Its edited files outlive a reconnect. */
   tabId: string;
   sessionId: string;
   hostName: string;
@@ -70,96 +84,161 @@ interface Props {
   active: boolean;
 }
 
-/** Remote file browser to the right of a terminal (SFTP-01..05). */
 export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
-  const requestSeq = useRef(0);
-  /** The folder of the latest load, which the unlock retries when the lock refused it. */
-  const requested = useRef<string | null>(null);
+  const directory = useRef<ReturnType<typeof browseDirectory> | null>(null);
   const [cwd, setCwd] = useState<string | null>(null);
-  const cwdRef = useRef<string | null>(null);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  /** Paths in the order they were picked; the last one is the focused row. */
+  const [selected, setSelected] = useState<string[]>([]);
+  const anchor = useRef<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const editing = renaming !== null || creating;
+  const initial = useRef({ active, editing });
+  useLayoutEffect(() => {
+    initial.current = { active, editing };
+  });
   const menu = useMenu();
   const [menuEntries, setMenuEntries] = useState<MenuEntry[]>([]);
-
-  /** Load a directory; `null` means the home directory (SFTP-01). */
-  const load = useCallback(
-    async (path: string | null) => {
-      const seq = ++requestSeq.current;
-      requested.current = path;
-      setLoading(true);
-      setError(null);
-      try {
-        const dir = path ?? (await api.sftp_home(sessionId));
-        const list = await api.sftp_list(sessionId, dir);
-        if (seq !== requestSeq.current) return;
-        cwdRef.current = dir;
-        setCwd(dir);
-        setEntries(sortEntries(list));
-        setSelected(null);
-        setRenaming(null);
-        setCreating(false);
-      } catch (e) {
-        if (seq !== requestSeq.current) return;
-        setError(e as AppError);
-      } finally {
-        if (seq === requestSeq.current) setLoading(false);
-      }
-    },
-    [sessionId],
-  );
+  const listRef = useRef<HTMLDivElement>(null);
+  /** Set when another folder has been listed: the row to show once it renders, or null for the top. */
+  const reveal = useRef<string | null | undefined>(undefined);
+  /**
+   * Where the selection goes once a listing shows `to`: a renamed row's new path takes the place of `from`,
+   * and a new folder (`from` null) becomes the whole selection.
+   */
+  const follow = useRef<{ from: string | null; to: string } | null>(null);
 
   useEffect(() => {
-    void load(null);
-  }, [load]);
+    directory.current = browseDirectory(
+      sessionId,
+      {
+        loading: setLoading,
+        refreshing: setRefreshing,
+        retrying: setRetrying,
+        error: setError,
+        listed(dir, list, previous) {
+          setCwd(dir);
+          setEntries(sortEntries(list));
+          if (previous === dir) {
+            const listed = new Set(list.map((entry) => entry.path));
+            const moved = follow.current;
+            if (moved && listed.has(moved.to)) {
+              setSelected((paths) =>
+                moved.from === null ? [moved.to] : paths.map((p) => (p === moved.from ? moved.to : p)),
+              );
+              if (moved.from === null || anchor.current === moved.from) anchor.current = moved.to;
+            }
+            setSelected((paths) =>
+              paths.every((path) => listed.has(path)) ? paths : paths.filter((p) => listed.has(p)),
+            );
+            if (anchor.current !== null && !listed.has(anchor.current)) anchor.current = null;
+            setRenaming((path) => (path !== null && listed.has(path) ? path : null));
+            return;
+          }
+          // As in a file manager, a folder opens at its top, and going up selects the folder you came from.
+          const cameFrom = previous
+            ? list.find((e) => previous === e.path || previous.startsWith(`${e.path}/`))
+            : undefined;
+          setSelected(cameFrom ? [cameFrom.path] : []);
+          anchor.current = cameFrom?.path ?? null;
+          setRenaming(null);
+          setCreating(false);
+          follow.current = null;
+          reveal.current = cameFrom?.path ?? null;
+        },
+      },
+      initial.current,
+    );
+    return () => {
+      directory.current?.dispose();
+      directory.current = null;
+    };
+  }, [sessionId]);
 
-  const refresh = useCallback(() => void load(cwdRef.current), [load]);
-
-  // Refresh after an upload finishes.
-  const uploadsDone = useTransfers((st) => st.uploadsDone[sessionId] ?? 0);
-  const seenUploads = useRef(uploadsDone);
+  const closeMenu = menu.close;
   useEffect(() => {
-    if (uploadsDone !== seenUploads.current) {
-      seenUploads.current = uploadsDone;
-      refresh();
-    }
-  }, [uploadsDone, refresh]);
+    directory.current?.setActive(active);
+    // The menu would stay over the next tab and keep the keys for this one.
+    if (!active) closeMenu();
+  }, [active, closeMenu]);
 
-  // SEC-03: nothing reaches the server behind the lock screen; a load refused there runs again
-  // after the unlock.
+  useEffect(() => {
+    directory.current?.setEditing(editing);
+  }, [editing]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const path = reveal.current;
+    if (path === undefined || !list) return;
+    reveal.current = undefined;
+    list.scrollTop = 0;
+    const index = entries.findIndex((entry) => entry.path === path);
+    if (index >= 0) revealRow(list, index);
+  }, [entries]);
+
+  const refresh = () => directory.current?.refresh();
   const unlocked = useApp((st) => st.phase === "unlocked");
-  useEffect(() => {
-    if (unlocked && error?.code === "locked") void load(requested.current);
-  }, [unlocked, error, load]);
+  const platform = useApp((st) => st.info.platform);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const focus = selected.length > 0 ? selected[selected.length - 1] : null;
+
+  // A renamed row moves to where its new name sorts, and a new folder appears where its name sorts.
+  // Either shows there if it has the keyboard selection, as in a file manager.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const moved = follow.current;
+    if (!moved || !list) return;
+    const index = entries.findIndex((entry) => entry.path === moved.to);
+    if (index < 0) return;
+    follow.current = null;
+    if (focus === moved.to) revealRow(list, index);
+  }, [entries, focus]);
 
   const fail = (e: unknown) => toast(errorMessage(t, e), "error");
-
-  const upload = async (paths: string[]) => {
-    const dir = cwdRef.current;
-    if (!dir || paths.length === 0) return;
-    const results = await Promise.allSettled(paths.map((p) => api.sftp_upload(sessionId, p, dir)));
+  const failOnAny = (results: PromiseSettledResult<unknown>[]) => {
     const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed) fail(failed.reason);
   };
 
+  const upload = async (paths: string[]) => {
+    if (!cwd || paths.length === 0) return;
+    failOnAny(await Promise.allSettled(paths.map((p) => api.sftp_upload(sessionId, p, cwd))));
+  };
+
   const download = async (entry: FileEntry) => {
-    if (entry.is_dir) return;
-    const local = await pickSavePath(entry.name);
-    if (!local) return;
+    if (entry.is_dir) return false;
     try {
+      const local = await pickSavePath(entry.name);
+      if (!local) return false;
       await api.sftp_download(sessionId, entry.path, local);
+      return true;
     } catch (e) {
       fail(e);
+      return false;
     }
   };
 
-  const open = (entry: FileEntry) => (entry.is_dir ? void load(entry.path) : void download(entry));
+  const downloadInto = async (files: FileEntry[]) => {
+    if (isHarmonyOS()) {
+      // A document grant covers one file. Stop prompting when the user cancels.
+      for (const entry of files) {
+        if (!(await download(entry))) break;
+      }
+      return;
+    }
+    const dir = await pickDownloadFolder();
+    if (!dir) return;
+    failOnAny(await Promise.allSettled(files.map((f) => api.sftp_download_into(sessionId, f.path, dir))));
+  };
+
+  const open = (entry: FileEntry) => (entry.is_dir ? directory.current?.open(entry.path) : void download(entry));
 
   const validName = (name: string) => {
     const ok = name.trim() !== "" && !name.includes("/");
@@ -167,43 +246,47 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
     return ok;
   };
 
-  const createFolder = async (name: string) => {
+  /** `select` when it was named with Enter: the keys then go on from the new folder. */
+  const createFolder = async (name: string, select: boolean) => {
     setCreating(false);
-    const dir = cwdRef.current;
-    if (!dir || !validName(name)) return;
+    if (!cwd || !validName(name)) return;
+    const path = joinPath(cwd, name.trim());
     try {
-      await api.sftp_mkdir(sessionId, joinPath(dir, name.trim()));
+      await api.sftp_mkdir(sessionId, path);
+      if (select) follow.current = { from: null, to: path };
     } catch (e) {
       fail(e);
     }
-    refresh();
+    directory.current?.changed(cwd);
   };
 
   const rename = async (entry: FileEntry, name: string) => {
     setRenaming(null);
     if (name === entry.name || !validName(name)) return;
+    const path = joinPath(parentPath(entry.path), name.trim());
     try {
-      await api.sftp_rename(sessionId, entry.path, joinPath(parentPath(entry.path), name.trim()));
+      await api.sftp_rename(sessionId, entry.path, path);
+      follow.current = { from: entry.path, to: path };
     } catch (e) {
       fail(e);
     }
-    refresh();
+    directory.current?.changed(parentPath(entry.path));
   };
 
-  const remove = async (entry: FileEntry) => {
+  const remove = async (list: FileEntry[]) => {
+    if (list.length === 0) return;
+    const one = list.length === 1 ? list[0] : null;
     const ok = await confirm({
-      title: t("sftp.delete.title", { name: entry.name }),
-      body: t(entry.is_dir ? "sftp.delete.dir" : "sftp.delete.file"),
+      title: one ? t("sftp.delete.title", { name: one.name }) : t("sftp.delete.titleMany", { n: list.length }),
+      body: one
+        ? t(one.is_dir ? "sftp.delete.dir" : "sftp.delete.file")
+        : t(list.some((e) => e.is_dir) ? "sftp.delete.items" : "sftp.delete.files"),
       confirmLabel: t("btn.delete"),
       danger: true,
     });
     if (!ok) return;
-    try {
-      await api.sftp_remove(sessionId, entry.path, entry.is_dir);
-    } catch (e) {
-      fail(e);
-    }
-    refresh();
+    failOnAny(await Promise.allSettled(list.map((e) => api.sftp_remove(sessionId, e.path, e.is_dir))));
+    directory.current?.changed(parentPath(list[0].path));
   };
 
   const copyPath = async (path: string) => {
@@ -219,10 +302,34 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
 
   const { dragging, html5 } = useFileDrop(rootRef, active && unlocked, (paths) => void upload(paths));
 
+  const pickWith = (path: string, keys: PickKeys) => {
+    const from = anchor.current ?? focus ?? path;
+    anchor.current = keys.range ? from : path;
+    setSelected(
+      nextSelection(
+        entries.map((e) => e.path),
+        selected,
+        from,
+        path,
+        keys,
+      ),
+    );
+  };
+
+  const click = (e: MouseEvent, path: string) =>
+    pickWith(path, { range: e.shiftKey, add: isMac(platform) ? e.metaKey : e.ctrlKey });
+
+  const selectNone = () => {
+    anchor.current = null;
+    setSelected([]);
+  };
+
   const showMenu = (e: MouseEvent, entry: FileEntry | null) => {
     e.preventDefault();
     e.stopPropagation();
-    setSelected(entry?.path ?? null);
+    const several = entry !== null && selected.length > 1 && selectedSet.has(entry.path);
+    if (!entry) selectNone();
+    else if (!several) pickWith(entry.path, ALONE);
     const common: MenuEntry[] = [
       { label: t("sftp.menu.newFolder"), icon: "folder-plus", onSelect: () => setCreating(true) },
       { label: t("sftp.menu.upload"), icon: "upload-simple", onSelect: () => void pickAndUpload() },
@@ -233,6 +340,16 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
         ...common,
         { kind: "separator" },
         { label: t("sftp.menu.copyPath"), icon: "copy", disabled: !cwd, onSelect: () => cwd && void copyPath(cwd) },
+      ]);
+    } else if (several) {
+      const picked = entries.filter((x) => selectedSet.has(x.path));
+      setMenuEntries([
+        ...(picked.some((x) => x.is_dir)
+          ? []
+          : [{ label: t("sftp.menu.download"), icon: "download-simple", onSelect: () => void downloadInto(picked) }]),
+        { label: t("sftp.menu.delete"), icon: "trash", danger: true, onSelect: () => void remove(picked) },
+        { kind: "separator" },
+        ...common.slice(0, 1),
       ]);
     } else {
       setMenuEntries([
@@ -249,7 +366,7 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
               },
             ]),
         { label: t("sftp.menu.rename"), icon: "pencil-simple", onSelect: () => setRenaming(entry.path) },
-        { label: t("sftp.menu.delete"), icon: "trash", danger: true, onSelect: () => void remove(entry) },
+        { label: t("sftp.menu.delete"), icon: "trash", danger: true, onSelect: () => void remove([entry]) },
         { kind: "separator" },
         { label: t("sftp.menu.copyPath"), icon: "copy", onSelect: () => void copyPath(entry.path) },
         { kind: "separator" },
@@ -259,29 +376,72 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
     menu.openAt({ x: e.clientX, y: e.clientY });
   };
 
+  // The rows reach these through a ref, so the memoized rows keep the same props and still act on the current state.
+  const latest = useRef({ click, open, rename, showMenu });
+  useLayoutEffect(() => {
+    latest.current = { click, open, rename, showMenu };
+  });
+  const rowActions = useMemo<RowActions>(
+    () => ({
+      click: (e, path) => latest.current.click(e, path),
+      open: (entry) => latest.current.open(entry),
+      showMenu: (e, entry) => latest.current.showMenu(e, entry),
+      rename: (entry, name) => void latest.current.rename(entry, name),
+      cancelRename: () => setRenaming(null),
+      focusList: () => listRef.current?.focus(),
+    }),
+    [],
+  );
+
   const onKeyDown = (e: KeyboardEvent) => {
-    if ((e.target as HTMLElement).tagName === "INPUT") return;
-    const index = entries.findIndex((x) => x.path === selected);
-    const current = index >= 0 ? entries[index] : undefined;
+    if ((e.target as HTMLElement).tagName === "INPUT" || isImeEvent(e)) return;
+    // A held Enter or Escape acts once. After it closed a name field, its repeats come here and would open
+    // the row or clear the selection.
+    if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const mac = isMac(platform);
+    const picked = entries.filter((x) => selectedSet.has(x.path));
+    const only = picked.length === 1 ? picked[0] : undefined;
+    if ((mac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      const paths = entries.map((x) => x.path);
+      anchor.current = focus;
+      setSelected(focus ? [...paths.filter((p) => p !== focus), focus] : paths);
+      return;
+    }
     switch (e.key) {
       case "ArrowDown":
       case "ArrowUp": {
         e.preventDefault();
+        if (entries.length === 0) break;
+        const index = entries.findIndex((x) => x.path === focus);
         const next = Math.max(0, Math.min(entries.length - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
-        setSelected(entries[index < 0 ? 0 : next]?.path ?? null);
+        pickWith(entries[next].path, { range: e.shiftKey, add: false });
+        revealRow(e.currentTarget, next);
         break;
       }
+      case "Escape":
+        if (selected.length > 0) {
+          e.preventDefault();
+          selectNone();
+        }
+        break;
       case "Enter":
-        if (current) open(current);
+        if (only) open(only);
+        else if (picked.length > 1 && !picked.some((x) => x.is_dir)) void downloadInto(picked);
         break;
       case "F2":
-        if (current) setRenaming(current.path);
+        if (only) setRenaming(only.path);
         break;
       case "Delete":
-        if (current) void remove(current);
+        void remove(picked);
         break;
       case "Backspace":
-        if (cwd && cwd !== "/") void load(parentPath(cwd));
+        if (mac && e.metaKey) void remove(picked);
+        else if (cwd && cwd !== "/") directory.current?.open(parentPath(cwd));
         break;
     }
   };
@@ -307,7 +467,12 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
           disabled={!cwd}
           onClick={() => setCreating(true)}
         />
-        <IconButton icon="arrows-clockwise" label={t("sftp.refresh")} className={s.iconBtn} onClick={refresh} />
+        <IconButton
+          icon="arrows-clockwise"
+          label={t("sftp.refresh")}
+          className={cx(s.iconBtn, refreshing && s.spin)}
+          onClick={refresh}
+        />
       </div>
 
       <div className={s.pathBar}>
@@ -318,7 +483,7 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
           label={t("sftp.parent")}
           className={s.back}
           disabled={!cwd || cwd === "/"}
-          onClick={() => cwd && void load(parentPath(cwd))}
+          onClick={() => cwd && directory.current?.open(parentPath(cwd))}
         />
         <span className={cx(s.path, "selectable")} title={cwd ?? undefined}>
           {dirPrefix}
@@ -336,12 +501,14 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
 
       <div
         className={s.list}
+        ref={listRef}
         tabIndex={0}
         role="listbox"
         aria-label={t("sftp.title")}
+        aria-multiselectable
         aria-busy={loading}
         onKeyDown={onKeyDown}
-        onClick={(e) => e.target === e.currentTarget && setSelected(null)}
+        onClick={(e) => e.target === e.currentTarget && selectNone()}
         onContextMenu={(e) => showMenu(e, null)}
       >
         {creating && (
@@ -351,45 +518,26 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
               <NameInput
                 initial={t("sftp.newFolderName")}
                 selectAll
-                onCommit={(v) => void createFolder(v)}
+                onCommit={(v, byKey) => void createFolder(v, byKey)}
                 onCancel={() => setCreating(false)}
+                returnFocus={rowActions.focusList}
               />
             </span>
             <span />
             <span />
           </div>
         )}
-        {entries.map((entry) => {
-          const icon = fileIcon(entry);
-          return (
-            <div
-              key={entry.path}
-              role="option"
-              aria-selected={selected === entry.path}
-              className={cx(s.row, selected === entry.path && s.rowSelected)}
-              title={renaming === entry.path ? undefined : tooltip(entry)}
-              onClick={() => setSelected(entry.path)}
-              onDoubleClick={() => renaming !== entry.path && open(entry)}
-              onContextMenu={(e) => showMenu(e, entry)}
-            >
-              <span className={s.nameCell}>
-                <Icon name={icon.name} fill={icon.fill} size={14} color={icon.color} />
-                {renaming === entry.path ? (
-                  <NameInput
-                    initial={entry.name}
-                    onCommit={(v) => void rename(entry, v)}
-                    onCancel={() => setRenaming(null)}
-                  />
-                ) : (
-                  <span className={s.name}>{entry.name}</span>
-                )}
-              </span>
-              <span className={s.meta}>{entry.is_dir ? "—" : formatBytes(entry.size)}</span>
-              <span className={s.meta}>{shortDate(entry.modified)}</span>
-            </div>
-          );
-        })}
-        {loading && entries.length === 0 && (
+        {entries.map((entry, index) => (
+          <FileRow
+            key={entry.path}
+            entry={entry}
+            index={index}
+            selected={selectedSet.has(entry.path)}
+            renaming={renaming === entry.path}
+            actions={rowActions}
+          />
+        ))}
+        {loading && !error && entries.length === 0 && (
           <div className={s.message}>
             <Spinner size={14} />
             {t("sftp.loading")}
@@ -399,7 +547,11 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
           <div className={s.message}>
             <ErrorText>{t("sftp.loadFailed")}</ErrorText>
             <HintText>{errorMessage(t, error)}</HintText>
-            <LinkButton icon="arrows-clockwise" onClick={refresh}>
+            <LinkButton
+              icon="arrows-clockwise"
+              className={cx(retrying && s.spin)}
+              onClick={() => directory.current?.retry()}
+            >
               {t("btn.retry")}
             </LinkButton>
           </div>
@@ -421,17 +573,73 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
   );
 }
 
-/** Inline name editor for rename / new folder. Enter or blur commits, Esc cancels. */
+interface RowActions {
+  click(e: MouseEvent, path: string): void;
+  open(entry: FileEntry): void;
+  showMenu(e: MouseEvent, entry: FileEntry): void;
+  rename(entry: FileEntry, name: string): void;
+  cancelRename(): void;
+  focusList(): void;
+}
+
+const FileRow = memo(function FileRow({
+  entry,
+  index,
+  selected,
+  renaming,
+  actions,
+}: {
+  entry: FileEntry;
+  index: number;
+  selected: boolean;
+  renaming: boolean;
+  actions: RowActions;
+}) {
+  const icon = fileIcon(entry);
+  return (
+    <div
+      role="option"
+      data-index={index}
+      aria-selected={selected}
+      className={cx(s.row, selected && s.rowSelected)}
+      title={renaming ? undefined : tooltip(entry)}
+      onClick={(e) => actions.click(e, entry.path)}
+      onDoubleClick={() => !renaming && actions.open(entry)}
+      onContextMenu={(e) => actions.showMenu(e, entry)}
+    >
+      <span className={s.nameCell}>
+        <Icon name={icon.name} fill={icon.fill} size={14} color={icon.color} />
+        {renaming ? (
+          <NameInput
+            initial={entry.name}
+            onCommit={(v) => actions.rename(entry, v)}
+            onCancel={actions.cancelRename}
+            returnFocus={actions.focusList}
+          />
+        ) : (
+          <span className={s.name}>{entry.name}</span>
+        )}
+      </span>
+      <span className={s.meta}>{entry.is_dir ? "—" : formatBytes(entry.size)}</span>
+      <span className={s.meta}>{shortDate(entry.modified)}</span>
+    </div>
+  );
+});
+
 function NameInput({
   initial,
   selectAll,
   onCommit,
   onCancel,
+  returnFocus,
 }: {
   initial: string;
   selectAll?: boolean;
-  onCommit(value: string): void;
+  /** `byKey` when Enter commits it, rather than the focus leaving it. */
+  onCommit(value: string, byKey: boolean): void;
   onCancel(): void;
+  /** Takes the focus when Enter or Escape closes the field, which would otherwise drop it to the page. */
+  returnFocus(): void;
 }) {
   const t = useT();
   const ref = useRef<HTMLInputElement>(null);
@@ -446,11 +654,13 @@ function NameInput({
     el.setSelectionRange(0, selectAll || dot <= 0 ? initial.length : dot);
   }, [initial, selectAll]);
 
-  const finish = (commit: boolean) => {
+  const finish = (commit: boolean, byKey: boolean) => {
     if (finished.current) return;
     finished.current = true;
-    if (commit) onCommit(value);
+    if (commit) onCommit(value, byKey);
     else onCancel();
+    // After `finished` is set, so the blur this causes doesn't commit what Escape cancelled.
+    if (byKey) returnFocus();
   };
 
   return (
@@ -464,16 +674,16 @@ function NameInput({
       onChange={(e) => setValue(e.target.value)}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      onBlur={() => finish(true)}
+      onBlur={() => finish(true, false)}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Enter") {
           if (isImeEvent(e)) return;
           e.preventDefault();
-          finish(true);
+          finish(true, true);
         } else if (e.key === "Escape") {
           e.preventDefault();
-          finish(false);
+          finish(false, true);
         }
       }}
     />

@@ -4,7 +4,8 @@ import "@xterm/xterm/css/xterm.css";
 import "./probe.css";
 import { connectHost } from "./bridge";
 import { createHarmonyApi } from "./api";
-import { FRAME_DATA } from "../types";
+import { OutputCreditTracker } from "../../session/outputCredits";
+import { FRAME_DATA, FRAME_SESSION } from "../types";
 import { probeAiTransport } from "./probe-ai";
 
 const report = document.querySelector<HTMLPreElement>("#report")!;
@@ -46,7 +47,10 @@ void connectHost().then((bridge) => {
         port: 2323, username: "fixture", password: null, group_id: null, tags: ["diagnostic"], favorite: false,
         proxy_mode: "direct", proxy_id: null, note: "", ai_notes: "" });
       assert((await api.telnet_hosts_list()).some((host) => host.id === telnet.id && host.port === 2323));
-      await api.telnet_host_set_favorite(telnet.id, true);
+      await api.hosts_set_favorite([saved.id, telnet.id], true);
+      const snapshot = await api.workspace_snapshot();
+      assert(snapshot.hosts.some((host) => host.id === saved.id && host.favorite));
+      assert(snapshot.telnet_hosts.some((host) => host.id === telnet.id && host.favorite));
       assert((await api.telnet_hosts_list()).some((host) => host.id === telnet.id && host.favorite));
       const duplicate = await api.telnet_host_duplicate(telnet.id);
       assert(duplicate.id !== telnet.id && duplicate.address === telnet.address);
@@ -62,8 +66,7 @@ void connectHost().then((bridge) => {
       assert((await api.command_history_list(telnet.id)).length === 0);
       await api.command_history_clear();
       assert((await api.command_history_list(saved.id)).length === 0);
-      await api.telnet_host_delete(telnet.id);
-      await api.telnet_host_delete(duplicate.id);
+      await api.hosts_delete([telnet.id, duplicate.id]);
       assert(!(await api.telnet_hosts_list()).some((host) => host.id === telnet.id || host.id === duplicate.id));
       await api.host_delete(saved.id);
       let locked = false;
@@ -89,10 +92,11 @@ void connectHost().then((bridge) => {
         const unauth = await api.listen("ssh://auth-prompt", (prompt) => {
           void api.auth_prompt_respond(prompt.request_id, prompt.prompts.map(() => "generated-diagnostic-only"));
         });
-        // Eight separate calls stay below the JSON limit while crossing the native channel's
-        // 512 KiB credit window. Without consumption ACKs the final blocks cannot arrive.
+        // Exceed both the native channel's 512 KiB and the session's 2 MiB credit windows.
+        const sshCredits = new OutputCreditTracker(api);
+        const telnetCredits = new OutputCreditTracker(api);
         const blockBytes = 96 * 1024;
-        const blocks = 8;
+        const blocks = 24;
         const sshUnit = new TextEncoder().encode("generated 中文 🌊\r\n");
         const sshBlock = new Uint8Array(blockBytes);
         for (let i = 0; i < sshBlock.length; i++) sshBlock[i] = sshUnit[i % sshUnit.length];
@@ -108,24 +112,30 @@ void connectHost().then((bridge) => {
         try {
           sid = await api.ssh_connect_target({ address: "127.0.0.1", port: 22222, username: "fixture" },
             { cols: 80, rows: 24, password: null, passphrase: null }, (frame) => {
+              if (frame[0] === FRAME_SESSION) sshCredits.setSession(new TextDecoder().decode(frame.subarray(1)));
               if (frame[0] !== FRAME_DATA) return;
               const data = frame.subarray(1);
               if (receivedBytes + data.length > bytes.length) overflow = true;
               else bytes.set(data, receivedBytes);
               receivedBytes += data.length;
               return new Promise<void>((resolve) => terminal.write(data, () => {
+                sshCredits.release(data.length);
                 parsed += frame.length - 1;
                 resolve(); if (parsed >= expected.length) finish?.();
               }));
             });
+          sshCredits.setSession(sid);
           for (let i = 0; i < blocks; i++) await api.ssh_write_bytes(sid, Array.from(sshBlock));
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            await Promise.race([received, new Promise<void>((_, reject) => { timer = setTimeout(() => reject(new Error("Terminal fixture timed out")), 10000); })]);
+            await Promise.race([received, new Promise<void>((_, reject) => { timer = setTimeout(() => reject(new Error("Terminal fixture timed out")), 30000); })]);
           } finally { clearTimeout(timer); }
           assert(!overflow && receivedBytes === expected.length && parsed === expected.length);
           assert(bytes.every((byte, i) => byte === expected[i]));
-          assert((await api.sftp_list(sid, "/")).some((file) => file.name === "fixture.bin"));
+          const listing = await api.sftp_list(sid, "/");
+          const fixture = listing.entries.find((file) => file.name === "fixture.bin");
+          const stat = await api.sftp_stat(sid, "/fixture.bin");
+          assert(!!fixture && !!stat && !stat.is_dir && stat.size === fixture.size);
           await api.ssh_resize(sid, 132, 40);
           console.info("OH-Hatoba Web SSH transport passed");
         } finally {
@@ -152,7 +162,7 @@ void connectHost().then((bridge) => {
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             await Promise.race([pending, new Promise<void>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("Telnet fixture timed out")), 10000);
+              timer = setTimeout(() => reject(new Error("Telnet fixture timed out")), 30000);
             })]);
           } finally { clearTimeout(timer); }
         };
@@ -166,12 +176,14 @@ void connectHost().then((bridge) => {
             else telnetBytes.set(data, telnetReceived);
             telnetReceived += data.length;
             return new Promise<void>((resolve) => terminal.write(data, () => {
+              telnetCredits.release(data.length);
               telnetParsed += frame.length - 1;
               resolve();
               if (telnetParsed >= marker.length) markReady?.();
               if (telnetParsed >= marker.length + telnetExpected.length) markEchoed?.();
             }));
           });
+          telnetCredits.setSession(telnetSid);
           await waitForTelnet(ready);
           assert(telnetReceived === marker.length && marker.every((byte, i) => byte === telnetBytes[i]));
           for (let i = 0; i < blocks; i++) await api.telnet_write_bytes(telnetSid, Array.from(telnetBlock));

@@ -20,11 +20,29 @@ beforeEach(() => {
   skillText.mockReset();
 });
 
-describe("attachCommand (AI-50)", () => {
+describe("attachCommand", () => {
   it("attaches a skill's SKILL.md as a chip of its command", async () => {
     skillText.mockResolvedValue("# nginx");
     await expect(attachCommand(TAB, "nginx", "")).resolves.toBe("attached");
     expect(getSlot(TAB).extras.map((x) => [x.command, x.attachment.kind])).toEqual([["nginx", "skill"]]);
+  });
+
+  it("fills skill placeholders from the text after the command, or appends ARGUMENTS when none match", async () => {
+    skillText.mockResolvedValue("Fix issue $ARGUMENTS ($0 / $1)");
+    await expect(attachCommand(TAB, "fix-issue", '"hello world" second')).resolves.toBe("attached");
+    expect(getSlot(TAB).extras[0].attachment).toEqual({
+      kind: "skill",
+      name: "fix-issue",
+      text: 'Fix issue "hello world" second (hello world / second)',
+    });
+
+    skillText.mockResolvedValue("Run nginx -t first.");
+    await expect(attachCommand(TAB, "nginx", "web-1")).resolves.toBe("attached");
+    expect(getSlot(TAB).extras[0].attachment).toEqual({
+      kind: "skill",
+      name: "nginx",
+      text: "Run nginx -t first.\n\nARGUMENTS: web-1",
+    });
   });
 
   it("lets an unknown command go as typed, but not an MCP prompt command no running server offers", async () => {

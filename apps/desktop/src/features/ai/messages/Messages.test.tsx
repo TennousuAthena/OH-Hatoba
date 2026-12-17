@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AiAutoVerdict, AiEntryView, AiFinish, AiToolCall } from "@/ipc/types";
+import type { AiAutoVerdict, AiEntryView, AiFileChange, AiFinish, AiToolCall } from "@/ipc/types";
 import type { Slot } from "../store";
 import type { CallInfo } from "../turn";
 
@@ -9,23 +9,26 @@ import type { CallInfo } from "../turn";
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
 const { MessageList } = await import("./Messages");
-const { blankSlot } = await import("../store");
+const { blankSlot, patchSlot, useAi } = await import("../store");
 const { newTurn } = await import("../turn");
-const { noteBlock } = await import("../attachments");
+const { noteBlock } = await import("@/lib/ai/attachments");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const catalog = useAi.getState().catalog;
 let unmount: (() => void) | null = null;
 afterEach(() => {
   act(() => unmount?.());
   unmount = null;
+  useAi.setState({ slots: {}, catalog });
 });
 
 function mount(slot: Slot): HTMLDivElement {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(<MessageList slotId="home" slot={slot} host={null} empty={null} />));
+  useAi.setState({ slots: { home: slot } });
+  act(() => root.render(<MessageList slotId="home" host={null} empty={null} />));
   unmount = () => {
     root.unmount();
     host.remove();
@@ -57,7 +60,7 @@ const slot = (entries: AiEntryView[], outcome: Slot["outcome"] = null): Slot => 
   outcome,
 });
 
-describe("a reply without an answer (§13.1)", () => {
+describe("a reply without an answer", () => {
   it("says so under a reply of reasoning only", () => {
     expect(render(slot([user, reply("stop", "Thinking it over.")]))).toContain("The model gave no answer.");
   });
@@ -73,7 +76,7 @@ describe("a reply without an answer (§13.1)", () => {
   });
 });
 
-describe("permission mode dividers (AI-16)", () => {
+describe("permission mode dividers", () => {
   const sent = (id: string, mode: "manual" | "auto" | "bypass" | null, text: string): AiEntryView => ({
     role: "user",
     entry_id: id,
@@ -106,7 +109,7 @@ ${text}`
   });
 });
 
-describe("Auto mode on calls (AI-47)", () => {
+describe("Auto mode on calls", () => {
   const restart: AiToolCall = {
     id: "call_1",
     name: "run_command",
@@ -205,7 +208,7 @@ describe("Auto mode on calls (AI-47)", () => {
   });
 });
 
-describe("a command's folder on the approval card (AI-17)", () => {
+describe("a command's folder on the approval card", () => {
   const asking = (args: Record<string, unknown>): Slot => {
     const call: AiToolCall = { id: "call_1", name: "run_command", arguments: JSON.stringify(args) };
     const calling: AiEntryView = {
@@ -234,7 +237,7 @@ describe("a command's folder on the approval card (AI-17)", () => {
   });
 });
 
-describe("terminal key approval (AI-13)", () => {
+describe("terminal key approval", () => {
   const waiting = (args: Record<string, unknown>): Slot => ({
     ...slot([
       user,
@@ -272,7 +275,6 @@ describe("terminal key approval (AI-13)", () => {
       expect(button, label).not.toBeNull();
       button!.click();
     });
-  /** Runs the card and returns the arguments it ran with, or null when Run did nothing. */
   const runWith = async (host: HTMLElement) => {
     const actions = await import("../actions/runner");
     const decide = vi.spyOn(actions, "decideCall").mockImplementation(() => {});
@@ -341,7 +343,6 @@ describe("terminal key approval (AI-13)", () => {
     press(host, "Home");
     type(host, "tab");
     expect(chips(host)).toEqual(["Tab", "Esc", "Space", "n", "Enter"]);
-    // ← and → move the caret over the keys, Backspace and Delete remove the key on either side.
     press(host, "ArrowRight");
     press(host, "Delete");
     press(host, "ArrowLeft");
@@ -406,7 +407,7 @@ describe("terminal key approval (AI-13)", () => {
   });
 });
 
-describe("calls that run together (§13.1)", () => {
+describe("calls that run together", () => {
   const read = (id: string, path: string): AiToolCall => ({
     id,
     name: "read_file",
@@ -438,5 +439,86 @@ describe("calls that run together (§13.1)", () => {
     expect(chips[0]).toContain("Running");
     expect(chips[1]).not.toContain("Running");
     expect(chips[2]).toContain("Queued");
+  });
+});
+
+describe("following the bottom", () => {
+  const editing: AiEntryView = {
+    ...(reply("tool_calls") as Extract<AiEntryView, { role: "assistant" }>),
+    tool_calls: [{ id: "call_1", name: "write_file", arguments: JSON.stringify({ path: "/etc/motd", content: "hi" }) }],
+  };
+  const wrote: AiEntryView = {
+    role: "tool",
+    entry_id: "t1",
+    created_at: 0,
+    tool_call_id: "call_1",
+    status: "ok",
+    content: "Wrote /etc/motd",
+    auto: null,
+  };
+  const change = (state: AiFileChange["state"]): AiFileChange => ({
+    response_id: "a1",
+    tool_call_id: "call_1",
+    server: "root@localhost:22",
+    path: "/etc/motd",
+    created: false,
+    state,
+  });
+
+  function measured(host: HTMLDivElement, start: number) {
+    // jsdom lays nothing out: the list's heights come from here, and its scroll position is clamped to them.
+    const list = host.firstElementChild as HTMLDivElement;
+    const size = { content: start, top: start - 100 };
+    Object.defineProperties(list, {
+      scrollHeight: { get: () => size.content },
+      clientHeight: { get: () => 100 },
+      scrollTop: {
+        get: () => size.top,
+        set: (v: number) => {
+          size.top = Math.max(0, Math.min(v, size.content - 100));
+        },
+      },
+    });
+    return size;
+  }
+
+  it("keeps an idle list at the bottom when a revert changes the height of its last block", () => {
+    const host = mount({ ...slot([user, editing, wrote]), fileChanges: [change("written")] });
+    const size = measured(host, 500);
+
+    size.content = 600;
+    act(() => patchSlot("home", { reverting: true }));
+    expect(size.top).toBe(500);
+
+    size.content = 700;
+    act(() => patchSlot("home", { reverting: false, fileChanges: [change("reverted")] }));
+    expect(size.top).toBe(600);
+  });
+
+  it("keeps an idle list at the bottom when Text Size changes", () => {
+    const host = mount(slot([user, editing, wrote]));
+    const size = measured(host, 500);
+
+    size.content = 650;
+    act(() =>
+      useAi.setState((st) => ({
+        catalog: {
+          ...st.catalog,
+          settings: {
+            default_model: null,
+            default_effort: null,
+            search_provider_id: null,
+            native_search: true,
+            builtin_skill_enabled: true,
+            custom_instructions: "",
+            send_terminal_screen: true,
+            memory: true,
+            text_size: 16,
+            judge_model: null,
+          },
+        },
+      })),
+    );
+    expect(size.top).toBe(550);
   });
 });

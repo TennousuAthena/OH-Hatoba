@@ -1,6 +1,5 @@
 import { defineMessages } from "./define";
 
-/** Strings for the `settings` feature. Keys are prefixed with "settings.". */
 export default defineMessages({
   "zh-CN": {
     "settings.title": "设置",
@@ -83,6 +82,8 @@ export default defineMessages({
       "Claude Code、Codex 等编程 agent 和脚本可以用 hatoba exec 在主机上运行命令，用 hatoba cp 复制文件，密码和密钥留在 Hatoba 中。运行 hatoba --help 查看用法。",
     "settings.cliAccess.skill": "编程 agent 技能",
     "settings.cliAccess.skill.hint": "教 Claude Code、Codex 等编程 agent 使用你保存的主机。用这条命令安装：",
+    "settings.cliAccess.skill.outdated": "技能有新版本。",
+    "settings.cliAccess.skill.update": "用这条命令更新：",
     "settings.cliAccess.activity": "最近使用",
     "settings.cliAccess.activity.hint": "共 {n} 条，锁定时清空。",
     "settings.cliAccess.activity.details": "详情",
@@ -191,7 +192,6 @@ export default defineMessages({
     "settings.about.report": "反馈问题",
     "settings.about.sponsor": "赞助",
 
-    // proxies (SSH-13)
     "settings.tab.proxies": "代理",
     "settings.proxy.default": "这台设备的默认代理",
     "settings.proxy.default.hint": "代理设为“设备默认”的主机和快速连接会使用它。",
@@ -318,6 +318,8 @@ export default defineMessages({
     "settings.cliAccess.skill": "Skill for coding agents",
     "settings.cliAccess.skill.hint":
       "Teaches Claude Code, Codex and other coding agents to use your saved hosts. Install it with this command:",
+    "settings.cliAccess.skill.outdated": "A newer version of the skill is available.",
+    "settings.cliAccess.skill.update": "Update it with this command:",
     "settings.cliAccess.activity": "Recent use",
     "settings.cliAccess.activity.hint": "{n} so far, cleared when Hatoba locks.",
     "settings.cliAccess.activity.details": "Details",
@@ -430,7 +432,6 @@ export default defineMessages({
     "settings.about.report": "Report a Problem",
     "settings.about.sponsor": "Sponsor",
 
-    // proxies (SSH-13)
     "settings.tab.proxies": "Proxies",
     "settings.proxy.default": "Default Proxy on This Device",
     "settings.proxy.default.hint": "Used by hosts set to “Device default” and by quick connections.",
@@ -562,6 +563,8 @@ export default defineMessages({
     "settings.cliAccess.skill": "コーディングエージェント用スキル",
     "settings.cliAccess.skill.hint":
       "Claude Code や Codex などのコーディングエージェントに、保存済みのホストの使い方を教えます。次のコマンドでインストールします：",
+    "settings.cliAccess.skill.outdated": "スキルの新しいバージョンがあります。",
+    "settings.cliAccess.skill.update": "次のコマンドで更新します：",
     "settings.cliAccess.activity": "最近の利用",
     "settings.cliAccess.activity.hint": "{n} 件。ロックすると消去されます。",
     "settings.cliAccess.activity.details": "詳細",
@@ -675,7 +678,6 @@ export default defineMessages({
     "settings.about.report": "問題を報告",
     "settings.about.sponsor": "スポンサー",
 
-    // proxies (SSH-13)
     "settings.tab.proxies": "プロキシ",
     "settings.proxy.default": "このデバイスの既定のプロキシ",
     "settings.proxy.default.hint": "プロキシを「デバイスの既定」にしたホストとクイック接続で使われます。",
@@ -801,6 +803,8 @@ export default defineMessages({
       "Claude Code、Codex 等程式設計 agent 和指令碼可以用 hatoba exec 在主機上執行命令，用 hatoba cp 複製檔案，密碼和金鑰留在 Hatoba 中。執行 hatoba --help 檢視用法。",
     "settings.cliAccess.skill": "程式設計 agent 技能",
     "settings.cliAccess.skill.hint": "教 Claude Code、Codex 等程式設計 agent 使用你儲存的主機。用這條命令安裝：",
+    "settings.cliAccess.skill.outdated": "技能有新版本。",
+    "settings.cliAccess.skill.update": "用這條命令更新：",
     "settings.cliAccess.activity": "最近使用",
     "settings.cliAccess.activity.hint": "共 {n} 筆，鎖定時清空。",
     "settings.cliAccess.activity.details": "詳細資訊",
@@ -909,7 +913,6 @@ export default defineMessages({
     "settings.about.report": "回報問題",
     "settings.about.sponsor": "贊助",
 
-    // proxies (SSH-13)
     "settings.tab.proxies": "代理",
     "settings.proxy.default": "這台裝置的預設代理",
     "settings.proxy.default.hint": "代理設為「裝置預設」的主機和快速連線會使用它。",

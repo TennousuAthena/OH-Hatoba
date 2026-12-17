@@ -1,9 +1,5 @@
-//! System facts that each platform reports differently: the name this device shows in the sync
-//! device list, the user's language, and the local user name.
-
 pub use hatoba_local::system::default_user;
 
-/// The first candidate that has text, trimmed.
 fn first_non_blank(candidates: impl IntoIterator<Item = Option<String>>) -> Option<String> {
     candidates
         .into_iter()
@@ -12,9 +8,9 @@ fn first_non_blank(candidates: impl IntoIterator<Item = Option<String>>) -> Opti
         .find(|c| !c.is_empty())
 }
 
-/// The name shown in the device list (spec §6): macOS gives the Computer Name from System
-/// Settings, Windows `COMPUTERNAME`, Linux `HOSTNAME` or `/etc/hostname`. A GUI app on macOS
-/// has none of the environment variables a shell sets, and no `/etc/hostname`.
+/// macOS gives the Computer Name from System Settings, Windows `COMPUTERNAME`, Linux `HOSTNAME` or
+/// `/etc/hostname`. A GUI app on macOS has none of the environment variables a shell sets, and no
+/// `/etc/hostname`.
 pub fn device_name() -> String {
     first_non_blank([
         computer_name(),
@@ -39,7 +35,8 @@ fn computer_name() -> Option<String> {
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    first_non_blank([scutil("ComputerName"), scutil("LocalHostName")])
+    // Lazy, so the second `scutil` runs only when the first gives no name.
+    first_non_blank(["ComputerName", "LocalHostName"].into_iter().map(scutil))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -47,8 +44,7 @@ fn computer_name() -> Option<String> {
     None
 }
 
-/// The user's preferred language, lowercase, e.g. `zh-hans-cn` or `en_us.utf-8`; empty when
-/// unknown. macOS asks the system, because a Finder-launched app has no `LANG` or `LC_ALL`.
+/// macOS asks the system, because a Finder-launched app has no `LANG` or `LC_ALL`.
 pub fn locale() -> String {
     first_non_blank([preferred_language(), env_locale()])
         .unwrap_or_default()
@@ -89,6 +85,22 @@ mod tests {
             Some("host".into())
         );
         assert_eq!(pick([Some(""), None, Some("  ")]), None);
+    }
+
+    #[test]
+    fn candidates_after_the_first_with_text_are_not_read() {
+        let read = std::cell::RefCell::new(Vec::new());
+        let candidate = |key: &'static str| {
+            read.borrow_mut().push(key);
+            (key != "Blank").then(|| key.to_owned())
+        };
+        let name = first_non_blank(
+            ["Blank", "ComputerName", "LocalHostName"]
+                .into_iter()
+                .map(candidate),
+        );
+        assert_eq!(name, Some("ComputerName".into()));
+        assert_eq!(*read.borrow(), ["Blank", "ComputerName"]);
     }
 
     #[cfg(target_os = "macos")]

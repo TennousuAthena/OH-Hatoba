@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Dialog, Spinner, toast } from "@hatoba/ui";
+import { Button, Dialog, Spinner, WordBreaks, overlayStyles, toast } from "@hatoba/ui";
 import { useT } from "@/i18n";
 import { api, toAppError } from "@/ipc/api";
 import type { AiChatgptSignIn, AiChatgptStatus, AiProviderView } from "@/ipc/types";
@@ -7,10 +7,8 @@ import { openExternal } from "@/lib/external";
 import { aiErrorMessage } from "./aiShared";
 import s from "./AiPane.module.css";
 
-/** ChatGPT's settings page for the usage of the plan by apps (AI-52). */
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
-/** The row hint of a ChatGPT provider's status, or null when it is signed in. */
 export function chatgptRowKey(status: AiChatgptStatus) {
   switch (status) {
     case "signed_in":
@@ -27,11 +25,6 @@ export function chatgptRowKey(status: AiChatgptStatus) {
 type Phase =
   { state: "waiting" } | { state: "failed"; message: string } | { state: "welcome"; provider: AiProviderView };
 
-/**
- * AI-52: Continue with ChatGPT for a new account. The browser opens for the sign-in while this
- * dialog waits; the first sign-in of an account ends with the note that requests now use the ChatGPT
- * plan, with a link to manage its usage.
- */
 export function ChatgptSignInDialog({
   onDone,
   onClose,
@@ -141,7 +134,9 @@ export function ChatgptSignInDialog({
       body={
         <span className={s.waiting}>
           <Spinner />
-          <span>{t("aiSettings.chatgpt.waiting.body")}</span>
+          <span className={overlayStyles.dialogText}>
+            <WordBreaks>{t("aiSettings.chatgpt.waiting.body")}</WordBreaks>
+          </span>
         </span>
       }
       onClose={cancel}

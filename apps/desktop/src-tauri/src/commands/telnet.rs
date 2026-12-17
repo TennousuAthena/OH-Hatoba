@@ -1,6 +1,3 @@
-//! Telnet hosts and their terminal tabs (spec §7.6): saving them, and relaying a tab's
-//! connection over its channel in the frames SSH tabs use (§10.3).
-
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,18 +11,17 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 use crate::commands::hosts::{MAX_NAME_CHARS, check_item_size, proxy_from_input, tags_from_input};
-pub use crate::commands::ssh::TermFrame;
-use crate::commands::ssh::{FRAME_CLOSED, FRAME_DATA, FRAME_ERROR, emit_state};
-use crate::convert::telnet_host_view;
+use crate::convert::{telnet_host_view, telnet_host_views};
 use crate::dto::{LocalOpenOptions, SessionState, TelnetHostInput, TelnetHostView};
 use crate::error::{AppError, AppResult, SshErrorKind};
-use crate::state::{AppState, now_ms};
+use crate::state::{AppState, blocking, now_ms};
 use crate::sync;
 use crate::telnet::TelnetLive;
+use crate::terminal::{
+    FRAME_CLOSED, FRAME_DATA, FRAME_ERROR, FRAME_SESSION, TermFrame, clamp_size, emit_state,
+};
 
-/// How long name resolution and the connect may take, as for SSH (SSH-01).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// The longest saved user name or password, in bytes.
 const MAX_CREDENTIAL_BYTES: usize = 255;
 
 fn find(vault: &Vault, id: &str) -> AppResult<TelnetHost> {
@@ -36,7 +32,6 @@ fn find(vault: &Vault, id: &str) -> AppResult<TelnetHost> {
         .ok_or_else(|| AppError::not_found("host"))
 }
 
-/// Validates the form and builds the stored model, as `host_from_input` does for SSH hosts.
 pub fn telnet_host_from_input(
     input: &TelnetHostInput,
     existing: Option<&TelnetHost>,
@@ -66,7 +61,7 @@ pub fn telnet_host_from_input(
     if username.len() > MAX_CREDENTIAL_BYTES || username.contains(char::is_control) {
         return Err(AppError::invalid("username", "username is not valid"));
     }
-    // HOST-08: no password in the input keeps the saved one; an empty one removes it.
+    // No password in the input keeps the saved one; an empty one removes it.
     let password = match (&input.password, existing) {
         (Some(new), _) => Zeroizing::new(new.clone()),
         (None, Some(saved)) => saved.password.clone(),
@@ -88,7 +83,6 @@ pub fn telnet_host_from_input(
     }
     let proxy = proxy_from_input(input.proxy_mode, input.proxy_id.as_deref(), vault)?;
     Ok(TelnetHost {
-        // HOST-01: a host without a name is named after its address.
         name: if name.is_empty() {
             address.chars().take(MAX_NAME_CHARS).collect()
         } else {
@@ -111,116 +105,90 @@ pub fn telnet_host_from_input(
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn telnet_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<TelnetHostView>> {
-    state.with_unlocked(|v| {
-        let mut hosts: Vec<TelnetHostView> = v
-            .telnet_hosts()
-            .iter()
-            .map(|(id, h)| telnet_host_view(id, h, v))
-            .collect();
-        hosts.sort_by_cached_key(|h| h.name.to_lowercase());
-        Ok(hosts)
+pub async fn telnet_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<TelnetHostView>> {
+    state
+        .with_unlocked_blocking(|v| {
+            let mut hosts = telnet_host_views(v);
+            hosts.sort_by_cached_key(|h| h.name.to_lowercase());
+            Ok(hosts)
+        })
+        .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn telnet_host_save(app: AppHandle, input: TelnetHostInput) -> AppResult<TelnetHostView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let existing = match &input.id {
+                Some(id) => Some(find(v, id)?),
+                None => None,
+            };
+            let mut host = telnet_host_from_input(&input, existing.as_ref(), v)?;
+            if existing.is_none() {
+                host.sort = v.place_new_host(None)?;
+            }
+            let item = Item::TelnetHost(host);
+            check_item_size(v, &item)?;
+            let id = v.put(input.id.as_deref(), item)?;
+            Ok(telnet_host_view(&id, &find(v, &id)?, v))
+        })?;
+        sync::local_change(&app);
+        Ok(view)
     })
+    .await
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn telnet_host_save(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    input: TelnetHostInput,
-) -> AppResult<TelnetHostView> {
-    let view = state.with_unlocked(|v| {
-        let existing = match &input.id {
-            Some(id) => Some(find(v, id)?),
-            None => None,
-        };
-        let mut host = telnet_host_from_input(&input, existing.as_ref(), v)?;
-        if existing.is_none() {
-            host.sort = v.place_new_host(None)?;
-        }
-        let item = Item::TelnetHost(host);
-        check_item_size(v, &item)?;
-        let id = v.put(input.id.as_deref(), item)?;
-        Ok(telnet_host_view(&id, &find(v, &id)?, v))
-    })?;
-    sync::local_change(&app);
-    Ok(view)
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn telnet_host_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.with_unlocked(|v| Ok(v.delete_telnet_host(&id)?))?;
-    sync::local_change(&app);
-    // Its open tabs stay connected, as an SSH host's do.
-    Ok(())
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn telnet_host_duplicate(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> AppResult<TelnetHostView> {
-    let view = state.with_unlocked(|v| {
-        let mut host = find(v, &id)?;
-        let names: HashSet<String> = v
-            .telnet_hosts()
-            .into_iter()
-            .map(|(_, h)| h.name)
-            .chain(v.hosts().into_iter().map(|(_, h)| h.name))
-            .collect();
-        let base = format!("{}-copy", host.name);
-        host.name = (1..)
-            .map(|n| {
-                if n == 1 {
-                    base.clone()
-                } else {
-                    format!("{base}-{n}")
-                }
-            })
-            .find(|n| !names.contains(n))
-            .unwrap_or(base);
-        host.favorite = false;
-        host.sort = v.place_new_host(Some(&id))?;
-        let new_id = v.put(None, Item::TelnetHost(host))?;
-        Ok(telnet_host_view(&new_id, &find(v, &new_id)?, v))
-    })?;
-    sync::local_change(&app);
-    Ok(view)
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn telnet_host_set_favorite(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    favorite: bool,
-) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        let mut host = find(v, &id)?;
-        if host.favorite != favorite {
-            host.favorite = favorite;
-            v.put(Some(&id), Item::TelnetHost(host))?;
-        }
+pub async fn telnet_host_delete(app: AppHandle, id: String) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| Ok(v.delete_telnet_host(&id)?))?;
+        sync::local_change(&app);
+        // Its open tabs stay connected, as an SSH host's do.
         Ok(())
-    })?;
-    sync::local_change(&app);
-    Ok(())
+    })
+    .await
 }
 
-/// SEC-08: copies a Telnet host's saved password to the clipboard from Rust, as
-/// `host_copy_password` does for SSH hosts.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub async fn telnet_host_copy_password(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> AppResult<()> {
+pub async fn telnet_host_duplicate(app: AppHandle, id: String) -> AppResult<TelnetHostView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let mut host = find(v, &id)?;
+            let names: HashSet<String> = v
+                .telnet_hosts()
+                .into_iter()
+                .map(|(_, h)| h.name)
+                .chain(v.hosts().into_iter().map(|(_, h)| h.name))
+                .collect();
+            let base = format!("{}-copy", host.name);
+            host.name = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        base.clone()
+                    } else {
+                        format!("{base}-{n}")
+                    }
+                })
+                .find(|n| !names.contains(n))
+                .unwrap_or(base);
+            host.favorite = false;
+            host.sort = v.place_new_host(Some(&id))?;
+            let new_id = v.put(None, Item::TelnetHost(host))?;
+            Ok(telnet_host_view(&new_id, &find(v, &new_id)?, v))
+        })?;
+        sync::local_change(&app);
+        Ok(view)
+    })
+    .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn telnet_host_copy_password(app: AppHandle, id: String) -> AppResult<()> {
+    let state = crate::state::state(&app);
     let password = state.with_unlocked(|v| {
         let password = find(v, &id)?.password;
         if password.is_empty() {
@@ -234,8 +202,6 @@ pub async fn telnet_host_copy_password(
     crate::commands::hosts::copy_secret(&app, &state, password).await
 }
 
-/// Connects a tab to the Telnet host `host_id` (TELNET-02) and returns the session id. Its
-/// output streams on `channel` until the connection ends or `telnet_close`.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn telnet_open(
@@ -250,7 +216,6 @@ pub async fn telnet_open(
         let proxy = crate::ssh::resolve_proxy(v, &host.proxy)?;
         Ok((host, proxy))
     })?;
-    // TELNET-03: the saved user name and password are typed at the login prompts.
     let login = AutoLogin::new(
         Some(host.username.clone()),
         Some(host.password.as_str().to_owned()),
@@ -264,8 +229,7 @@ pub async fn telnet_open(
     open(&app, &state, target, login, &options, channel).await
 }
 
-/// Quick connect (TELNET-05): connects a tab to `address:port`, which is not saved as a host,
-/// through this device's default proxy. The user logs in by hand.
+/// Through this device's default proxy. The user logs in by hand.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn telnet_open_target(
@@ -300,7 +264,6 @@ pub async fn telnet_open_target(
     .await
 }
 
-/// Where a Telnet tab connects.
 struct Target<'a> {
     host_id: Option<String>,
     address: &'a str,
@@ -324,17 +287,13 @@ async fn open(
     )
     .await
     .map_err(AppError::from)?;
-    let cols = u16::try_from(options.cols.clamp(10, 1000)).unwrap_or(80);
-    let rows = u16::try_from(options.rows.clamp(2, 500)).unwrap_or(24);
+    let (cols, rows) = clamp_size(options.cols, options.rows);
     let session_id = uuid::Uuid::now_v7().to_string();
     let (live, events) = {
-        // SEC-03: the vault may have locked while dialing. Under its guard, a lock either comes
-        // before this check, and nothing starts or types a saved password, or after the session
-        // is registered, which it then counts among the sessions it may close.
-        let mut vault = state.vault();
-        if !vault.is_unlocked() {
-            return Err(AppError::locked());
-        }
+        // The vault may have locked while dialing. Under its guard, a lock either comes before this
+        // check, and nothing starts or types a saved password, or after the session is registered,
+        // which it then counts among the sessions it may close.
+        let mut vault = state.require_unlocked()?;
         // As the `telnet` command does, only the Telnet port opens the option negotiation.
         let negotiate = target.port == TELNET_PORT;
         let (session, events) = TelnetSession::start(stream, cols, rows, negotiate, login);
@@ -348,6 +307,7 @@ async fn open(
         (live, events)
     };
     tracing::info!("telnet connected");
+    let _ = channel.send(TermFrame::new(FRAME_SESSION, session_id.as_bytes()));
     emit_state(
         app,
         &session_id,
@@ -359,7 +319,6 @@ async fn open(
     Ok(session_id)
 }
 
-/// Relays the connection's output to the WebView until it ends, then drops the session.
 fn pump(
     app: AppHandle,
     session_id: String,
@@ -371,17 +330,21 @@ fn pump(
         while let Some(event) = events.recv().await {
             match event {
                 TelnetEvent::Data(bytes) => {
-                    let mut failed = false;
-                    for chunk in bytes.chunks(256 * 1024 - 1) {
-                        if crate::host::send_terminal(&channel, TermFrame::new(FRAME_DATA, chunk))
-                            .await
-                            .is_err()
-                        {
-                            failed = true;
-                            break;
-                        }
+                    if !live.credits.acquire(bytes.len()).await {
+                        let _ = channel.send(TermFrame::new(FRAME_CLOSED, b""));
+                        emit_state(
+                            &app,
+                            &session_id,
+                            live.host_id.as_deref(),
+                            SessionState::Disconnected,
+                            |_| {},
+                        );
+                        break;
                     }
-                    if failed {
+                    if crate::terminal::send_frame(&channel, FRAME_DATA, &bytes)
+                        .await
+                        .is_err()
+                    {
                         // The WebView went away (reload / window closed): the connection goes too.
                         live.close();
                         break;
@@ -439,12 +402,9 @@ pub async fn telnet_write_bytes(
 }
 
 fn write(state: &AppState, session_id: &str, data: Vec<u8>) -> AppResult<()> {
-    // SEC-03: like SSH sessions, Telnet tabs take no input behind the lock screen. The vault's
-    // guard is held until the input is queued, so a lock cannot slip in between.
-    let vault = state.vault();
-    if !vault.is_unlocked() {
-        return Err(AppError::locked());
-    }
+    // Like SSH sessions, Telnet tabs take no input behind the lock screen. The vault's guard is
+    // held until the input is queued, so a lock cannot slip in between.
+    let _vault = state.require_unlocked()?;
     state
         .telnet
         .get(session_id)?
@@ -462,10 +422,8 @@ pub async fn telnet_resize(
     rows: u32,
 ) -> AppResult<()> {
     let live = state.telnet.get(&session_id)?;
-    live.session.resize(
-        u16::try_from(cols.clamp(10, 1000)).unwrap_or(80),
-        u16::try_from(rows.clamp(2, 500)).unwrap_or(24),
-    );
+    let (cols, rows) = clamp_size(cols, rows);
+    live.session.resize(cols, rows);
     Ok(())
 }
 

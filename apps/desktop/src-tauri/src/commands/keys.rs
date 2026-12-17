@@ -1,15 +1,13 @@
-//! Key vault (spec §8.3): import, generate, rename, delete, copy public key, deploy (ssh-copy-id).
-
 use std::io::Read;
 use std::path::Path;
 
 use crate::host::{AppHandle, State};
 use hatoba_core::model::{Item, KeyAlgorithm as CoreAlg, SshKey};
-use hatoba_ssh::{GenerateKind, KeyAlgorithm as SshAlg, ParsedKey};
+use hatoba_ssh::{KeyAlgorithm as SshAlg, ParsedKey};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::convert::key_view;
-use crate::dto::{GenerateAlgorithm, KeyGenerateInput, KeyImportInput, KeyView};
+use crate::convert::{key_view, key_views};
+use crate::dto::{KeyAlgorithm, KeyGenerateInput, KeyImportInput, KeyView};
 use crate::error::{AppError, AppResult, KeyParseErrorKind};
 use crate::state::{AppState, blocking, now_ms};
 use crate::{ssh, sync};
@@ -17,10 +15,9 @@ use crate::{ssh, sync};
 /// Private key files are small; anything larger is not a key (and must not be slurped into memory).
 const MAX_KEY_FILE: usize = 256 * 1024;
 
-/// Reads a private key file to import, for the Keys page and for `~/.ssh/config` alike. At most
-/// [`MAX_KEY_FILE`] bytes are read, whatever size the file reports, into one buffer that never
-/// grows (so no copy is left behind in freed memory) and is wiped when dropped. Call it off the
-/// async runtime and without the vault lock: the file may be slow to read.
+/// At most [`MAX_KEY_FILE`] bytes are read, whatever size the file reports, into one buffer that
+/// never grows (so no copy is left behind in freed memory) and is wiped when dropped. Call it off
+/// the async runtime and without the vault lock: the file may be slow to read.
 pub(crate) fn read_key_file(path: &Path) -> AppResult<Zeroizing<String>> {
     let file = std::fs::File::open(path)?;
     // One byte over the limit tells a file of exactly the limit from a larger one.
@@ -31,9 +28,7 @@ pub(crate) fn read_key_file(path: &Path) -> AppResult<Zeroizing<String>> {
     key_file_text(bytes)
 }
 
-/// The text of a private key file's bytes, with the same limit as [`read_key_file`]: those of a
-/// file on this device, or of one another client keeps inside its own file, as a SecureCRT export
-/// does. The bytes are wiped when they are not text.
+/// The bytes are wiped when they are not text.
 pub(crate) fn key_file_text(mut bytes: Zeroizing<Vec<u8>>) -> AppResult<Zeroizing<String>> {
     if bytes.len() > MAX_KEY_FILE {
         return Err(AppError::key(
@@ -58,10 +53,16 @@ fn not_text() -> AppError {
 }
 
 pub fn core_algorithm(alg: SshAlg) -> CoreAlg {
+    KeyAlgorithm::from(alg).into()
+}
+
+fn default_key_name(alg: SshAlg) -> &'static str {
     match alg {
-        SshAlg::Ed25519 => CoreAlg::Ed25519,
-        SshAlg::Ecdsa => CoreAlg::Ecdsa,
-        SshAlg::Rsa => CoreAlg::Rsa,
+        SshAlg::Ed25519 => "ed25519-key",
+        SshAlg::Ecdsa => "ecdsa-key",
+        SshAlg::Rsa => "rsa-key",
+        SshAlg::Mldsa44Ed25519 => "mldsa44-ed25519-key",
+        SshAlg::Mldsa87P384 => "mldsa87-p384-key",
     }
 }
 
@@ -84,7 +85,7 @@ fn store_parsed(
         }
         let name = match name.trim() {
             "" if !parsed.comment.is_empty() => parsed.comment.clone(),
-            "" => format!("{}-key", format!("{:?}", parsed.algorithm).to_lowercase()),
+            "" => default_key_name(parsed.algorithm).to_owned(),
             n => n.to_owned(),
         };
         let key = SshKey {
@@ -116,15 +117,16 @@ fn store_parsed(
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn keys_list(state: State<'_, AppState>) -> AppResult<Vec<KeyView>> {
-    state.with_unlocked(|v| {
-        let mut keys: Vec<KeyView> = v.keys().iter().map(|(id, k)| key_view(id, k, v)).collect();
-        keys.sort_by_cached_key(|k| k.name.to_lowercase());
-        Ok(keys)
-    })
+pub async fn keys_list(state: State<'_, AppState>) -> AppResult<Vec<KeyView>> {
+    state
+        .with_unlocked_blocking(|v| {
+            let mut keys = key_views(v);
+            keys.sort_by_cached_key(|k| k.name.to_lowercase());
+            Ok(keys)
+        })
+        .await
 }
 
-/// KEY-01 / WIN-09: OpenSSH, PEM and PuTTY .ppk, from a file or pasted text, with clear errors.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn key_import(
@@ -164,7 +166,6 @@ pub async fn key_import(
     Ok(view)
 }
 
-/// KEY-02: Ed25519 by default, RSA 4096 optional.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 pub async fn key_generate(
@@ -175,10 +176,7 @@ pub async fn key_generate(
     if input.name.trim().is_empty() {
         return Err(AppError::invalid("name", "name is required"));
     }
-    let kind = match input.algorithm {
-        GenerateAlgorithm::Ed25519 => GenerateKind::Ed25519,
-        GenerateAlgorithm::Rsa => GenerateKind::Rsa4096,
-    };
+    let kind = input.algorithm.into();
     let comment = input.comment.trim().to_owned();
     let passphrase = input.passphrase.filter(|p| !p.is_empty());
     let pw = passphrase.clone().map(Zeroizing::new);
@@ -197,63 +195,65 @@ pub async fn key_generate(
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn key_rename(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    name: String,
-) -> AppResult<KeyView> {
-    let view = state.with_unlocked(|v| {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(AppError::invalid("name", "name is required"));
-        }
-        let mut key = v
-            .get(&id)
-            .and_then(Item::as_key)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("key"))?;
-        key.name = name.to_owned();
-        v.put(Some(&id), Item::Key(key))?;
-        let saved = v
-            .get(&id)
-            .and_then(Item::as_key)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("key"))?;
-        Ok(key_view(&id, &saved, v))
-    })?;
-    sync::local_change(&app);
-    Ok(view)
-}
-
-/// KEY-05: the UI lists the hosts using the key before calling this; they fall back to "ask".
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn key_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.with_unlocked(|v| {
-        v.get(&id)
-            .and_then(Item::as_key)
-            .ok_or_else(|| AppError::not_found("key"))?;
-        // Hosts that signed in with it ask on every connection.
-        v.delete_key(&id)?;
-        Ok(())
-    })?;
-    sync::local_change(&app);
-    Ok(())
-}
-
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-pub fn key_public(state: State<'_, AppState>, id: String) -> AppResult<String> {
-    state.with_unlocked(|v| {
-        v.get(&id)
-            .and_then(Item::as_key)
-            .map(|k| k.public_key.clone())
-            .ok_or_else(|| AppError::not_found("key"))
+pub async fn key_rename(app: AppHandle, id: String, name: String) -> AppResult<KeyView> {
+    blocking(move || {
+        let view = crate::state::state(&app).with_unlocked(|v| {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(AppError::invalid("name", "name is required"));
+            }
+            let mut key = v
+                .get(&id)
+                .and_then(Item::as_key)
+                .cloned()
+                .ok_or_else(|| AppError::not_found("key"))?;
+            key.name = name.to_owned();
+            v.put(Some(&id), Item::Key(key))?;
+            let saved = v
+                .get(&id)
+                .and_then(Item::as_key)
+                .cloned()
+                .ok_or_else(|| AppError::not_found("key"))?;
+            Ok(key_view(&id, &saved, v))
+        })?;
+        sync::local_change(&app);
+        Ok(view)
     })
+    .await
 }
 
-/// KEY-06: appends the public key to `~/.ssh/authorized_keys` on a host (like `ssh-copy-id`).
+/// The UI lists the hosts using the key before calling this; they fall back to "ask".
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn key_delete(app: AppHandle, id: String) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| {
+            v.get(&id)
+                .and_then(Item::as_key)
+                .ok_or_else(|| AppError::not_found("key"))?;
+            // Hosts that signed in with it ask on every connection.
+            v.delete_key(&id)?;
+            Ok(())
+        })?;
+        sync::local_change(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn key_public(state: State<'_, AppState>, id: String) -> AppResult<String> {
+    state
+        .with_unlocked_blocking(move |v| {
+            v.get(&id)
+                .and_then(Item::as_key)
+                .map(|k| k.public_key.clone())
+                .ok_or_else(|| AppError::not_found("key"))
+        })
+        .await
+}
+
 /// The key travels on stdin, so nothing from it is interpreted by the remote shell.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
@@ -263,7 +263,7 @@ pub async fn key_deploy(
     key_id: String,
     host_id: String,
 ) -> AppResult<()> {
-    let public = key_public(state.clone(), key_id)?;
+    let public = key_public(state.clone(), key_id).await?;
     let line = public.lines().next().unwrap_or_default().trim().to_owned();
     let session = ssh::connect_for_task(&app, &state, &host_id, None).await?;
     const SCRIPT: &str = "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r key && \
@@ -311,5 +311,29 @@ mod tests {
         assert!(read_key_file(&dir.join("missing")).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unnamed_keys_without_a_comment_are_named_after_their_algorithm() {
+        let names: Vec<_> = [
+            SshAlg::Ed25519,
+            SshAlg::Ecdsa,
+            SshAlg::Rsa,
+            SshAlg::Mldsa44Ed25519,
+            SshAlg::Mldsa87P384,
+        ]
+        .into_iter()
+        .map(default_key_name)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "ed25519-key",
+                "ecdsa-key",
+                "rsa-key",
+                "mldsa44-ed25519-key",
+                "mldsa87-p384-key",
+            ]
+        );
     }
 }

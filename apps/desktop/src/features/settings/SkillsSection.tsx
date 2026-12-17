@@ -48,17 +48,11 @@ async function pickSource(kind: "folder" | "zip", title: string): Promise<string
   return typeof picked === "string" ? picked : null;
 }
 
-/** The switch of the built-in skill, which is `Settings.ai.builtin_skill_enabled` (AI-34); the AI pane owns those settings. */
 export interface BuiltinSwitch {
   enabled: boolean;
   onChange: (enabled: boolean) => void;
 }
 
-/**
- * Settings → AI → Skills (spec §13.8, AI-27): the built-in skill first (AI-34), with its switch and a read-only view,
- * then the user's skills with an enable switch, create and edit in a dialog, import a folder or `.zip` after a
- * preview, export as `.zip`, and delete. `builtin` is null until the AI settings are loaded.
- */
 export function SkillsSection({ builtin }: { builtin: BuiltinSwitch | null }) {
   const t = useT();
   const [skills, setSkills] = useState<SkillView[] | null>(null);
@@ -156,6 +150,7 @@ export function SkillsSection({ builtin }: { builtin: BuiltinSwitch | null }) {
               ref={importButton}
               size="sm"
               icon="download-simple"
+              trailingIcon="caret-down"
               aria-haspopup="menu"
               aria-expanded={!!importMenu.anchor}
               onClick={() => importButton.current && importMenu.openBelow(importButton.current, true)}
@@ -257,7 +252,6 @@ export function SkillsSection({ builtin }: { builtin: BuiltinSwitch | null }) {
   );
 }
 
-/** AI-34: the built-in skill's row. It has a switch and a view, and no edit, export or delete. */
 function BuiltinRow({
   skill,
   enabled,
@@ -334,7 +328,7 @@ function SkillRow({
               ? t("aiSettings.skills.noFiles")
               : t("aiSettings.skills.fileCount", { n: skill.files.length })}
           </span>
-          {/* A skill from a build before the name was reserved: kept, but the name means the built-in skill (AI-34). */}
+          {/* A skill from a build before the name was reserved: kept, but the name means the built-in skill. */}
           {skill.name === BUILTIN_SKILL_NAME && (
             <span className={s.reservedNote}>{t("aiSettings.skills.reservedNote")}</span>
           )}

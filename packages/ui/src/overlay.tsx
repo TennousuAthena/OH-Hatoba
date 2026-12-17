@@ -1,22 +1,28 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { Button, Icon, controlStyles } from "./controls";
 import { cx } from "./cx";
+import { WordBreaks } from "./layout";
 import o from "./overlay.module.css";
 import { useUiStrings } from "./strings";
 
 export { o as overlayStyles };
-
-// ───────────────────────── Lock ─────────────────────────
 
 // Overlays render into document.body, outside the app that a lock screen hides, so they hide
 // themselves while the app is locked (setOverlaysLocked).
 const useLockStore = create<{ locked: boolean }>(() => ({ locked: false }));
 
 export const useOverlaysLocked = () => useLockStore((st) => st.locked);
-
-// ───────────────────────── Exit animation ─────────────────────────
 
 const LAYER_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox", "status"]);
 
@@ -62,7 +68,6 @@ export function useExitAnimation(ref: RefObject<HTMLElement | null>, shown = tru
   }, [ref, shown]);
 }
 
-/** Hides modals and closes menus while the app is locked, and cancels a pending `confirm()`. */
 export function setOverlaysLocked(locked: boolean) {
   if (useLockStore.getState().locked === locked) return;
   useLockStore.setState({ locked });
@@ -73,8 +78,6 @@ export function setOverlaysLocked(locked: boolean) {
   }
 }
 
-// ───────────────────────── Menu ─────────────────────────
-
 type MenuItem = {
   kind?: "item";
   label: string;
@@ -83,15 +86,10 @@ type MenuItem = {
   hint?: string;
   danger?: boolean;
   disabled?: boolean;
-  /** Choosing it leaves the menu open, as ticking a box in a list does. */
   keepOpen?: boolean;
   onSelect: () => void;
 };
 
-/**
- * A row of options under a label, like a segmented control: picking one keeps the menu open. With the
- * keyboard, ←/→ pick the previous or next option while the row has the focus.
- */
 export type MenuChoice = {
   kind: "choice";
   label: string;
@@ -107,9 +105,7 @@ const isItem = (e: MenuEntry): e is MenuItem => e.kind === undefined || e.kind =
 export interface MenuAnchor {
   x: number;
   y: number;
-  /** Align the menu's right edge to x instead of its left edge. */
   alignRight?: boolean;
-  /** Where the menu's bottom edge goes when it doesn't fit below: above the button it opened from, not over it. */
   above?: number;
   /** The button it opened from. Pressing it again closes the menu through the button's own click. */
   trigger?: HTMLElement;
@@ -130,7 +126,31 @@ export function windowSurface(): { left: number; top: number; right: number; bot
   return { left: pad, top: pad, right: window.innerWidth - pad, bottom: window.innerHeight - pad };
 }
 
-/** Floating menu. Closes on outside click / Escape. */
+const FOCUS_EVENTS = ["focus", "blur", "focusin", "focusout"];
+
+/** What each open menu took the focus from. */
+const lenders = new WeakMap<Element, HTMLElement>();
+
+/**
+ * What has the focus as far as the app goes: while a menu borrows the focus, what opened the menu. Keys
+ * and dialogs then act as they would without the menu.
+ */
+export function focusOwner(el: Element | null): Element | null {
+  return (el && lenders.get(el)) ?? el;
+}
+
+/**
+ * A menu only borrows the focus from what opened it, so the focus moves to the menu and back without
+ * the events that tell of it. A field that commits or closes when it loses the focus, such as a rename,
+ * stays as it was, and the terminal doesn't tell the program in it that it lost the focus.
+ */
+function focusQuietly(el: HTMLElement) {
+  const stop = (e: Event) => e.stopPropagation();
+  for (const type of FOCUS_EVENTS) window.addEventListener(type, stop, true);
+  el.focus({ preventScroll: true });
+  for (const type of FOCUS_EVENTS) window.removeEventListener(type, stop, true);
+}
+
 export function Menu({
   anchor,
   entries,
@@ -146,21 +166,74 @@ export function Menu({
   whileLocked?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const id = useId();
+  // Captured while rendering, before the menu takes the focus.
+  const [opener] = useState(() => focusOwner(document.activeElement) as HTMLElement | null);
   // Measured first at the window's left edge, before any paint: at an anchor near the right edge the
   // menu would be squeezed, wrap and measure taller than it ends up, and sit that much too high.
   const [pos, setPos] = useState({ left: 0, top: anchor.y, transformOrigin: "left top" });
   const [focus, setFocus] = useState(-1);
-  // What the arrow keys move through: a disabled item is passed over, as in a native menu.
   const items = entries.flatMap((e, i) =>
     e.kind === "separator" || e.kind === "header" || (isItem(e) && e.disabled) ? [] : [i],
   );
   const hasCheck = entries.some((x) => isItem(x) && x.checked !== undefined);
   const hasIcon = entries.some((x) => isItem(x) && x.icon !== undefined);
   const locked = useOverlaysLocked() && !whileLocked;
+  const highlighted = entries[focus];
+  // A choice's highlight is on its current option.
+  const activeId =
+    highlighted?.kind === "choice"
+      ? `${id}-${focus}-${highlighted.options.findIndex((o) => o.value === highlighted.value)}`
+      : highlighted && `${id}-${focus}`;
+
+  const giveBack = useCallback(() => {
+    if (opener && opener !== document.body) focusQuietly(opener);
+  }, [opener]);
+  // The focus left for something else: what opened the menu hears it, as it would without the menu.
+  const tellOpener = useCallback(
+    (to: EventTarget | null) => {
+      if (!opener || opener === document.body) return;
+      opener.dispatchEvent(new FocusEvent("blur", { relatedTarget: to }));
+      opener.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: to }));
+    },
+    [opener],
+  );
+  // The focus goes back before an item's action runs, which may move it on or open a dialog that
+  // returns it to what had it.
+  const close = () => {
+    giveBack();
+    onClose();
+  };
+  const select = (item: MenuItem) => {
+    if (!item.keepOpen) close();
+    item.onSelect();
+  };
 
   useEffect(() => {
     if (locked) onClose();
   }, [locked, onClose]);
+
+  // The focus is on the menu while it is open, so a screen reader reads the highlighted item.
+  useEffect(() => {
+    if (locked) return;
+    const node = ref.current;
+    if (!node) return;
+    if (opener) lenders.set(node, opener);
+    focusQuietly(node);
+    return () => {
+      // Closed by its owner, or the app locked. Development mode also runs this while the menu stays
+      // open, to run the effect twice.
+      const appLocked = !whileLocked && useLockStore.getState().locked;
+      if (node.isConnected && !appLocked) return;
+      // Something else took the focus, and what opened the menu heard of it.
+      const at = document.activeElement;
+      if (at && at !== document.body && at !== node) return;
+      if (!appLocked) giveBack();
+      // What opened the menu can't take the focus back, such as a terminal in a tab that was hidden, or the
+      // lock screen takes it: it hears that it lost the focus, as it would without the menu.
+      if (document.activeElement !== opener) tellOpener(null);
+    };
+  }, [locked, whileLocked, opener, giveBack, tellOpener]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -173,7 +246,6 @@ export function Menu({
     left = Math.max(b.left + 8, Math.min(left, b.right - r.width - 8));
     const flipped = top + r.height > b.bottom - 8;
     if (flipped) top = Math.max(b.top + 8, (anchor.above ?? anchor.y - 8) - r.height);
-    // It grows out of the corner nearest where it was opened.
     const transformOrigin = `${anchor.alignRight ? "right" : "left"} ${flipped ? "bottom" : "top"}`;
     setPos({ left, top, transformOrigin });
   }, [anchor.x, anchor.y, anchor.alignRight, anchor.above]);
@@ -182,49 +254,54 @@ export function Menu({
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (ref.current && !ref.current.contains(target) && !anchor.trigger?.contains(target)) onClose();
+      // The press then moves the focus on from what opened the menu, as it would without the menu.
+      if (ref.current && !ref.current.contains(target) && !anchor.trigger?.contains(target)) close();
     };
     const onKey = (e: KeyboardEvent) => {
+      // The menu takes every key while it is open, as native menus do. Escape would otherwise also
+      // close the sheet the menu opened in and drop the form's edits, and Tab would leave the menu.
+      e.preventDefault();
+      e.stopPropagation();
       if (e.key === "Escape") {
-        // Only the menu closes: not the sheet it opened in, which would drop the form's edits.
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
+        close();
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        setFocus((f) => {
-          const idx = items.indexOf(f);
-          // From nothing highlighted, ↓ goes to the first item and ↑ to the last.
-          const next = idx < 0 ? (e.key === "ArrowDown" ? 0 : -1) : e.key === "ArrowDown" ? idx + 1 : idx - 1;
-          return items[(next + items.length) % items.length] ?? -1;
-        });
-      } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && entries[focus]?.kind === "choice") {
-        e.preventDefault();
-        const choice = entries[focus] as MenuChoice;
-        const at = choice.options.findIndex((o) => o.value === choice.value);
-        const next = choice.options[at + (e.key === "ArrowRight" ? 1 : -1)];
-        if (next) choice.onChange(next.value);
-      } else if (e.key === "Enter" && focus >= 0) {
-        e.preventDefault();
-        const entry = entries[focus];
-        if (entry?.kind === "choice") onClose();
-        else if (entry && isItem(entry) && !entry.disabled) {
-          if (!entry.keepOpen) onClose();
-          entry.onSelect();
-        }
+        const idx = items.indexOf(focus);
+        const step = idx < 0 ? (e.key === "ArrowDown" ? 0 : -1) : e.key === "ArrowDown" ? idx + 1 : idx - 1;
+        const next = items[(step + items.length) % items.length] ?? -1;
+        setFocus(next);
+        document.getElementById(`${id}-${next}`)?.scrollIntoView({ block: "nearest" });
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        if (highlighted?.kind !== "choice") return;
+        const at = highlighted.options.findIndex((o) => o.value === highlighted.value);
+        const next = highlighted.options[at + (e.key === "ArrowRight" ? 1 : -1)];
+        if (next) highlighted.onChange(next.value);
+      } else if (e.key === "Enter") {
+        if (!highlighted || !isItem(highlighted)) close();
+        else if (!highlighted.disabled) select(highlighted);
       }
+    };
+    // Text inserted without a key press goes to the caret, which stays in the text field behind the menu.
+    const onInput = (e: InputEvent) => {
+      if (document.activeElement === ref.current) e.preventDefault();
+    };
+    // Another app took the focus. What opened the menu hears that it lost the focus, and has it again
+    // when the app comes back, as it would without the menu.
+    const onLeave = () => {
+      tellOpener(null);
+      close();
     };
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("beforeinput", onInput, true);
+    window.addEventListener("blur", onLeave);
     return () => {
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("beforeinput", onInput, true);
+      window.removeEventListener("blur", onLeave);
     };
-  }, [entries, focus, items, onClose, anchor.trigger]);
+  });
 
-  // As in a native menu, the pointer leaving an entry takes its highlight with it.
   const leave = (i: number) => () => setFocus((f) => (f === i ? -1 : f));
 
   if (locked) return null;
@@ -232,11 +309,23 @@ export function Menu({
     <div
       ref={ref}
       role="menu"
+      tabIndex={-1}
+      aria-activedescendant={activeId}
       className={cx(o.menu, o.popIn, !hasCheck && o.menuNoCheck, hasIcon && o.menuIcons)}
       style={{ ...pos, minWidth }}
+      // A press on an item leaves the focus on the menu.
+      onMouseDown={(e) => e.preventDefault()}
+      onBlur={(e) => {
+        const to = e.relatedTarget;
+        if (!(to instanceof Node) || e.currentTarget.contains(to)) return;
+        // Something else took the focus, such as Settings opened with its shortcut, or the menu's
+        // button, whose click then closes the menu.
+        if (to !== opener) tellOpener(to);
+        if (!anchor.trigger?.contains(to)) onClose();
+      }}
     >
       {entries.map((e, i) => {
-        if (e.kind === "separator") return <div key={i} className={o.menuSeparator} />;
+        if (e.kind === "separator") return <div key={i} role="separator" className={o.menuSeparator} />;
         if (e.kind === "header")
           return (
             <div key={i} className={o.menuHeader}>
@@ -247,6 +336,7 @@ export function Menu({
           return (
             <div
               key={i}
+              id={`${id}-${i}`}
               role="group"
               aria-label={e.label}
               className={cx(o.menuChoice, focus === i && o.menuChoiceFocused)}
@@ -255,9 +345,10 @@ export function Menu({
             >
               <div className={o.menuChoiceLabel}>{e.label}</div>
               <div className={o.menuChoiceOptions}>
-                {e.options.map((opt) => (
+                {e.options.map((opt, k) => (
                   <button
                     key={opt.value}
+                    id={`${id}-${i}-${k}`}
                     type="button"
                     role="menuitemradio"
                     aria-checked={opt.value === e.value}
@@ -273,6 +364,7 @@ export function Menu({
         return (
           <button
             key={i}
+            id={`${id}-${i}`}
             type="button"
             role={e.checked === undefined ? "menuitem" : e.keepOpen ? "menuitemcheckbox" : "menuitemradio"}
             aria-checked={e.checked}
@@ -280,10 +372,7 @@ export function Menu({
             className={cx(o.menuItem, focus === i && o.menuItemFocused, e.danger && o.menuItemDanger)}
             onMouseEnter={() => setFocus(i)}
             onMouseLeave={leave(i)}
-            onClick={() => {
-              if (!e.keepOpen) onClose();
-              e.onSelect();
-            }}
+            onClick={() => select(e)}
           >
             {hasCheck && <span className={o.menuCheck}>{e.checked && <Icon name="check" />}</span>}
             {e.icon && <Icon name={e.icon} className={o.menuIcon} />}
@@ -316,17 +405,13 @@ export function useMenu() {
   return { anchor, openAt, openBelow, close };
 }
 
-// ───────────────────────── PopupSelect ─────────────────────────
-
 export interface SelectOption<V> {
   value: V;
   label: string;
-  /** Secondary monospace text, e.g. key type or `user@host:port`. */
   hint?: string;
   icon?: string;
 }
 
-/** A popup button (label + caret-up-down) with a menu of options. */
 export function PopupSelect<V>({
   value,
   options,
@@ -389,9 +474,6 @@ export function PopupSelect<V>({
   );
 }
 
-// ───────────────────────── Modal / Sheet / Dialog ─────────────────────────
-
-/** Backdrop + focus trap-lite + Escape handling. */
 export function Modal({
   children,
   onClose,
@@ -410,7 +492,7 @@ export function Modal({
   const locked = useOverlaysLocked() && !whileLocked;
   // Captured while rendering: before the effect runs, React has already focused a control with
   // autoFocus inside the dialog.
-  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  const [opener] = useState(() => focusOwner(document.activeElement) as HTMLElement | null);
   // Callers often pass a new function on every render. Reading it through a ref keeps the effect
   // from running again and pulling focus back to the first control.
   const closeRef = useRef(onClose);
@@ -457,7 +539,6 @@ export function Modal({
   );
 }
 
-/** Wizard-style sheet: 540px card with a footer of actions. */
 export function Sheet({
   children,
   footer,
@@ -497,7 +578,6 @@ export const FooterSpacer = () => <div className={o.sheetFooterSpacer} />;
 export interface ConfirmOptions {
   title: string;
   body?: ReactNode;
-  /** The dialog's width in pixels, for a body that shows more than text (a diff, say). */
   width?: number;
   confirmLabel: string;
   cancelLabel?: string;
@@ -506,7 +586,6 @@ export interface ConfirmOptions {
   iconColor?: string;
 }
 
-/** Alert-style dialog. */
 export function Dialog({
   title,
   body,
@@ -534,9 +613,15 @@ export function Dialog({
       <div role="alertdialog" aria-modal className={o.dialog} style={width ? { width } : undefined}>
         <div className={o.dialogHead}>
           {icon && <Icon name={icon} size={20} color={iconColor ?? "var(--accent)"} />}
-          <div className={o.dialogTitle}>{title}</div>
+          <div className={cx(o.dialogTitle, o.dialogText)}>
+            <WordBreaks>{title}</WordBreaks>
+          </div>
         </div>
-        {body && <div className={o.dialogBody}>{body}</div>}
+        {body && (
+          <div className={cx(o.dialogBody, typeof body === "string" && o.dialogText)}>
+            <WordBreaks>{body}</WordBreaks>
+          </div>
+        )}
         {children}
         <div className={o.dialogActions}>{actions}</div>
       </div>
@@ -544,7 +629,6 @@ export function Dialog({
   );
 }
 
-// Imperative confirm(): `if (await confirm({...})) ...`
 const useConfirmStore = create<{
   pending: (ConfirmOptions & { resolve: (ok: boolean) => void }) | null;
 }>(() => ({ pending: null }));
@@ -581,8 +665,6 @@ export function ConfirmHost() {
     />
   );
 }
-
-// ───────────────────────── Toasts ─────────────────────────
 
 interface Toast {
   id: number;

@@ -7,7 +7,9 @@ import {
   Menu,
   PageHeader,
   SearchField,
+  WordBreaks,
   confirm,
+  overlayStyles,
   toast,
   useMenu,
   type MenuEntry,
@@ -29,7 +31,6 @@ import s from "./KeysPage.module.css";
 type Dialog =
   { kind: "import" } | { kind: "generate" } | { kind: "rename"; key: KeyView } | { kind: "deploy"; key: KeyView };
 
-/** Key vault (KEY-01..07): list + detail panel. Private keys never reach the WebView. */
 export function KeysPage() {
   const t = useT();
   const platform = useApp((st) => st.info.platform);
@@ -72,10 +73,14 @@ export function KeysPage() {
       danger: true,
       body: (
         <div className={s.confirmBody}>
-          <p>{t("keys.delete.body")}</p>
+          <p className={overlayStyles.dialogText}>
+            <WordBreaks>{t("keys.delete.body")}</WordBreaks>
+          </p>
           {users.length > 0 && (
             <>
-              <p>{t("keys.delete.used", { n: users.length })}</p>
+              <p className={overlayStyles.dialogText}>
+                <WordBreaks>{t("keys.delete.used", { n: users.length })}</WordBreaks>
+              </p>
               <ul className={s.confirmHosts}>
                 {users.map((n, i) => (
                   <li key={i}>{n}</li>
@@ -118,7 +123,6 @@ export function KeysPage() {
     );
   };
 
-  // ↑/↓ move the selection, from the list and from the search field. On the list, Delete deletes and typing searches.
   const onKeyDown = (e: KeyboardEvent) => {
     const inSearch = e.target === searchRef.current;
     const onList = e.target === listRef.current;

@@ -1,23 +1,19 @@
 import { messages, type Locale, type MessageKey } from "./locales";
 
 /**
- * The built-in `hatoba` skill (crates/hatoba-ai/src/skills/builtin/hatoba) names UI labels in English. Its
- * `references/labels/<locale>-<area>.md` files give them in every other language, so the assistant can quote
- * the label the user sees. They are written from AREAS and the message tables: `hatobaSkill.test.ts` fails
- * when a file is out of date, and running it with `-u` writes them again (docs/development.md).
+ * The label files are written from AREAS and the message tables: `hatobaSkill.test.ts` fails
+ * when a file is out of date, and running it with `-u` writes them again
+ * (docs/development.md).
  */
 
-/** The English name of each language that gets label files. */
 const LANGUAGE_NAME: Record<Exclude<Locale, "en">, string> = {
   "zh-CN": "Simplified Chinese",
   "zh-TW": "Traditional Chinese",
   ja: "Japanese",
 };
 
-/** One label file per language: the skill files it covers, each by `## ` section ("" before the first). */
 export interface Area {
   name: string;
-  /** What the files cover, as the title says it. */
   title: string;
   files: Record<string, Record<string, MessageKey[]>>;
 }
@@ -371,7 +367,7 @@ export const AREAS: Area[] = [
         ],
       },
       "references/sftp.md": {
-        "Open it": ["sftp.title", "terminal.sftpToggle", "sftp.notConnected"],
+        "Open it": ["sftp.title", "terminal.sftpToggle"],
         Browsing: [
           "sftp.upload",
           "sftp.newFolder",
@@ -396,6 +392,9 @@ export const AREAS: Area[] = [
           "sftp.invalidName",
           "sftp.delete.file",
           "sftp.delete.dir",
+          "sftp.delete.titleMany",
+          "sftp.delete.files",
+          "sftp.delete.items",
           "sftp.pathCopied",
           "sftp.dropHere",
         ],
@@ -431,6 +430,7 @@ export const AREAS: Area[] = [
           "sftp.transfers",
           "sftp.cancelTransfer",
           "sftp.dismissTransfer",
+          "sftp.transferWaiting",
           "sftp.transferCancelled",
           "sftp.transferDone",
         ],
@@ -628,6 +628,7 @@ export const AREAS: Area[] = [
           "keys.field.passphraseOpt",
           "keys.generate.typeEd25519",
           "keys.generate.typeRsa",
+          "keys.generate.typeMldsa44Ed25519",
           "keys.generate.comment",
           "keys.generate.confirmPassphrase",
           "keys.rename.title",
@@ -774,6 +775,7 @@ export const AREAS: Area[] = [
           "sftp.loadFailed",
           "sftp.invalidName",
           "sidebar.forwards",
+          "terminal.outputSkipped",
         ],
         Updates: [
           "settings.about.offline",
@@ -841,6 +843,7 @@ export const AREAS: Area[] = [
           "sync.syncNow",
           "sync.sec.connection",
           "sync.row.endpoint",
+          "sync.row.workerVersion",
           "sync.database",
           "sync.row.auto",
           "sync.sec.devices",
@@ -921,6 +924,8 @@ export const AREAS: Area[] = [
         "Upgrading the Worker": [
           "sync.wu.update",
           "sync.wu.dismiss",
+          "sync.sec.connection",
+          "sync.row.workerVersion",
           "sync.wu.checkApp",
           "sync.up.title",
           "sync.up.review.title",
@@ -1229,6 +1234,8 @@ export const AREAS: Area[] = [
           "aiSettings.memory.scope.global",
           "terminal.local.thisComputer",
           "aiSettings.memory.f.scope",
+          "aiSettings.memory.f.description",
+          "aiSettings.memory.onDemand",
         ],
       },
       "references/ai-settings.md": {
@@ -1480,12 +1487,10 @@ export const AREAS: Area[] = [
 ];
 
 export interface LabelFile {
-  /** The path inside the skill. */
   path: string;
   text: string;
 }
 
-/** Every label file of the skill, for each language but English and each area. */
 export function labelFiles(): LabelFile[] {
   const files: LabelFile[] = [];
   for (const [locale, language] of Object.entries(LANGUAGE_NAME) as [Exclude<Locale, "en">, string][]) {

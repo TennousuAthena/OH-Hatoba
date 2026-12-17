@@ -3,67 +3,129 @@ import { create } from "zustand";
 import { api } from "@/ipc/api";
 import type { AnyHostView, GroupView, HostView, KeyView, ProxyView, TagCount, TelnetHostView } from "@/ipc/types";
 
-/**
- * Decrypted-vault metadata shown across the app (group counts, host list, key pickers).
- * Contains no secrets — only the DTOs the backend chooses to expose.
- */
+/** Contains no secrets, only the DTOs the backend chooses to expose. */
 interface VaultData {
   loaded: boolean;
   hosts: HostView[];
-  /** Telnet hosts (§7.6), listed with the SSH hosts but kept apart from what only SSH hosts have. */
+  /** Listed with the SSH hosts but kept apart from what only SSH hosts have. */
   telnetHosts: TelnetHostView[];
   groups: GroupView[];
   tags: TagCount[];
   keys: KeyView[];
-  /** Saved proxies (SSH-13). */
   proxies: ProxyView[];
   reload(): Promise<void>;
-  /** Re-reads only the SSH and Telnet hosts, for the device-local fields a connection updates (HOST-06, HOST-11). */
   reloadHosts(): Promise<void>;
   clear(): void;
 }
 
-/** Bumped by every full reload and clear, so a hosts-only reload already in flight is dropped. */
+/** Bumped by every full reload and clear, so a read already in flight is dropped. */
 let generation = 0;
+/** The full reload under way, which a reload asked for meanwhile follows with one more read. */
+let reading: Promise<void> | null = null;
+let again = false;
 
-export const useVaultData = create<VaultData>((set) => ({
-  loaded: false,
-  hosts: [],
-  telnetHosts: [],
-  groups: [],
-  tags: [],
-  keys: [],
-  proxies: [],
-  reload: async () => {
-    generation++;
-    const [hosts, telnetHosts, groups, tags, keys, proxies] = await Promise.all([
-      api.hosts_list(),
-      api.telnet_hosts_list(),
-      api.groups_list(),
-      api.tags_list(),
-      api.keys_list(),
-      api.proxies_list(),
-    ]);
-    set({
-      loaded: true,
-      hosts,
-      telnetHosts,
-      groups: [...groups].sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
-      tags,
-      keys,
-      proxies,
-    });
-  },
-  reloadHosts: async () => {
-    const started = generation;
-    const [hosts, telnetHosts] = await Promise.all([api.hosts_list(), api.telnet_hosts_list()]);
-    if (started === generation) set({ hosts, telnetHosts });
-  },
-  clear: () => {
-    generation++;
-    set({ loaded: false, hosts: [], telnetHosts: [], groups: [], tags: [], keys: [], proxies: [] });
-  },
-}));
+function equal(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!equal(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const keys = Object.keys(ao);
+  if (keys.length !== Object.keys(bo).length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!Object.prototype.hasOwnProperty.call(bo, k) || !equal(ao[k], bo[k])) return false;
+  }
+  return true;
+}
+
+/** Keeps the previous object of an item that has not changed, so rows of it do not render again. */
+function reuse<T extends { id: string }>(prev: T[], next: T[]): T[] {
+  if (prev.length === 0) return next.length === 0 ? prev : next;
+  const old = new Map(prev.map((x) => [x.id, x]));
+  let same = prev.length === next.length;
+  const merged = next.map((x, i) => {
+    const before = old.get(x.id);
+    if (before && equal(before, x)) {
+      if (prev[i] !== before) same = false;
+      return before;
+    }
+    same = false;
+    return x;
+  });
+  return same ? prev : merged;
+}
+
+function reuseTags(prev: TagCount[], next: TagCount[]): TagCount[] {
+  if (prev.length !== next.length) return next;
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i].name !== next[i].name || prev[i].count !== next[i].count) return next;
+  }
+  return prev;
+}
+
+export const useVaultData = create<VaultData>((set, get) => {
+  async function read() {
+    do {
+      again = false;
+      const started = ++generation;
+      const { hosts, telnet_hosts: telnetHosts, groups, tags, keys, proxies } = await api.workspace_snapshot();
+      // Cleared meanwhile: drop it, and read again only if a reload asked since.
+      if (started !== generation) continue;
+      const prev = get();
+      set({
+        loaded: true,
+        hosts: reuse(prev.hosts, hosts),
+        telnetHosts: reuse(prev.telnetHosts, telnetHosts),
+        groups: reuse(
+          prev.groups,
+          [...groups].sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
+        ),
+        tags: reuseTags(prev.tags, tags),
+        keys: reuse(prev.keys, keys),
+        proxies: reuse(prev.proxies, proxies),
+      });
+    } while (again);
+  }
+
+  return {
+    loaded: false,
+    hosts: [],
+    telnetHosts: [],
+    groups: [],
+    tags: [],
+    keys: [],
+    proxies: [],
+    reload: () => {
+      // A change during a read may be missing from it: read once more when it ends.
+      if (reading) {
+        again = true;
+        return reading;
+      }
+      reading = read().finally(() => {
+        reading = null;
+      });
+      return reading;
+    },
+    reloadHosts: async () => {
+      const started = generation;
+      const [hosts, telnetHosts] = await Promise.all([api.hosts_list(), api.telnet_hosts_list()]);
+      if (started !== generation) return;
+      const prev = get();
+      set({ hosts: reuse(prev.hosts, hosts), telnetHosts: reuse(prev.telnetHosts, telnetHosts) });
+    },
+    clear: () => {
+      generation++;
+      again = false;
+      set({ loaded: false, hosts: [], telnetHosts: [], groups: [], tags: [], keys: [], proxies: [] });
+    },
+  };
+});
 
 export function hostById(id: string | null | undefined): HostView | undefined {
   return id ? useVaultData.getState().hosts.find((h) => h.id === id) : undefined;
@@ -73,7 +135,6 @@ export function telnetHostById(id: string | null | undefined): TelnetHostView | 
   return id ? useVaultData.getState().telnetHosts.find((h) => h.id === id) : undefined;
 }
 
-/** The SSH and Telnet hosts together, for what names a host whichever it is (TELNET-01). */
 export function useAllHosts(): AnyHostView[] {
   const hosts = useVaultData((st) => st.hosts);
   const telnetHosts = useVaultData((st) => st.telnetHosts);

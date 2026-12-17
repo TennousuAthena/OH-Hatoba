@@ -1,8 +1,8 @@
-//! [`D1Backend`]: direct mode (P1), talking to Cloudflare D1 through its REST API with a
-//! Cloudflare API token instead of a Worker.
+//! Direct mode: talks to Cloudflare D1 through its REST API with a Cloudflare API token instead of
+//! a Worker.
 //!
-//! The tables are the Worker's (spec §5.3) minus `sessions`; there is no server logic, so the
-//! guarantees the Worker provides are re-created on the client with plain SQL:
+//! The tables are the Worker's minus `sessions`; there is no server logic, so the guarantees the
+//! Worker provides are re-created on the client with plain SQL:
 //!
 //! * **Login** fetches `auth_hash` and compares it with `SHA-256(auth_key)` in constant time.
 //!   The "session" is a placeholder: the API token is the real credential.
@@ -25,9 +25,11 @@
 //! [`forget_credentials`](SyncBackend::forget_credentials) wipes it, and stored by the shell in
 //! the OS credential store.
 
-use std::sync::{PoisonError, RwLock};
+use std::collections::HashSet;
+use std::sync::RwLock;
 
 use async_trait::async_trait;
+use futures::stream::{self, StreamExt};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,18 +43,14 @@ use crate::sync::backend::{
     RemoteDevice, RemoteItem, ServerInfo, Session, SyncBackend, VaultInit, VaultMeta,
     VaultMetaUpdate,
 };
-use crate::sync::http::{
-    build_client, error_code, is_loopback_host, map_transport, read_body, retry_after,
-};
+use crate::sync::cloudflare::{CfBody, CfClient, CfError, CfFailure, is_identifier};
 
-/// Production API base.
-pub const CLOUDFLARE_API_BASE: &str = "https://api.cloudflare.com/client/v4";
-/// Placeholder expiry for the dummy session (year 9999).
+pub use super::cloudflare::CLOUDFLARE_API_BASE;
 const FAR_FUTURE_MS: i64 = 253_402_300_799_000;
-/// Marker for "the table does not exist yet".
 const NO_SUCH_TABLE: &str = "d1 no such table";
+pub(super) const PUSH_CONCURRENCY: usize = 16;
 
-const SCHEMA: [&str; 3] = [
+pub(super) const SCHEMA: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS meta (
         id                  INTEGER PRIMARY KEY CHECK (id = 1),
         schema_version      INTEGER NOT NULL,
@@ -81,31 +79,6 @@ const SCHEMA: [&str; 3] = [
 const NEXT_SEQ: &str = "(SELECT MAX(COALESCE((SELECT seq FROM meta WHERE id = 1), 0), \
                         COALESCE((SELECT MAX(seq) FROM items), 0)) + 1)";
 
-fn valid_identifier(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-// ---- wire types -----------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct CfError {
-    #[serde(default)]
-    code: i64,
-    #[serde(default)]
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct CfEnvelope<T> {
-    #[serde(default)]
-    success: bool,
-    #[serde(default)]
-    errors: Vec<CfError>,
-    result: Option<T>,
-}
-
 #[derive(Deserialize)]
 struct StatementWire {
     #[serde(default)]
@@ -126,7 +99,6 @@ struct MetaWire {
     changes: u64,
 }
 
-/// Rows and change count of one statement.
 struct Rows {
     rows: Vec<serde_json::Map<String, Value>>,
     changes: u64,
@@ -176,8 +148,12 @@ fn item_from_row(row: &serde_json::Map<String, Value>) -> Result<RemoteItem> {
     })
 }
 
-/// Maps the Cloudflare error list of a failed call.
-fn map_cf_errors(status: StatusCode, errors: &[CfError], body: &[u8], retry: Option<u64>) -> Error {
+fn map_cf_errors(
+    status: StatusCode,
+    errors: &[CfError],
+    fallback_code: Option<String>,
+    retry: Option<u64>,
+) -> Error {
     if errors.iter().any(|e| e.message.contains("no such table")) {
         return Error::Server(NO_SUCH_TABLE.to_owned());
     }
@@ -194,10 +170,7 @@ fn map_cf_errors(status: StatusCode, errors: &[CfError], body: &[u8], retry: Opt
         },
         StatusCode::NOT_FOUND => Error::Server("d1 database not found".into()),
         other => {
-            let code = errors
-                .first()
-                .map(|e| e.code.to_string())
-                .or_else(|| error_code(body));
+            let code = errors.first().map(|e| e.code.to_string()).or(fallback_code);
             Error::Server(format!(
                 "http {}{}",
                 other.as_u16(),
@@ -207,116 +180,42 @@ fn map_cf_errors(status: StatusCode, errors: &[CfError], body: &[u8], retry: Opt
     }
 }
 
-/// Where the REST API lives, with the credentials for it.
-struct Api {
-    client: reqwest::Client,
-    base: String,
-    /// `None` once forgotten.
-    token: RwLock<Option<Zeroizing<String>>>,
-}
-
-impl Api {
-    fn new(base: &str, token: &str) -> Result<Self> {
-        let base = base.trim().trim_end_matches('/').to_owned();
-        let parsed = reqwest::Url::parse(&base)
-            .map_err(|_| Error::InvalidUrl("invalid API base URL".into()))?;
-        let host = parsed.host_str().unwrap_or_default();
-        let ok =
-            parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_host(host));
-        if !ok {
-            return Err(Error::InvalidUrl("API base must be https".into()));
-        }
-        if token.trim().is_empty() {
-            return Err(Error::Unauthorized);
-        }
-        Ok(Self {
-            client: build_client(is_loopback_host(host))?,
-            base,
-            token: RwLock::new(Some(Zeroizing::new(token.trim().to_owned()))),
-        })
-    }
-
-    /// Wipes the token; every later call fails with [`Error::Unauthorized`].
-    fn forget(&self) {
-        *self.token.write().unwrap_or_else(PoisonError::into_inner) = None;
-    }
-
-    /// Sends a request and decodes Cloudflare's `{success, errors, result}` envelope.
-    async fn call<T: for<'de> Deserialize<'de>>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<T> {
-        let mut auth = {
-            let token = self.token.read().unwrap_or_else(PoisonError::into_inner);
-            let token = token.as_ref().ok_or(Error::Unauthorized)?;
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
-                .map_err(|_| Error::Unauthorized)?
-        };
-        auth.set_sensitive(true);
-        let mut req = self
-            .client
-            .request(method, format!("{}{path}", self.base))
-            .header(reqwest::header::AUTHORIZATION, auth);
-        if let Some(body) = body {
-            req = req
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(serde_json::to_vec(&body)?);
-        }
-        let resp = req.send().await.map_err(|e| map_transport(&e))?;
-        let (status, headers, bytes) = read_body(resp).await?;
-        let envelope: Option<CfEnvelope<T>> = serde_json::from_slice(&bytes).ok();
-        match envelope {
-            Some(CfEnvelope {
-                success: true,
-                result: Some(result),
-                ..
-            }) if status.is_success() => Ok(result),
-            Some(env) => Err(map_cf_errors(
-                status,
-                &env.errors,
-                &bytes,
-                retry_after(&headers),
-            )),
-            None if status.is_success() => Err(Error::Protocol("malformed response".into())),
-            None => Err(map_cf_errors(status, &[], &bytes, retry_after(&headers))),
-        }
+fn map_cf_failure(failure: CfFailure) -> Error {
+    match failure {
+        CfFailure::NoToken => Error::Unauthorized,
+        CfFailure::Transport(e) => e,
+        CfFailure::Api {
+            status,
+            errors,
+            error_code,
+            retry_after,
+        } => map_cf_errors(status, &errors, error_code, retry_after),
     }
 }
 
-/// Talks to a D1 database directly over Cloudflare's REST API.
 pub struct D1Backend {
-    api: Api,
+    api: CfClient,
     account_id: String,
     database_id: String,
     session: RwLock<Option<Session>>,
 }
 
 impl D1Backend {
-    /// A backend for `database_id` on `account_id`, authenticated by `api_token`.
-    ///
-    /// # Errors
-    /// [`Error::InvalidUrl`] for malformed identifiers; [`Error::Unauthorized`] for an empty token.
     pub fn new(account_id: &str, database_id: &str, api_token: &str) -> Result<Self> {
         Self::with_base_url(CLOUDFLARE_API_BASE, account_id, database_id, api_token)
     }
 
-    /// As [`new`](Self::new) against another API base (tests; `http` allowed for loopback).
-    ///
-    /// # Errors
-    /// As [`new`](Self::new).
     pub fn with_base_url(
         base: &str,
         account_id: &str,
         database_id: &str,
         api_token: &str,
     ) -> Result<Self> {
-        if !valid_identifier(account_id) || !valid_identifier(database_id) {
+        if !is_identifier(account_id) || !is_identifier(database_id) {
             return Err(Error::InvalidUrl("invalid account or database id".into()));
         }
         Ok(Self {
-            api: Api::new(base, api_token)?,
+            api: CfClient::new(base, api_token).map_err(map_cf_failure)?,
             account_id: account_id.to_owned(),
             database_id: database_id.to_owned(),
             session: RwLock::new(None),
@@ -333,9 +232,10 @@ impl D1Backend {
             .call(
                 Method::POST,
                 &path,
-                Some(json!({ "sql": sql, "params": params })),
+                CfBody::Json(json!({ "sql": sql, "params": params })),
             )
-            .await?;
+            .await
+            .map_err(map_cf_failure)?;
         let stmt = statements
             .into_iter()
             .next()
@@ -349,7 +249,6 @@ impl D1Backend {
         })
     }
 
-    /// Runs a query, treating a missing `meta` table as "no rows".
     async fn query_or_empty(&self, sql: &str, params: Vec<Value>) -> Result<Rows> {
         match self.query(sql, params).await {
             Err(Error::Server(m)) if m == NO_SUCH_TABLE => Ok(Rows {
@@ -371,8 +270,6 @@ impl D1Backend {
         session
     }
 
-    /// Fetches the row and checks `presented` against the hash in `column`
-    /// (`auth_hash` or `recovery_auth_hash`).
     async fn stored_hash(
         &self,
         column: &str,
@@ -388,7 +285,6 @@ impl D1Backend {
         let row = rows.first().ok_or(Error::RemoteNotInitialized)?.clone();
         let stored = str_of(&row, column)?;
         let presented = auth_hash(presented);
-        // Constant-time comparison of the hex digests.
         if !bool::from(stored.as_bytes().ct_eq(presented.as_bytes())) {
             return Err(if column == "auth_hash" {
                 Error::WrongPassword
@@ -439,7 +335,6 @@ impl D1Backend {
                 seq: u64_of(row, "seq")?,
             });
         }
-        // Zero rows changed: somebody else changed the item (or it does not exist).
         let current = self
             .query(
                 "SELECT id, envelope, revision, seq, deleted, updated_at FROM items WHERE id = ?",
@@ -459,33 +354,25 @@ impl D1Backend {
     }
 }
 
-// ---- wizard helpers -------------------------------------------------------------------------
-
-/// Result of checking an API token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenStatus {
     pub id: String,
     /// `active`, `disabled` or `expired`.
     pub status: String,
-    /// Expiry timestamp as Cloudflare reports it, if the token expires.
     pub expires_on: Option<String>,
 }
 
 impl TokenStatus {
-    /// Whether the token can be used.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.status == "active"
     }
 }
 
-/// A D1 database on the account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct D1Database {
-    /// Database UUID (what `D1Backend::new` takes as `database_id`).
     pub id: String,
     pub name: String,
-    /// Location hint, if the database has one.
     pub region: Option<String>,
 }
 
@@ -503,35 +390,31 @@ struct DatabaseWire {
     primary_location_hint: Option<String>,
 }
 
-/// Checks an API token (`GET /user/tokens/verify`, falling back to the account-scoped endpoint
-/// for account-owned tokens).
-///
-/// # Errors
-/// [`Error::Unauthorized`] if Cloudflare does not recognise the token; transport errors.
+/// Falls back to the account-scoped endpoint for account-owned tokens.
 pub async fn verify_token(account_id: &str, token: &str) -> Result<TokenStatus> {
     verify_token_at(CLOUDFLARE_API_BASE, account_id, token).await
 }
 
-/// As [`verify_token`] against another API base.
-///
-/// # Errors
-/// As [`verify_token`].
 pub async fn verify_token_at(base: &str, account_id: &str, token: &str) -> Result<TokenStatus> {
-    if !valid_identifier(account_id) {
+    if !is_identifier(account_id) {
         return Err(Error::InvalidUrl("invalid account id".into()));
     }
-    let api = Api::new(base, token)?;
-    let wire: TokenWire = match api.call(Method::GET, "/user/tokens/verify", None).await {
+    let api = CfClient::new(base, token).map_err(map_cf_failure)?;
+    let wire: TokenWire = match api
+        .call(Method::GET, "/user/tokens/verify", CfBody::Empty)
+        .await
+        .map_err(map_cf_failure)
+    {
         Ok(w) => w,
         // Account-owned tokens are not valid on the user endpoint.
-        Err(Error::Unauthorized | Error::D1Permission) => {
-            api.call(
+        Err(Error::Unauthorized | Error::D1Permission) => api
+            .call(
                 Method::GET,
                 &format!("/accounts/{account_id}/tokens/verify"),
-                None,
+                CfBody::Empty,
             )
-            .await?
-        }
+            .await
+            .map_err(map_cf_failure)?,
         Err(e) => return Err(e),
     };
     Ok(TokenStatus {
@@ -541,50 +424,37 @@ pub async fn verify_token_at(base: &str, account_id: &str, token: &str) -> Resul
     })
 }
 
-/// Lists the account's D1 databases.
-///
-/// # Errors
-/// [`Error::D1Permission`] if the token cannot read D1; [`Error::Unauthorized`] for a bad token.
 pub async fn list_databases(account_id: &str, token: &str) -> Result<Vec<D1Database>> {
     list_databases_at(CLOUDFLARE_API_BASE, account_id, token).await
 }
 
-/// As [`list_databases`] against another API base.
-///
-/// # Errors
-/// As [`list_databases`].
 pub async fn list_databases_at(
     base: &str,
     account_id: &str,
     token: &str,
 ) -> Result<Vec<D1Database>> {
-    if !valid_identifier(account_id) {
+    if !is_identifier(account_id) {
         return Err(Error::InvalidUrl("invalid account id".into()));
     }
-    let api = Api::new(base, token)?;
-    let mut out = Vec::new();
-    for page in 1..=20 {
-        let wires: Vec<DatabaseWire> = api
-            .call(
-                Method::GET,
-                &format!("/accounts/{account_id}/d1/database?per_page=100&page={page}"),
-                None,
-            )
-            .await?;
-        let n = wires.len();
-        out.extend(wires.into_iter().map(|w| D1Database {
+    let api = CfClient::new(base, token).map_err(map_cf_failure)?;
+    let wires: Vec<DatabaseWire> = api
+        .list(&format!("/accounts/{account_id}/d1/database"), 100)
+        .await
+        .map_err(map_cf_failure)?;
+    Ok(wires
+        .into_iter()
+        .map(|w| D1Database {
             id: w.uuid,
             name: w.name,
             region: w.primary_location_hint,
-        }));
-        if n < 100 {
-            break;
-        }
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
-// ---- the backend ----------------------------------------------------------------------------
+fn has_duplicate_ids(changes: &[Change]) -> bool {
+    let mut seen = HashSet::with_capacity(changes.len());
+    changes.iter().any(|c| !seen.insert(c.id.as_str()))
+}
 
 #[async_trait]
 impl SyncBackend for D1Backend {
@@ -702,10 +572,32 @@ impl SyncBackend for D1Backend {
     }
 
     async fn push(&self, changes: Vec<Change>) -> Result<Vec<PushResult>> {
-        let mut results = Vec::with_capacity(changes.len());
-        for change in &changes {
-            results.push(self.push_one(change).await?);
+        if changes.is_empty() {
+            return Ok(Vec::new());
         }
+        let results = if changes.len() == 1 || has_duplicate_ids(&changes) {
+            let mut out = Vec::with_capacity(changes.len());
+            for change in &changes {
+                out.push(self.push_one(change).await?);
+            }
+            out
+        } else {
+            let expected_len = changes.len();
+            let mut slots: Vec<Option<PushResult>> = vec![None; expected_len];
+            let mut in_flight = stream::iter(changes.into_iter().enumerate())
+                .map(|(idx, change)| async move {
+                    let res = self.push_one(&change).await?;
+                    Ok::<_, Error>((idx, res))
+                })
+                .buffer_unordered(PUSH_CONCURRENCY);
+            while let Some(item) = in_flight.next().await {
+                let (idx, res) = item?;
+                slots[idx] = Some(res);
+            }
+            let out: Vec<PushResult> = slots.into_iter().flatten().collect();
+            debug_assert_eq!(out.len(), expected_len);
+            out
+        };
         if results.iter().any(|r| matches!(r, PushResult::Ok { .. })) {
             // Keep `meta.seq` (what a Worker would use) at least as high as any item.
             self.query("UPDATE meta SET seq = (SELECT COALESCE(MAX(seq), 0) FROM items) WHERE id = 1 AND seq < (SELECT COALESCE(MAX(seq), 0) FROM items)", vec![])

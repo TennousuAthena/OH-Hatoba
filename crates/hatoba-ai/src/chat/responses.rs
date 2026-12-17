@@ -1,33 +1,30 @@
-//! OpenAI Responses stream assembly.
-//!
-//! The stream is typed events: `response.output_item.added` opens an item at its `output_index`,
-//! deltas fill it (`response.output_text.delta`, `response.reasoning_summary_text.delta`,
-//! `response.reasoning_text.delta`, `response.function_call_arguments.delta`), and
-//! `response.output_item.done` closes it with its final value. A reasoning item that opens sends
-//! [`StreamEvent::Thinking`], since its summary may never come. Only `response.completed` and
-//! `response.incomplete` end a response; `response.failed` and `error` are errors, and a stream
-//! that ends before either was interrupted.
+//! A reasoning item that opens sends [`StreamEvent::Thinking`], since its summary may never come.
+//! A stream that ends before `response.completed` or `response.incomplete` was interrupted.
 //!
 //! `raw` is the array of output items in output order, each as `response.output_item.done` sent
 //! it, every field kept: a reasoning item carries `encrypted_content` when the request asked for
 //! it. An item whose `done` never came is kept as `added` sent it, with the text and arguments
 //! that arrived. A server that sends no item events has its items read from the terminal event's
 //! `response.output`, and a whole response from a server that ignored `stream: true` likewise.
-//! A function call without a `call_id` gets a fresh one, written into `raw` too.
 
 use std::collections::BTreeMap;
 
+use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
 use super::openai::synthetic_call_id;
+use super::request;
 use super::sse::SseEvent;
-use super::{Assembled, Assembler, StreamEvent};
+use super::{
+    Assembled, Assembler, ChatRequest, ProtocolAdapter, RefusalKey, RefusalMemory, StreamEvent,
+    rejects_reasoning, rejects_summary,
+};
+use crate::chatgpt;
 use crate::entry::{Finish, ToolCall, Usage};
 use crate::error::AiError;
 use crate::net::{clean_message, message_of};
+use crate::provider::ProviderConfig;
 
-/// Which part of an item reasoning text came from: a summary part, or a part of the raw
-/// reasoning that open-weight models return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReasoningPart {
     Summary(u64),
@@ -37,16 +34,12 @@ enum ReasoningPart {
 #[derive(Debug, Default)]
 struct Item {
     value: Map<String, Value>,
-    /// Arguments from `response.function_call_arguments.*`, for a call whose `done` never came.
     arguments: String,
-    /// Answer text from deltas, for a message whose `done` never came.
     text: String,
     /// Some of its text or reasoning arrived as deltas, so its `done` adds none.
     streamed_text: bool,
     streamed_reasoning: bool,
-    /// `response.output_item.done` arrived.
     done: bool,
-    /// Its tool call was emitted.
     emitted: bool,
 }
 
@@ -63,7 +56,6 @@ fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// The HTTP status an error `code` stands for.
 fn status_of(code: &str) -> u16 {
     if let Some(status) = crate::chatgpt::status_of(code) {
         return status;
@@ -77,7 +69,6 @@ fn status_of(code: &str) -> u16 {
     }
 }
 
-/// [`AiError::Http`] for an `error` object: an `error` event's own fields, or `response.error`.
 pub(crate) fn error_of(error: &Value) -> AiError {
     let error = error
         .get("error")
@@ -98,7 +89,7 @@ pub(crate) fn error_of(error: &Value) -> AiError {
     AiError::Http { status, message }
 }
 
-/// Token usage of a `response.usage` object. `input_tokens` includes the cached ones.
+/// `input_tokens` includes the cached ones.
 fn usage_of(usage: &Value) -> Option<Usage> {
     let count = |keys: &[&str]| {
         keys.iter()
@@ -121,9 +112,6 @@ fn usage_of(usage: &Value) -> Option<Usage> {
     })
 }
 
-/// Maps how a response ended: an incomplete one was cut off (`max_output_tokens`) or filtered
-/// (`content_filter`); otherwise one with tool calls is `ToolCalls` and one with a refusal is
-/// `Refused`.
 pub(crate) fn finish_of(incomplete: Option<&str>, has_calls: bool, refused: bool) -> Finish {
     match incomplete {
         Some("content_filter") => Finish::Refused,
@@ -134,7 +122,6 @@ pub(crate) fn finish_of(incomplete: Option<&str>, has_calls: bool, refused: bool
     }
 }
 
-/// Assembles one Responses response.
 #[derive(Debug, Default)]
 pub(crate) struct ResponsesStream {
     items: BTreeMap<u64, Item>,
@@ -144,7 +131,6 @@ pub(crate) struct ResponsesStream {
     last_reasoning: Option<(u64, ReasoningPart)>,
     tool_calls: Vec<ToolCall>,
     refused: bool,
-    /// `Some(reason)` once the response ended incomplete (`""` without a reason).
     incomplete: Option<String>,
     usage: Option<Usage>,
     done: bool,
@@ -155,8 +141,6 @@ impl ResponsesStream {
         Self::default()
     }
 
-    /// The output index an event refers to: its `output_index`, else the item its `item_id`
-    /// names, else the newest item.
     fn index_of(&self, message: &Value) -> u64 {
         if let Some(index) = message.get("output_index").and_then(Value::as_u64) {
             return index;
@@ -175,8 +159,6 @@ impl ResponsesStream {
             .unwrap_or(0)
     }
 
-    /// Appends answer text. Text of one message joins directly; text of another item starts
-    /// after a blank line.
     fn push_text(&mut self, index: u64, text: &str, emit: &mut (dyn FnMut(StreamEvent) + Send)) {
         if text.is_empty() {
             return;
@@ -190,7 +172,6 @@ impl ResponsesStream {
         emit(StreamEvent::Text(text.to_owned()));
     }
 
-    /// Appends reasoning. Each summary part, like each reasoning item, starts after a blank line.
     fn push_reasoning(
         &mut self,
         index: u64,
@@ -210,8 +191,6 @@ impl ResponsesStream {
         emit(StreamEvent::Reasoning(text.to_owned()));
     }
 
-    /// An item's final value: the text and reasoning it holds that no delta brought, then its
-    /// tool call.
     fn item_done(
         &mut self,
         index: u64,
@@ -268,7 +247,6 @@ impl ResponsesStream {
         }
     }
 
-    /// Emits the tool call of a `function_call` item once, its `call_id` filled in when missing.
     fn emit_call(&mut self, index: u64, emit: &mut (dyn FnMut(StreamEvent) + Send)) {
         let position = self.tool_calls.len();
         let Some(item) = self.items.get_mut(&index) else {
@@ -296,7 +274,7 @@ impl ResponsesStream {
                 id
             }
         };
-        // A call of a namespaced tool (the ChatGPT route, AI-52) names the tool by its own name
+        // A call of a namespaced tool (the ChatGPT route) names the tool by its own name
         // and the namespace apart; a name that comes qualified loses the namespace.
         let name = value
             .get("name")
@@ -318,8 +296,6 @@ impl ResponsesStream {
         self.tool_calls.push(call);
     }
 
-    /// The terminal event's response: its usage, whether it is incomplete, and its output when no
-    /// item event brought any.
     fn end(
         &mut self,
         response: Option<&Value>,
@@ -556,6 +532,107 @@ impl Assembler for ResponsesStream {
             usage: self.usage,
             raw,
         })
+    }
+}
+
+/// Reads the ChatGPT route's `x-request-id` header so a mid-stream error can report it.
+pub(super) fn chatgpt_request_id(provider: &ProviderConfig, headers: &HeaderMap) -> Option<String> {
+    provider
+        .is_chatgpt()
+        .then(|| {
+            headers
+                .get("x-request-id")?
+                .to_str()
+                .ok()
+                .map(str::to_owned)
+        })
+        .flatten()
+}
+
+pub(super) fn attach_request_id(
+    mut result: Result<Assembled, AiError>,
+    request_id: Option<String>,
+) -> Result<Assembled, AiError> {
+    if let (Err(AiError::Http { message, .. }), Some(id)) = (&mut result, request_id) {
+        message.push_str(&format!(" (request ID {id})"));
+    }
+    result
+}
+
+static REFUSED_SUMMARY: RefusalMemory = RefusalMemory::new();
+
+pub(super) struct ResponsesAdapter {
+    key: RefusalKey,
+    with_summary: bool,
+    confirming_summary: bool,
+    with_effort: bool,
+}
+
+impl ResponsesAdapter {
+    pub(super) fn new(provider: &ProviderConfig, req: &ChatRequest<'_>) -> Self {
+        let key = (provider.base_url.clone(), req.model.id.clone());
+        let with_summary = !REFUSED_SUMMARY.refused(&key);
+        Self {
+            key,
+            with_summary,
+            confirming_summary: false,
+            with_effort: true,
+        }
+    }
+}
+
+impl ProtocolAdapter for ResponsesAdapter {
+    type Stream = ResponsesStream;
+    const PATH: &'static str = "/responses";
+
+    fn build(&self, provider: &ProviderConfig, req: &ChatRequest<'_>) -> request::Built {
+        let namespace = provider.is_chatgpt().then_some(chatgpt::NAMESPACE);
+        request::responses(req, self.with_effort, self.with_summary, namespace)
+    }
+
+    fn retry(
+        &mut self,
+        built: &request::Built,
+        err: &AiError,
+        on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> bool {
+        if built.sent_summary && rejects_summary(err) {
+            self.with_summary = false;
+            self.confirming_summary = true;
+            return true;
+        }
+        if built.sent_effort && rejects_reasoning(err) {
+            self.with_effort = false;
+            if built.effort.is_some() {
+                on_event(StreamEvent::EffortIgnored);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn stream(&self, _built: &request::Built) -> Self::Stream {
+        ResponsesStream::new()
+    }
+
+    fn request_id(&self, provider: &ProviderConfig, headers: &HeaderMap) -> Option<String> {
+        chatgpt_request_id(provider, headers)
+    }
+
+    fn finish_stream(
+        &self,
+        built: &request::Built,
+        result: Result<Assembled, AiError>,
+        request_id: Option<String>,
+    ) -> Result<Assembled, AiError> {
+        if result.is_ok() {
+            if self.confirming_summary {
+                REFUSED_SUMMARY.note_refused(&self.key);
+            } else if built.sent_summary {
+                REFUSED_SUMMARY.note_accepted(&self.key);
+            }
+        }
+        attach_request_id(result, request_id)
     }
 }
 

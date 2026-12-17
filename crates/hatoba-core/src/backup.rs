@@ -1,76 +1,50 @@
-//! Encrypted backup export and import (VAULT-07).
-//!
-//! The file is a single JSON document that reuses the vault's own envelopes, so it holds no
-//! plaintext at all:
-//!
-//! ```json
-//! { "format": "hatoba-backup", "v": 1, "created_at": 1700000000000,
-//!   "kdf_salt": "…", "kdf_params": "{…}",
-//!   "protected_vault_key": "{envelope}", "recovery_vault_key": "{envelope}",
-//!   "items": [ { "id": "…", "envelope": "{envelope}", "deleted": false, "updated_at": 1 } ] }
-//! ```
-//!
-//! Opening it needs the master password (or the recovery code through the same key blobs).
+//! The file reuses the vault's own envelopes, so it holds no plaintext at all.
 
 use std::io::Write as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{AAD_VAULT_KEY, KdfParams, MasterKeys, decode_salt, unwrap_key};
+use crate::crypto::{Aad, KdfParams, MasterKeys, decode_salt, unwrap_key};
 use crate::error::{Error, Result};
 use crate::model::new_id;
-use crate::store::{ItemRow, Store, StoreOps, meta};
-use crate::vault::{Vault, seal_vault_check};
+use crate::store::{ItemRow, KeyMeta, Store, StoreOps, meta};
+use crate::vault::Vault;
+use crate::vault_keys::seal_vault_check;
 
-/// Value of the `format` field.
 pub const BACKUP_FORMAT: &str = "hatoba-backup";
-/// The only backup version this build reads and writes.
 pub const BACKUP_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BackupFile {
-    /// Always [`BACKUP_FORMAT`].
     pub format: String,
-    /// Always [`BACKUP_VERSION`].
     pub v: u32,
-    /// Creation time, Unix ms.
     pub created_at: i64,
-    /// Base64 Argon2 salt.
     pub kdf_salt: String,
-    /// KDF parameters JSON.
     pub kdf_params: String,
-    /// Vault key wrapped by `enc_key`.
     pub protected_vault_key: String,
-    /// Vault key wrapped by the recovery key.
     pub recovery_vault_key: String,
-    /// Every item, tombstones included.
     pub items: Vec<BackupItem>,
 }
 
-/// One item of a backup.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BackupItem {
     pub id: String,
-    /// Envelope JSON; absent for tombstones.
     pub envelope: Option<String>,
-    /// Tombstone flag.
     pub deleted: bool,
-    /// Plaintext `updated_at`.
     pub updated_at: i64,
 }
 
-/// Writes a backup of `store` to `path`, atomically (temp file + rename).
 pub(crate) fn export(store: &Store, path: &Path, now_ms: i64) -> Result<()> {
-    let get = |key: &str| store.get_meta(key)?.ok_or(Error::VaultNotInitialized);
+    let keys = KeyMeta::read(store)?;
     let file = BackupFile {
         format: BACKUP_FORMAT.to_owned(),
         v: BACKUP_VERSION,
         created_at: now_ms,
-        kdf_salt: get(meta::KDF_SALT)?,
-        kdf_params: get(meta::KDF_PARAMS)?,
-        protected_vault_key: get(meta::PROTECTED_VAULT_KEY)?,
-        recovery_vault_key: get(meta::RECOVERY_VAULT_KEY)?,
+        kdf_salt: keys.kdf_salt,
+        kdf_params: keys.kdf_params,
+        protected_vault_key: keys.protected_vault_key,
+        recovery_vault_key: keys.recovery_vault_key,
         items: store
             .item_rows()?
             .into_iter()
@@ -122,11 +96,6 @@ fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Reads and structurally validates a backup file.
-///
-/// # Errors
-/// [`Error::Io`]; [`Error::Format`] for something that is not a Hatoba backup;
-/// [`Error::UnsupportedVersion`] for a newer backup version.
 pub fn read_backup(path: &Path) -> Result<BackupFile> {
     let bytes = std::fs::read(path)?;
     let file: BackupFile =
@@ -141,13 +110,7 @@ pub fn read_backup(path: &Path) -> Result<BackupFile> {
 }
 
 impl Vault {
-    /// Restores a backup into an empty database (P2). The backup's master password is required;
-    /// all items are marked unsynced so they upload if sync is enabled later. The vault is
-    /// left unlocked and gets a fresh device id.
-    ///
-    /// # Errors
-    /// [`Error::VaultAlreadyInitialized`]; [`Error::WrongPassword`]; format errors from
-    /// [`read_backup`].
+    /// All items are marked unsynced so they upload if sync is enabled later.
     pub fn import_backup_into_new_vault(&mut self, path: &Path, password: &str) -> Result<()> {
         if self.is_initialized() {
             return Err(Error::VaultAlreadyInitialized);
@@ -156,7 +119,8 @@ impl Vault {
         let params = KdfParams::from_json(&file.kdf_params)?;
         let salt = decode_salt(&file.kdf_salt)?;
         let keys = MasterKeys::from_password(password, &salt, &params);
-        let vault_key = match unwrap_key(&keys.enc_key, AAD_VAULT_KEY, &file.protected_vault_key) {
+        let vault_key = match unwrap_key(&keys.enc_key, &Aad::VAULT_KEY, &file.protected_vault_key)
+        {
             Ok(k) => k,
             Err(Error::Decrypt) => return Err(Error::WrongPassword),
             Err(e) => return Err(e),
@@ -167,10 +131,13 @@ impl Vault {
                 meta::SCHEMA_VERSION,
                 &crate::store::SCHEMA_VERSION.to_string(),
             )?;
-            tx.set_meta(meta::KDF_SALT, &file.kdf_salt)?;
-            tx.set_meta(meta::KDF_PARAMS, &file.kdf_params)?;
-            tx.set_meta(meta::PROTECTED_VAULT_KEY, &file.protected_vault_key)?;
-            tx.set_meta(meta::RECOVERY_VAULT_KEY, &file.recovery_vault_key)?;
+            KeyMeta {
+                kdf_salt: file.kdf_salt,
+                kdf_params: file.kdf_params,
+                protected_vault_key: file.protected_vault_key,
+                recovery_vault_key: file.recovery_vault_key,
+            }
+            .write(tx)?;
             tx.set_meta(meta::VAULT_CHECK, &check)?;
             tx.set_meta(meta::DEVICE_ID, &new_id())?;
             for item in &file.items {
@@ -192,23 +159,18 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::KdfParams;
     use crate::model::{Host, HostAuth, Item};
+    use crate::test_support::{host_item_with, unlocked_vault_at};
 
     const PW: &str = "backup-test-password";
 
     fn populated() -> (Vault, String, String) {
-        let mut vault = Vault::open_in_memory().unwrap();
-        vault
-            .create_with_params(PW, KdfParams::for_tests())
-            .unwrap();
+        let (mut vault, _, _) = unlocked_vault_at(1_700_000_000_000, PW);
         let host = vault
             .put(
                 None,
-                Item::Host(Host {
-                    name: "backup-host-name".into(),
-                    auth: HostAuth::password("backup-pass"),
-                    ..Host::default()
+                host_item_with("backup-host-name", |h| {
+                    h.auth = HostAuth::password("backup-pass");
                 }),
             )
             .unwrap();
@@ -247,7 +209,7 @@ mod tests {
         }
         let file = read_backup(&path).unwrap();
         assert_eq!((file.format.as_str(), file.v), ("hatoba-backup", 1));
-        assert_eq!(file.items.len(), 3); // host, tombstone, settings
+        assert_eq!(file.items.len(), 3);
         let tombstone = file.items.iter().find(|i| i.id == gone).unwrap();
         assert!(tombstone.deleted && tombstone.envelope.is_none());
         assert!(
@@ -296,7 +258,6 @@ mod tests {
             3,
             "imported rows are queued for upload"
         );
-        // The password and recovery blobs came along.
         fresh.lock();
         fresh.unlock(PW).unwrap();
         assert!(matches!(

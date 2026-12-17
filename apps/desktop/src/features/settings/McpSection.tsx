@@ -17,6 +17,7 @@ import {
 import { useT, type MessageKey } from "@/i18n";
 import { api } from "@/ipc/api";
 import type { McpServerState, McpServerStatus, McpServerView, McpToolView } from "@/ipc/types";
+import { useBackendEvent } from "@/ipc/useBackendEvent";
 import { cx } from "@/lib/cx";
 import { pickSavePath } from "@/lib/native";
 import { aiErrorMessage } from "./aiShared";
@@ -36,19 +37,12 @@ import { EmptyBlock, StatusRow } from "./sectionParts";
 import a from "./AiPane.module.css";
 import s from "./McpSection.module.css";
 
-/**
- * Settings → AI → MCP servers (spec §13.9, AI-29 to AI-33): the servers with a live state dot and the switch that turns
- * one on for this device, a status area per server (start, stop, the error and stderr of a failed one, the tools with
- * their Always allow switches), add and edit in a dialog, add from a template (AI-44), import from other clients'
- * JSON, and export.
- */
 export function McpSection() {
   const t = useT();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
   const [status, setStatus] = useState<Record<string, McpServerStatus>>({});
   const [loadError, setLoadError] = useState<unknown>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  /** Servers with a start or stop in flight, for the busy button. */
   const [working, setWorking] = useState<Record<string, "start" | "stop">>({});
   const [editing, setEditing] = useState<{ server: McpServerView | null; template?: McpTemplate } | null>(null);
   const [importing, setImporting] = useState(false);
@@ -91,13 +85,13 @@ export function McpSection() {
   useEffect(() => {
     live.current = true;
     void load();
-    // The state of a server changes when a conversation starts it, as well as when this pane does.
-    const unlisten = api.listen("ai://mcp-status", setOneStatus);
     return () => {
       live.current = false;
-      void unlisten.then((off) => off());
     };
-  }, [load, setOneStatus]);
+  }, [load]);
+
+  // The state of a server changes when a conversation starts it, as well as when this pane does.
+  useBackendEvent("ai://mcp-status", setOneStatus);
 
   const patchServer = (server: McpServerView) => setServers((cur) => upsertServer(cur ?? [], server));
 
@@ -220,12 +214,7 @@ export function McpSection() {
           entries={MCP_TEMPLATES.map((template) => ({
             label: template.label,
             icon: template.icon,
-            onSelect: () => {
-              // A click leaves the focus on the menu item, which is gone by the time the dialog closes and gives the
-              // focus back. The button stays, so it takes the focus first.
-              templateButton.current?.focus();
-              setEditing({ server: null, template });
-            },
+            onSelect: () => setEditing({ server: null, template }),
           }))}
         />
       )}
@@ -395,7 +384,6 @@ function ServerRow({
   );
 }
 
-/** The status area of one server (AI-32) and its Always allow switches (AI-31). */
 function ServerDetails({
   server,
   status,

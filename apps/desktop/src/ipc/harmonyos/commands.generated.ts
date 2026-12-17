@@ -215,6 +215,11 @@ export const commandContract = {
     ],
     "channels": []
   },
+  "workspaceSnapshot": {
+    "command": "workspace_snapshot",
+    "parameters": [],
+    "channels": []
+  },
   "hostsList": {
     "command": "hosts_list",
     "parameters": [],
@@ -255,11 +260,18 @@ export const commandContract = {
     ],
     "channels": []
   },
-  "hostSetFavorite": {
-    "command": "host_set_favorite",
+  "hostsSetFavorite": {
+    "command": "hosts_set_favorite",
     "parameters": [
-      "id",
+      "ids",
       "favorite"
+    ],
+    "channels": []
+  },
+  "hostsDelete": {
+    "command": "hosts_delete",
+    "parameters": [
+      "ids"
     ],
     "channels": []
   },
@@ -600,14 +612,6 @@ export const commandContract = {
     ],
     "channels": []
   },
-  "telnetHostSetFavorite": {
-    "command": "telnet_host_set_favorite",
-    "parameters": [
-      "id",
-      "favorite"
-    ],
-    "channels": []
-  },
   "telnetHostCopyPassword": {
     "command": "telnet_host_copy_password",
     "parameters": [
@@ -667,6 +671,14 @@ export const commandContract = {
     "command": "telnet_close",
     "parameters": [
       "sessionId"
+    ],
+    "channels": []
+  },
+  "terminalAck": {
+    "command": "terminal_ack",
+    "parameters": [
+      "sessionId",
+      "bytes"
     ],
     "channels": []
   },
@@ -742,12 +754,29 @@ export const commandContract = {
     ],
     "channels": []
   },
+  "sftpStat": {
+    "command": "sftp_stat",
+    "parameters": [
+      "sessionId",
+      "path"
+    ],
+    "channels": []
+  },
   "sftpDownload": {
     "command": "sftp_download",
     "parameters": [
       "sessionId",
       "remotePath",
       "localPath"
+    ],
+    "channels": []
+  },
+  "sftpDownloadInto": {
+    "command": "sftp_download_into",
+    "parameters": [
+      "sessionId",
+      "remotePath",
+      "localDir"
     ],
     "channels": []
   },

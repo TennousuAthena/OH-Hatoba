@@ -3,16 +3,16 @@ import { Button, Icon, LinkButton, Spinner } from "@hatoba/ui";
 import { AppLogo } from "@/app/AppLogo";
 import { enterUnlocked } from "@/app/boot";
 import { errorMessage } from "@/app/errors";
+import { workspace } from "@/app/parts";
 import { useApp } from "@/app/store";
 import { useTabs } from "@/app/tabs";
-import { WindowChrome } from "@/app/TitleBar";
+import { WindowChrome } from "@/app/WindowChrome";
 import { useT } from "@/i18n";
 import { api, toAppError } from "@/ipc/api";
 import { cx } from "@/lib/cx";
 import { RecoverSheet } from "./RecoverSheet";
 import s from "./UnlockScreen.module.css";
 
-/** Full-window lock screen (VAULT-03, SEC-06, SEC-07, SEC-10, SEC-11). */
 export function UnlockScreen() {
   const t = useT();
   const vault = useApp((st) => st.vault);
@@ -20,7 +20,7 @@ export function UnlockScreen() {
   const platform = useApp((st) => st.info.platform);
   const sessions = useTabs((st) => st.tabs.filter((tab) => tab.status === "connected").length);
 
-  // SEC-11: the field takes the PIN while it can unlock, unless the user picked the master password.
+  // The field takes the PIN while it can unlock, unless the user picked the master password.
   const [usePassword, setUsePassword] = useState(false);
   const pinMode = !!vault?.pin_unlock && !usePassword;
   const [password, setPassword] = useState("");
@@ -41,8 +41,8 @@ export function UnlockScreen() {
     return () => window.removeEventListener("blur", hide);
   }, []);
 
-  // SEC-06: while throttled the field is disabled and a live countdown replaces the error text. The
-  // delay is the master password's; the PIN has its own limit.
+  // While throttled the field is disabled and a live countdown replaces the error text. The delay is the
+  // master password's; the PIN has its own limit.
   const throttled = !pinMode && retryAt !== null && now < retryAt;
   const remaining = retryAt ? Math.max(1, Math.ceil((retryAt - now) / 1000)) : 0;
 
@@ -86,8 +86,8 @@ export function UnlockScreen() {
     async (e: unknown, auto = false) => {
       const err = toAppError(e);
       if (err.code === "cancelled") return;
-      // SEC-10: with the lid closed every automatic Touch ID prompt is refused, so the reason only
-      // shows after a click on the button.
+      // With the lid closed every automatic Touch ID prompt is refused, so the reason only shows after a
+      // click on the button.
       if (auto && err.code === "biometric_unavailable") return;
       // The backend turned off an enrolment that no longer opens; the refresh removes the button.
       if (err.code === "biometric_stale")
@@ -128,6 +128,8 @@ export function UnlockScreen() {
     if (!password || busy || throttled) return;
     setBusy(true);
     setError(null);
+    // Only code, while the vault opens: what it shows is read once the vault is open.
+    workspace.preload();
     try {
       await (pinMode ? api.vault_unlock_pin(password) : api.vault_unlock(password));
       setPassword("");
@@ -141,6 +143,7 @@ export function UnlockScreen() {
   const unlockBiometric = async (auto = false) => {
     setBusy(true);
     setError(null);
+    workspace.preload();
     try {
       await api.vault_unlock_biometric();
       await enterUnlocked();
@@ -150,10 +153,11 @@ export function UnlockScreen() {
     }
   };
 
-  // SEC-07, SEC-10: Windows Hello or Touch ID asks on its own, once per lock, when the user comes
-  // back to the window: at once when the app starts in front, when the window gets the focus, or
-  // (after an idle or sleep lock) at the first pointer movement in it. After a manual lock only the
-  // focus counts, so the window has to be left first; otherwise a face would unlock it again at once.
+  // Windows Hello or Touch ID asks on its own, once per lock, when the user comes back to the window: at
+  // once when the app starts in front, when the window gets the focus or shows again, or (after an idle or
+  // sleep lock) at the first pointer movement in it. After a manual lock only the focus and showing count,
+  // so the window has to be left first; otherwise a face would unlock it again at once. A window that
+  // comes back may get the focus before the page reads as visible.
   const prompted = useRef(false);
   const autoPrompt = useRef(() => {});
   autoPrompt.current = () => {
@@ -169,12 +173,14 @@ export function UnlockScreen() {
     const onPointer = lockReason === "manual" ? null : prompt;
     if (lockReason === null) prompt();
     window.addEventListener("focus", prompt);
+    document.addEventListener("visibilitychange", prompt);
     if (onPointer) {
       window.addEventListener("pointermove", onPointer);
       window.addEventListener("pointerdown", onPointer);
     }
     return () => {
       window.removeEventListener("focus", prompt);
+      document.removeEventListener("visibilitychange", prompt);
       if (onPointer) {
         window.removeEventListener("pointermove", onPointer);
         window.removeEventListener("pointerdown", onPointer);

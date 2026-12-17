@@ -1,6 +1,3 @@
-//! The russh client handler: host key verification, the server's identification string and
-//! banners, disconnect tracking, and the connections the server opens for remote forwards.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -14,12 +11,9 @@ use crate::hostkey::{HostKeyInfo, HostKeyVerifier};
 use crate::interactive::{Banner, BannerWait, KeyboardInteractive};
 use crate::net::ConnectClock;
 
-/// Error type of [`ClientHandler`].
 #[derive(Debug)]
 pub(crate) enum HandlerError {
-    /// A russh protocol / transport error.
     Russh(russh::Error),
-    /// The [`HostKeyVerifier`] refused the server key.
     HostKeyRejected,
 }
 
@@ -41,14 +35,10 @@ impl From<HandlerError> for SshError {
     }
 }
 
-/// Why a connection ended.
 #[derive(Debug, Clone)]
 pub(crate) enum CloseReason {
-    /// We called `disconnect()`.
     Local,
-    /// The server sent an orderly SSH_MSG_DISCONNECT.
     Remote(String),
-    /// Transport or protocol failure.
     Error(SshError),
 }
 
@@ -57,11 +47,9 @@ pub(crate) enum CloseReason {
 pub(crate) struct SessionShared {
     closed_tx: watch::Sender<bool>,
     reason: Mutex<Option<CloseReason>>,
-    /// The identification string the server sent in the version exchange, cleaned.
     server_id: OnceLock<String>,
     /// The host could not run `remote_command`'s script, so commands run as they are.
     plain_commands: AtomicBool,
-    /// The remote forwards listening on the server (FWD-03).
     remote: Mutex<RemoteRoutes>,
 }
 
@@ -122,7 +110,6 @@ impl SessionShared {
         id
     }
 
-    /// The port the server picked for a route asked with port 0.
     pub(crate) fn set_remote_port(&self, id: u64, port: u32) {
         if let Some(route) = self.routes().routes.iter_mut().find(|r| r.id == id) {
             route.port = port;
@@ -165,8 +152,6 @@ impl SessionShared {
         self.server_id.get().map(String::as_str)
     }
 
-    /// Commands run as they are on this connection: the host could not run `remote_command`'s
-    /// script.
     pub(crate) fn plain_commands(&self) -> bool {
         self.plain_commands.load(Ordering::Relaxed)
     }
@@ -177,12 +162,11 @@ impl SessionShared {
 
     /// Records why the connection ended (first reason wins) and wakes watchers.
     pub(crate) fn mark_closed(&self, reason: CloseReason) {
-        {
-            let mut slot = self.reason.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none() {
-                *slot = Some(reason);
-            }
+        let mut slot = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
         }
+        *slot = Some(reason);
         self.closed_tx.send_replace(true);
     }
 
@@ -202,7 +186,6 @@ impl SessionShared {
     }
 }
 
-/// Strips control characters and caps the length of server-provided text.
 fn sanitize(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
@@ -210,8 +193,6 @@ fn sanitize(text: &str) -> String {
 /// Longest identification string kept: RFC 4253 §4.2 allows 255 characters with the CR LF.
 pub(crate) const MAX_SERVER_ID_CHARS: usize = 255;
 
-/// The server's identification string as text: invalid UTF-8 replaced, control characters
-/// dropped, at most [`MAX_SERVER_ID_CHARS`] characters, and surrounding whitespace trimmed.
 fn clean_server_id(raw: &[u8]) -> String {
     let id: String = String::from_utf8_lossy(raw)
         .chars()
@@ -221,9 +202,7 @@ fn clean_server_id(raw: &[u8]) -> String {
     id.trim().to_owned()
 }
 
-/// Longest banner shown, in characters.
 const MAX_BANNER_CHARS: usize = 16 * 1024;
-/// Banners shown per connection; a server that sends more gets the rest ignored.
 const MAX_BANNERS: usize = 16;
 
 /// A banner as text to show: CR LF and a lone CR end a line with `\n`, other control characters
@@ -240,10 +219,7 @@ fn clean_banner(raw: &str) -> String {
     text.trim_start_matches('\n').trim_end().to_owned()
 }
 
-/// Where a hop's banners go: its [`KeyboardInteractive`] callback, and the waits it returns to
-/// the authentication request in flight (`auth::answer`).
 pub(crate) struct Banners {
-    /// Login name on the hop.
     pub(crate) username: String,
     pub(crate) interactive: Option<Arc<dyn KeyboardInteractive>>,
     pub(crate) waits: mpsc::UnboundedSender<BannerWait>,
@@ -256,7 +232,6 @@ pub(crate) struct ClientHandler {
     shared: Arc<SessionShared>,
     clock: Arc<ConnectClock>,
     banners: Banners,
-    /// How many banners went to the callback.
     banners_shown: usize,
 }
 
@@ -278,6 +253,15 @@ impl ClientHandler {
             banners,
             banners_shown: 0,
         }
+    }
+}
+
+impl Drop for ClientHandler {
+    fn drop(&mut self) {
+        // russh returns before calling `disconnected` if shutting down the transport fails,
+        // so dropping the handler guarantees watchers wake even on an abrupt exit.
+        let err = SshError::disconnected("connection closed");
+        self.shared.mark_closed(CloseReason::Error(err));
     }
 }
 
@@ -310,8 +294,6 @@ impl client::Handler for ClientHandler {
         Ok(())
     }
 
-    /// A message the server sent while signing in (`SSH_MSG_USERAUTH_BANNER`), for the
-    /// [`KeyboardInteractive`] callback to show.
     async fn auth_banner(
         &mut self,
         banner: &str,
@@ -346,7 +328,6 @@ impl client::Handler for ClientHandler {
         Ok(())
     }
 
-    /// A connection to a remote forward's port (FWD-03).
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
         channel: Channel<Msg>,
@@ -451,5 +432,68 @@ mod tests {
         assert_eq!(clean_banner("\r\n \t\r\n"), "");
         let long = "a".repeat(MAX_BANNER_CHARS + 10);
         assert_eq!(clean_banner(&long).chars().count(), MAX_BANNER_CHARS);
+    }
+
+    struct NoopVerifier;
+
+    #[async_trait::async_trait]
+    impl HostKeyVerifier for NoopVerifier {
+        async fn verify(&self, _host: &str, _port: u16, _key: &HostKeyInfo) -> bool {
+            true
+        }
+    }
+
+    fn test_handler(shared: &Arc<SessionShared>) -> ClientHandler {
+        let (waits, _rx) = mpsc::unbounded_channel();
+        ClientHandler::new(
+            "example.test".to_owned(),
+            22,
+            Arc::new(NoopVerifier),
+            Arc::clone(shared),
+            ConnectClock::new(),
+            Banners {
+                username: "alice".to_owned(),
+                interactive: None,
+                waits,
+            },
+        )
+    }
+
+    #[test]
+    fn dropping_handler_marks_session_closed_without_disconnected() {
+        let shared = SessionShared::new();
+        let mut rx = shared.subscribe();
+        let handler = test_handler(&shared);
+        assert!(!shared.is_closed());
+
+        drop(handler);
+
+        assert!(shared.is_closed());
+        assert!(*rx.borrow_and_update());
+        match shared.reason() {
+            Some(CloseReason::Error(err)) => {
+                assert_eq!(err.kind, SshErrorKind::Disconnected);
+                assert_eq!(err.message, "connection closed");
+            }
+            other => panic!("expected disconnected error on handler drop, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dropping_handler_preserves_prior_close_reason() {
+        let shared = SessionShared::new();
+        let handler = test_handler(&shared);
+        shared.mark_closed(CloseReason::Remote("maintenance".to_owned()));
+        drop(handler);
+        let Some(CloseReason::Remote(msg)) = shared.reason() else {
+            panic!("expected remote disconnect reason");
+        };
+        assert_eq!(msg, "maintenance");
+
+        let local = SessionShared::new();
+        let handler = test_handler(&local);
+        local.mark_closed(CloseReason::Local);
+        drop(handler);
+        assert!(matches!(local.reason(), Some(CloseReason::Local)));
     }
 }

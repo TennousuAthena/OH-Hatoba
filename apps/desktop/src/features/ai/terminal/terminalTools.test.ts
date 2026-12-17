@@ -1,13 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { LiveSession } from "@/session/session";
+import type { LiveSession, TerminalOutput } from "@/session/session";
 import { readTerminal, sendInput } from "./terminalTools";
 
 afterEach(() => vi.useRealTimers());
 
-/**
- * A connected session whose screen shows `$ ` and whose output the test writes with `emit`; `whileCatchingUp` comes
- * while xterm parses what was written so far.
- */
 function liveScreen(whileCatchingUp = "") {
   let listener: (chunk: string) => void = () => {};
   const line = { isWrapped: false, translateToString: () => "$ " };
@@ -31,7 +27,7 @@ function liveScreen(whileCatchingUp = "") {
   return { live, emit: (chunk: string) => listener(chunk) };
 }
 
-describe("read_terminal waiting for output (AI-11)", () => {
+describe("read_terminal waiting for output", () => {
   const screen = "Alternate screen: no. This is all of the terminal's 1 line(s).\n\n$";
 
   it("reads at once without wait_seconds", async () => {
@@ -119,6 +115,27 @@ describe("send_input terminal delivery", () => {
     await vi.advanceTimersByTimeAsync(1200);
     expect(await pending).toEqual({ status: "ok", content: "Output after the input:\n\n(no output)" });
     expect(live.sendInput).toHaveBeenCalledExactlyOnceWith(bytes);
+  });
+
+  it("marks output that the terminal skipped", async () => {
+    vi.useFakeTimers();
+    let listener: (output: TerminalOutput) => void = () => {};
+    const live = session();
+    vi.mocked(live.onOutput).mockImplementation((fn) => {
+      listener = fn;
+      return () => {};
+    });
+    vi.mocked(live.sendInput).mockImplementation(async () => {
+      listener("building\r\n");
+      listener({ skipped: 4_404_019 });
+      listener("done\r\n");
+    });
+    const pending = sendInput(live, JSON.stringify({ text: "make", key: "enter" }), new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(await pending).toEqual({
+      status: "ok",
+      content: "Output after the input:\n\nbuilding\n[4.2 MB of output skipped]\ndone",
+    });
   });
 
   it.each(["pagedown", "\u200d", "enter\r"])(

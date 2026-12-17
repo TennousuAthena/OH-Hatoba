@@ -1,29 +1,15 @@
-//! Deleting a host, group or key together with the items that refer to it.
-//!
-//! Each deletion repairs the references to the deleted item and tombstones what belongs to it,
-//! all in one store transaction: a failed write leaves the database and the item map as they
-//! were, and the item map changes only after the commit.
-//!
-//! - a host: hosts that jumped through it connect directly, and its port forwards and the AI
-//!   assistant's memories of it go with it;
-//! - a Telnet host: the AI assistant's memories of it go with it;
-//! - a group: its hosts, Telnet hosts and child groups move to the top level;
-//! - a key: hosts that signed in with it ask on every connection ([`HostAuth::Ask`]).
+//! Each deletion repairs the references to the deleted item and tombstones what belongs to it, all
+//! in one store transaction: a failed write leaves the database and the item map as they were, and
+//! the item map changes only after the commit.
 
 use zeroize::Zeroize;
 
 use crate::error::{Error, Result};
 use crate::model::{HostAuth, Item};
 use crate::store::{ItemRow, StoreOps};
-use crate::vault::{Vault, seal_item};
+use crate::vault::{Vault, next_updated_at, seal_item};
 
 impl Vault {
-    /// Deletes a host, clears it as the jump host of other hosts and deletes its port forwards and
-    /// the AI assistant's memories of it (AI-53).
-    ///
-    /// # Errors
-    /// [`Error::Locked`]; [`Error::ItemNotFound`] when `id` is not a host; storage errors, after
-    /// which nothing has changed.
     pub fn delete_host(&mut self, id: &str) -> Result<()> {
         self.live(id, Item::as_host)?;
         let puts = self
@@ -51,11 +37,6 @@ impl Vault {
         self.commit_cascade(puts, &deletes)
     }
 
-    /// Deletes a Telnet host and the AI assistant's memories of it (AI-53).
-    ///
-    /// # Errors
-    /// [`Error::Locked`]; [`Error::ItemNotFound`] when `id` is not a Telnet host; storage errors,
-    /// after which nothing has changed.
     pub fn delete_telnet_host(&mut self, id: &str) -> Result<()> {
         self.live(id, Item::as_telnet_host)?;
         let mut deletes: Vec<String> = self
@@ -68,11 +49,6 @@ impl Vault {
         self.commit_cascade(Vec::new(), &deletes)
     }
 
-    /// Deletes a group and moves its hosts, Telnet hosts and child groups to the top level.
-    ///
-    /// # Errors
-    /// [`Error::Locked`]; [`Error::ItemNotFound`] when `id` is not a group; storage errors, after
-    /// which nothing has changed.
     pub fn delete_group(&mut self, id: &str) -> Result<()> {
         self.live(id, Item::as_group)?;
         let hosts = self
@@ -103,11 +79,6 @@ impl Vault {
         self.commit_cascade(puts, &[id.to_owned()])
     }
 
-    /// Deletes a key. Hosts that signed in with it ask on every connection instead.
-    ///
-    /// # Errors
-    /// [`Error::Locked`]; [`Error::ItemNotFound`] when `id` is not a key; storage errors, after
-    /// which nothing has changed.
     pub fn delete_key(&mut self, id: &str) -> Result<()> {
         self.live(id, Item::as_key)?;
         let puts = self
@@ -122,7 +93,6 @@ impl Vault {
         self.commit_cascade(puts, &[id.to_owned()])
     }
 
-    /// Checks that `id` is a live item of the kind `pick` accepts.
     fn live<T>(&self, id: &str, pick: impl Fn(&Item) -> Option<&T>) -> Result<()> {
         if !self.is_unlocked() {
             return Err(Error::Locked);
@@ -133,8 +103,6 @@ impl Vault {
             .ok_or_else(|| Error::ItemNotFound(id.to_owned()))
     }
 
-    /// Writes `puts` as [`Vault::put`] does and tombstones `deletes` as [`Vault::delete`] does,
-    /// in one transaction, then applies both to the item map.
     pub(crate) fn commit_cascade(
         &mut self,
         mut puts: Vec<(String, Item)>,
@@ -149,33 +117,27 @@ impl Vault {
         store.transaction(|tx| {
             for (id, item) in &mut puts {
                 let previous = tx.item_row(id)?;
-                let updated_at = previous
-                    .as_ref()
-                    .map_or(now, |p| now.max(p.updated_at.saturating_add(1)));
+                let updated_at = next_updated_at(previous.as_ref(), now);
                 item.set_updated_at(updated_at);
                 let envelope = seal_item(vault_key, id, item)?;
-                tx.upsert_item_row(&ItemRow {
-                    id: id.clone(),
-                    envelope: Some(envelope.to_json()),
-                    revision: previous.map_or(0, |p| p.revision),
-                    deleted: false,
-                    dirty: true,
+                let revision = previous.map_or(0, |p| p.revision);
+                tx.upsert_item_row(&ItemRow::live(
+                    id.clone(),
+                    envelope.to_json(),
+                    revision,
                     updated_at,
-                })?;
+                ))?;
             }
             for id in deletes {
                 let row = tx
                     .item_row(id)?
                     .filter(|r| !r.deleted)
                     .ok_or_else(|| Error::ItemNotFound(id.clone()))?;
-                tx.upsert_item_row(&ItemRow {
-                    id: id.clone(),
-                    envelope: None,
-                    revision: row.revision,
-                    deleted: true,
-                    dirty: true,
-                    updated_at: now.max(row.updated_at.saturating_add(1)),
-                })?;
+                tx.upsert_item_row(&ItemRow::tombstone(
+                    id.clone(),
+                    row.revision,
+                    next_updated_at(Some(&row), now),
+                ))?;
             }
             Ok(())
         })?;
@@ -198,32 +160,16 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use zeroize::Zeroizing;
-
     use super::*;
-    use crate::crypto::KdfParams;
-    use crate::model::{AiMemory, Group, Host, PortForward, SshKey, TelnetHost};
+    use crate::model::{AiMemory, Group, PortForward, TelnetHost};
+    use crate::test_support::{
+        TEST_PASSWORD as PW, host_item_with as host, key_item, unlocked_vault_at,
+    };
     use crate::vault::ManualClock;
 
-    const PW: &str = "correct horse battery staple";
-
     fn vault() -> (Vault, Arc<ManualClock>) {
-        let clock = Arc::new(ManualClock::new(1_000_000));
-        let mut vault = Vault::open_in_memory().unwrap().with_clock(clock.clone());
-        vault
-            .create_with_params(PW, KdfParams::for_tests())
-            .unwrap();
-        (vault, clock)
-    }
-
-    fn host(name: &str, edit: impl FnOnce(&mut Host)) -> Item {
-        let mut host = Host {
-            name: name.into(),
-            address: format!("{name}.example.org"),
-            ..Host::default()
-        };
-        edit(&mut host);
-        Item::Host(host)
+        let (v, clock, _) = unlocked_vault_at(1_000_000, PW);
+        (v, clock)
     }
 
     fn group(name: &str, parent_id: Option<&str>) -> Item {
@@ -255,11 +201,7 @@ mod tests {
     }
 
     fn key(name: &str) -> Item {
-        Item::Key(SshKey {
-            name: name.into(),
-            private_key: Zeroizing::new("PRIVATE-KEY-BODY".into()),
-            ..SshKey::default()
-        })
+        key_item(name, "PRIVATE-KEY-BODY")
     }
 
     fn rows(vault: &Vault) -> BTreeMap<String, ItemRow> {
@@ -279,7 +221,6 @@ mod tests {
             .collect()
     }
 
-    /// Marks every row pushed at revision 7, as after a sync, so a write shows in `dirty`.
     fn settle(vault: &Vault) {
         vault
             .store
@@ -288,7 +229,6 @@ mod tests {
             .unwrap();
     }
 
-    /// The ids whose rows differ between `before` and `after`.
     fn changed(
         before: &BTreeMap<String, ItemRow>,
         after: &BTreeMap<String, ItemRow>,
@@ -300,7 +240,6 @@ mod tests {
             .collect()
     }
 
-    /// Makes every write of the row `id` fail, as a full disk would.
     fn fail_writes_of(vault: &Vault, id: &str) {
         vault
             .store
@@ -342,8 +281,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Runs `op` once with each of `written` failing and once with the commit failing: each time
-    /// it fails and neither the rows nor the item map change.
     fn assert_atomic(vault: &mut Vault, written: &[&str], op: impl Fn(&mut Vault) -> Result<()>) {
         let (rows_before, items_before) = (rows(vault), items(vault));
         for id in written {
@@ -426,7 +363,6 @@ mod tests {
         assert!(v.get(&other).is_some() && v.get(&other_forward).is_some());
         assert!(v.get(&other_memory).is_some() && v.get(&global_memory).is_some());
 
-        // The deletion is in the database, not only in the item map.
         let items_after = items(&v);
         v.lock();
         v.unlock(PW).unwrap();

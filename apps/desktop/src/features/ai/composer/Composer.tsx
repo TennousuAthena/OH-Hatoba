@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -12,7 +13,7 @@ import {
 import { Icon, LinkButton, Menu, confirm, isImeEvent, toast, useMenu, type MenuEntry } from "@hatoba/ui";
 import { useApp } from "@/app/store";
 import { useT, type MessageKey } from "@/i18n";
-import type { AiEffort, AiModelRef, AiPermissionMode } from "@/ipc/types";
+import type { AiConversationView, AiEffort, AiModelRef, AiPermissionMode } from "@/ipc/types";
 import { readClipboard } from "@/lib/clipboard";
 import { cx } from "@/lib/cx";
 import { shortcutLabel } from "@/lib/platform";
@@ -26,23 +27,28 @@ import { attachCommand } from "./commandActions";
 import { useCommandMenu } from "./CommandMenu";
 import { commandDraft, findBuiltin, leadingCommand, type BuiltinCommand } from "./commands";
 import { ComposerAttachments, QueuedAttachments, usePendingAttachments, useTerminalSelection } from "./AttachmentChips";
-import { composeMessage, isLongPaste } from "../attachments";
-import { chosenEffort, effectiveEffort, effortKey, modelEfforts } from "../effort";
-import { AUTO_COMPACT_RATIO, contextUsage, estimateTokens, formatTokens, messageFit, type MeterState } from "../meter";
+import { composeMessage, isLongPaste } from "@/lib/ai/attachments";
+import { chosenEffort, effectiveEffort, effortKey, modelEfforts, type EffortPick } from "@/lib/ai/effort";
+import {
+  AUTO_COMPACT_RATIO,
+  contextUsage,
+  estimateTokens,
+  formatTokens,
+  messageFit,
+  type MeterState,
+} from "@/lib/ai/meter";
 import { failedServers, loadMcp, toolsMenuRows, useMcp } from "../mcp";
-import { chats, findModel, judgeChosen, sameModel } from "../models";
+import { chats, conversationModel, findModel, judgeChosen, sameModel } from "@/lib/ai/models";
 import { messageAttachments, messageText, takenBeside } from "../queue";
 import { canAskSide } from "../side";
-import { getSlot, patchSlot, slotGeneration, useAi, type QueuedMessage, type Slot } from "../store";
+import { blankSlot, getSlot, patchDraft, patchSlot, slotGeneration, slotOf, useAi, type QueuedMessage } from "../store";
 import { MODE_ICON } from "../tools";
 import s from "./Composer.module.css";
 
-/** Ctrl+Shift+V, or ⌘⇧V on macOS: always pastes plain text into the box (AI-35). */
 export function isPlainPasteKey(e: KeyboardEvent): boolean {
   return e.key.toLowerCase() === "v" && e.shiftKey && !e.altKey && (e.ctrlKey || e.metaKey);
 }
 
-/** Puts `text` into a text box at its caret, replacing the selection, and returns the new value. */
 export function insertAtCaret(
   el: HTMLTextAreaElement | null,
   value: string,
@@ -53,38 +59,19 @@ export function insertAtCaret(
   return { value: value.slice(0, start) + text + value.slice(end), caret: start + text.length };
 }
 
-/** Alt+Enter, or ⌥↩ on macOS: asks what the box holds as a side question (AI-42). */
 function isSideQuestionKey(e: KeyboardEvent): boolean {
   return e.key === "Enter" && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey;
 }
 
-/** Ctrl+Enter, or ⌘↩ on macOS: sends at once, stopping a running turn (§13.1). */
 function isSendNowKey(e: KeyboardEvent): boolean {
   return e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
 }
 
 const noModifier = (e: KeyboardEvent) => !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
 
-/** How the box's text goes: Enter (sent, or queued while a turn runs), Ctrl+Enter (sent at once), Alt+Enter (a side question). */
 type Submit = "enter" | "now" | "side";
 
-/**
- * The input area (§9): the queued message (§13.1), the attachment chips, a multi-line box with its `/` and `@` menu
- * (AI-50, AI-51), and under it the + menu and the permission mode (AI-16) on the left, the context meter, the model
- * selector, Ask a Side Question (AI-42) and Send / Stop on the right. Above the box, a line names the MCP servers
- * the conversation uses that failed, which `/mcp` shows (AI-32).
- */
-export function Composer({
-  slotId,
-  slot,
-  model,
-  tools,
-}: {
-  slotId: string;
-  slot: Slot;
-  model: AiModelRef | null;
-  tools: boolean;
-}) {
+export const Composer = memo(function Composer({ slotId, tools }: { slotId: string; tools: boolean }) {
   const t = useT();
   const ref = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -94,6 +81,15 @@ export function Composer({
   const [resolving, setResolving] = useState(false);
   const focusTick = useAi((st) => st.focusTick);
   const providers = useAi((st) => st.catalog.providers);
+  const settings = useAi((st) => st.catalog.settings);
+  const defaultMode = useApp((st) => st.prefs.ai_permission_mode);
+  const stored = useAi((st) => st.slots[slotId]);
+  const blank = useMemo(() => blankSlot(defaultMode), [defaultMode]);
+  const slot = stored ?? blank;
+  const model = useMemo(
+    () => conversationModel(slot.entries, providers, settings, slot.model),
+    [slot.entries, providers, settings, slot.model],
+  );
   const platform = useApp((st) => st.info.platform);
   const busy = !!slot.turn || slot.remoteRunning;
   const queued = slot.queued;
@@ -101,8 +97,6 @@ export function Composer({
   const sendKey = shortcutLabel(platform, "Ctrl+Enter", "⌘↩");
   useTerminalSelection(slotId);
 
-  // Focus requests (New conversation, Ask AI, …) put the caret after the draft, or select a
-  // suggested question so typing replaces it.
   useEffect(() => {
     const el = ref.current;
     if (focusTick === 0 || !el) return;
@@ -112,7 +106,7 @@ export function Composer({
     el.scrollTop = el.scrollHeight;
   }, [focusTick]);
 
-  // Grow with the text up to a few lines, also when Text Size changes them (TERM-13).
+  // Grow with the text up to a few lines, also when Text Size changes them.
   const textSize = useAi((st) => st.catalog.settings?.text_size);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -121,7 +115,6 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
   }, [slot.draft, textSize]);
 
-  // AI-20 and AI-35: the context in use, and whether the next message with its attachments fits.
   const ctxWindow = findModel(providers, model)?.model.context_window ?? null;
   const live = slot.turn?.live ? slot.turn.live.text + slot.turn.live.reasoning : "";
   const meter: MeterState = useMemo(
@@ -136,8 +129,8 @@ export function Composer({
     [slot.entries, slot.conversation?.context_start, model, ctxWindow, live],
   );
   const pending = usePendingAttachments(slotId);
-  // The queued message goes with what the box holds, which leaves a chip of a kind it has, or alone while
-  // the box is empty, which leaves every attachment for a later message (§13.1).
+  // The queued message goes with what the box holds, which leaves a chip of a kind it has, or alone while the
+  // box is empty, which leaves every attachment for a later message.
   const fit = useMemo(() => {
     const taken = takenBeside(pending, queued);
     const typed =
@@ -150,14 +143,12 @@ export function Composer({
   }, [meter, pending, slot.draft, queued]);
   const blocked = fit.level === "over";
 
-  // §13.1: Enter with no turn running, or Ctrl+Enter: the queued message and the input area go now.
+  const canCompact = !!slot.conversationId && !slot.turn && !slot.compacting && slot.entries.length > 0;
   const canSend = (!!slot.draft.trim() || !!queued) && !!model && !blocked;
-  // AI-42: the turn, if any, goes on; the answer shows at the end of the conversation. While a turn
-  // runs, Rust asks with the turn's model, not the one picked here that the fit is measured
+  // While a turn runs, Rust asks with the turn's model, not the one picked here that the fit is measured
   // against, so the provider's own limit decides.
   const canSide = !!model && (busy || !blocked) && canAskSide(slot, slot.draft);
 
-  // AI-32: the MCP servers the conversation uses that failed, which the line above the box names.
   const mcpServers = useMcp((st) => st.servers);
   const mcpStatus = useMcp((st) => st.status);
   const failed = useMemo(
@@ -172,14 +163,12 @@ export function Composer({
     setResolving(false);
   }, [slotId]);
 
-  /** Puts text into the box at the caret, as typing would. */
   const insertText = (text: string) => {
     const el = ref.current;
     const next = insertAtCaret(el, getSlot(slotId).draft, text);
     setDraft(next.value, next.caret, true);
   };
 
-  /** Replaces the box's text and, when `focus`, focuses the box with the caret at `caret`. */
   const setDraft = (text: string, caret: number, focus: boolean) => {
     const el = ref.current;
     patchSlot(slotId, { draft: text });
@@ -191,16 +180,11 @@ export function Composer({
     });
   };
 
-  /** `/mcp`, or the line that names a failed server: the MCP servers above the input box (AI-50). */
   const showMcp = () => {
     const r = boxRef.current?.getBoundingClientRect();
     if (r) setMcpAnchor(r);
   };
 
-  /**
-   * AI-50: runs a built-in command, which takes the box's text. One that takes nothing after its name leaves what
-   * follows it in the box.
-   */
   const runBuiltin = (command: BuiltinCommand, args: string, raw: string) => {
     const s = getSlot(slotId);
     const rest = command.args ? "" : args;
@@ -211,7 +195,7 @@ export function Composer({
           toast(t("ai.cmd.btw.noConversation"), "error");
           return;
         }
-        // As Alt+Enter: with no turn running, a question that does not fit the context waits (AI-42).
+        // As Alt+Enter: with no turn running, a question that does not fit the context waits.
         if (!s.turn && !s.remoteRunning && blocked) {
           toast(t("ai.fit.blocked"), "error");
           return;
@@ -219,8 +203,9 @@ export function Composer({
         askSideQuestion(slotId, args, true, raw);
         return;
       case "clear":
-        patchSlot(slotId, { draft: rest });
+        patchSlot(slotId, { draft: "" });
         newConversation(slotId);
+        if (rest) patchSlot(slotId, (cur) => ({ draft: cur.draft ? `${rest}\n\n${cur.draft}` : rest }));
         return;
       case "compact":
         if (!s.conversationId || s.entries.length === 0) {
@@ -231,11 +216,23 @@ export function Composer({
           toast(t("ai.cmd.compact.busy"), "error");
           return;
         }
-        patchSlot(slotId, { draft: "" });
-        // What was typed comes back when no summary was stored (refused or failed), unless the box holds something new.
-        void compactConversation(slotId, args || null).then((done) => {
-          if (!done && !getSlot(slotId).draft) patchSlot(slotId, { draft: raw });
-        });
+        {
+          const convId = s.conversationId;
+          patchSlot(slotId, { draft: "" });
+          // What was typed comes back when no summary was stored (refused or failed), unless the box holds something new.
+          void compactConversation(slotId, args || null).then((done) => {
+            if (done) return;
+            const target = slotOf(convId);
+            if (target) {
+              if (!getSlot(target).draft) patchSlot(target, { draft: raw });
+            } else {
+              const { history } = useAi.getState();
+              if (!history || history.some((c) => c.id === convId)) {
+                patchDraft(convId, (d) => (d.draft ? d : { ...d, draft: raw }));
+              }
+            }
+          });
+        }
         return;
       case "mcp":
         patchSlot(slotId, { draft: rest });
@@ -252,12 +249,8 @@ export function Composer({
     }
   };
 
-  /**
-   * Enter, Ctrl+Enter, Alt+Enter and the buttons (§13.1, AI-42). A built-in command runs (AI-50); a skill or MCP
-   * prompt the text starts with is attached first, and the text then goes as typed, its command included.
-   */
   const submit = async (how: Submit, raw: string = getSlot(slotId).draft) => {
-    // An `@` pick still attaching (AI-51): Send would leave it behind for the next message.
+    // An `@` pick still attaching: Send would leave it behind for the next message.
     if (menu.busy) return;
     const command = leadingCommand(raw);
     if (command) {
@@ -271,10 +264,8 @@ export function Composer({
         setResolving(true);
         const generation = slotGeneration(slotId);
         const outcome = await attachCommand(slotId, command.name, command.args).finally(() => setResolving(false));
-        // Not when it failed, or when the box changed or the tab opened another conversation meanwhile (New and
-        // History keep the box).
+        // Not when it failed, or when the box changed or the tab opened another conversation meanwhile.
         if (outcome === "failed" || getSlot(slotId).draft !== raw || slotGeneration(slotId) !== generation) return;
-        // AI-35: what the command attached counts toward whether the message fits.
         if (
           outcome === "attached" &&
           messageFit(meter, estimateTokens(composeMessage(raw.trim(), pendingAttachments(slotId)))).level === "over"
@@ -320,8 +311,6 @@ export function Composer({
       );
       return;
     }
-    // Enter sends, or queues while a turn runs, and Ctrl+Enter sends at once (§13.1); Alt+Enter asks a
-    // side question (AI-42), Shift+Enter adds a line, and nothing is sent while an IME is composing.
     if (isSideQuestionKey(e)) {
       if (isImeEvent(e)) return;
       e.preventDefault();
@@ -334,7 +323,6 @@ export function Composer({
       void submit("now");
       return;
     }
-    // ↑ in the empty box takes the queued message back to edit it.
     if (e.key === "ArrowUp" && queued && !slot.draft && noModifier(e)) {
       if (isImeEvent(e)) return;
       e.preventDefault();
@@ -347,7 +335,6 @@ export function Composer({
     void submit("enter");
   };
 
-  // AI-35: a long paste becomes an attachment, and pasted files are attached like picked ones.
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const text = e.clipboardData.getData("text/plain");
     if (!text && e.clipboardData.files.length > 0) {
@@ -443,8 +430,15 @@ export function Composer({
             }}
           />
           <div className={s.grow} data-grow />
-          <ContextMeter slotId={slotId} slot={slot} m={meter} />
-          <ModelPicker slotId={slotId} slot={slot} value={model} openRef={openModels} />
+          <ContextMeter slotId={slotId} canCompact={canCompact} m={meter} />
+          <ModelPicker
+            slotId={slotId}
+            effort={slot.effort}
+            conversationId={slot.conversationId}
+            conversation={slot.conversation}
+            value={model}
+            openRef={openModels}
+          />
           {slot.conversationId && (
             <button
               type="button"
@@ -494,12 +488,8 @@ export function Composer({
       )}
     </div>
   );
-}
+});
 
-/**
- * §13.1: the message waiting for the turn to end, above the input box: its text and attachments, Edit, Send Now
- * (Stop, which then sends it) and ×.
- */
 function QueuedCard({ slotId, queued }: { slotId: string; queued: QueuedMessage }) {
   const t = useT();
   return (
@@ -535,19 +525,18 @@ function QueuedCard({ slotId, queued }: { slotId: string; queued: QueuedMessage 
   );
 }
 
-/**
- * AI-05: the models of every provider that chats (not System One ones, AI-47), grouped by provider, and
- * under the current model the thinking levels it offers. The selector shows the level the next message is
- * sent at.
- */
-function ModelPicker({
+const ModelPicker = memo(function ModelPicker({
   slotId,
-  slot,
+  effort: slotEffort,
+  conversationId,
+  conversation,
   value,
   openRef,
 }: {
   slotId: string;
-  slot: Slot;
+  effort: EffortPick;
+  conversationId: string | null;
+  conversation: AiConversationView | null;
   value: AiModelRef | null;
   openRef: MutableRefObject<(() => void) | null>;
 }) {
@@ -561,7 +550,7 @@ function ModelPicker({
   const current = findModel(providers, value);
   const offered = modelEfforts(current?.model);
   const effort = current
-    ? effectiveEffort(chosenEffort(slot.effort, slot.conversationId, slot.conversation, settings), offered)
+    ? effectiveEffort(chosenEffort(slotEffort, conversationId, conversation, settings), offered)
     : null;
 
   const entries = useMemo(() => {
@@ -592,7 +581,6 @@ function ModelPicker({
     return list;
   }, [providers, value, slotId, offered, effort, t]);
 
-  // `/model` opens the selector (AI-50).
   useEffect(() => {
     openRef.current = () => {
       if (ref.current && entries.length > 0) menu.openBelow(ref.current, true);
@@ -628,12 +616,11 @@ function ModelPicker({
       {menu.anchor && <Menu anchor={menu.anchor} entries={entries} onClose={menu.close} minWidth={220} />}
     </>
   );
-}
+});
 
 /**
- * AI-16: the conversation's permission mode, beside the + menu. Manual approval shows only its
- * shield; Auto (AI-47) and bypass also their name, which a narrow panel leaves out. The first switch to
- * bypass on a device asks first; Auto needs no confirmation, but a judge chosen in Settings → AI.
+ * The first switch to bypass on a device asks first; Auto needs no confirmation, but a judge chosen in
+ * Settings → AI.
  */
 function ModeButton({ slotId, mode }: { slotId: string; mode: AiPermissionMode }) {
   const t = useT();
@@ -668,7 +655,7 @@ function ModeButton({ slotId, mode }: { slotId: string; mode: AiPermissionMode }
       label: t(MODE_LABEL[m]),
       icon: MODE_ICON[m],
       checked: mode === m,
-      // AI-47: Auto needs a judge; the conversation's own Auto stays checked once the judge is gone.
+      // Auto needs a judge; the conversation's own Auto stays checked once the judge is gone.
       disabled: m === "auto" && !judge && mode !== "auto",
       hint: m === "auto" && !judge ? t("ai.mode.autoNeedsJudge") : undefined,
       onSelect: () => void choose(m),
@@ -705,10 +692,8 @@ const MODE_LABEL: Record<AiPermissionMode, MessageKey> = {
   bypass: "ai.mode.bypass",
 };
 
-/** What the model button shows: everything, the name without the thinking level, or its icon alone. */
 type ModelFit = "full" | "name" | "icon";
 
-/** The spacer's `min-width` in the bar (`.grow`). */
 const GROW_MIN = 4;
 
 /**
@@ -748,7 +733,6 @@ function useModelFit(
   return fit;
 }
 
-/** The model button's content at its full width, hidden, for `useModelFit` to measure. */
 function ModelLabel({
   ref,
   name,
@@ -768,12 +752,25 @@ function ModelLabel({
   );
 }
 
-/**
- * AI-20: a ring whose color tells how full the context is: orange from 80%, where Compact is
- * offered, red from 90%, where the next message compacts first. The share and the numbers are on
- * hover and in its menu. Without a context window it shows the token count instead.
- */
-function ContextMeter({ slotId, slot, m }: { slotId: string; slot: Slot; m: MeterState }) {
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function numberFormat(locale: string): Intl.NumberFormat {
+  let nf = numberFormats.get(locale);
+  if (!nf) {
+    nf = new Intl.NumberFormat(locale);
+    numberFormats.set(locale, nf);
+  }
+  return nf;
+}
+
+const ContextMeter = memo(function ContextMeter({
+  slotId,
+  canCompact,
+  m,
+}: {
+  slotId: string;
+  canCompact: boolean;
+  m: MeterState;
+}) {
   const t = useT();
   const menu = useMenu();
   const ref = useRef<HTMLButtonElement>(null);
@@ -781,14 +778,13 @@ function ContextMeter({ slotId, slot, m }: { slotId: string; slot: Slot; m: Mete
   const percent = m.ratio !== null ? Math.min(999, Math.round(m.ratio * 100)) : null;
   const share = percent === null ? null : percent === 0 && m.tokens > 0 ? `${approx}<1%` : `${approx}${percent}%`;
   const full = m.ratio !== null && m.ratio >= AUTO_COMPACT_RATIO;
-  const nf = new Intl.NumberFormat(t.locale);
+  const nf = numberFormat(t.locale);
   const detail =
     m.window !== null
       ? t("ai.meter.detail", { used: nf.format(m.tokens), total: nf.format(m.window) })
       : t("ai.meter.detailUnknown", { used: nf.format(m.tokens) });
   const summary = share ? `${share} · ${detail}` : detail;
   const title = m.estimated ? `${summary}\n${t("ai.meter.estimated")}` : summary;
-  const canCompact = !!slot.conversationId && !slot.turn && !slot.compacting && slot.entries.length > 0;
 
   return (
     <>
@@ -829,7 +825,7 @@ function ContextMeter({ slotId, slot, m }: { slotId: string; slot: Slot; m: Mete
       )}
     </>
   );
-}
+});
 
 function Ring({ ratio }: { ratio: number }) {
   const r = 6;

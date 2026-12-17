@@ -1,20 +1,19 @@
 import { useEffect } from "react";
 import { useApp } from "@/app/store";
 import { useTabs } from "@/app/tabs";
-import { api } from "@/ipc/api";
+import { useBackendEvent } from "@/ipc/useBackendEvent";
 import { loadCatalog, refreshAfterSync } from "./actions/conversations";
 import { detachSlot, openNotified, reloadAll, reloadSlot, resetForLock } from "./actions/slots";
 import { applyMcpStatus, loadMcp, resetMcp, useMcp } from "./mcp";
 import { useAi } from "./store";
 
 /**
- * Keeps the assistant in step with the rest of the app. Mounted once at the top of the app, so it
- * also runs while the panel is closed and behind the lock screen.
+ * Mounted once in the workspace, which stays mounted behind the lock screen, so it also runs while
+ * the panel is closed and after a lock.
  */
 export function useAiLifecycle() {
   const phase = useApp((st) => st.phase);
 
-  // Unlock: providers and the open conversations (their text is dropped while locked).
   useEffect(() => {
     if (phase === "unlocked") {
       void loadCatalog();
@@ -26,32 +25,30 @@ export function useAiLifecycle() {
     }
   }, [phase]);
 
-  useEffect(() => {
-    const subs = [
-      // §13.1: locking stops every turn in Rust; reset what was in flight here.
-      api.listen("vault://locked", () => {
-        resetForLock();
-        resetMcp();
-      }),
-      // §13.7: a pull may bring entries, titles and providers from other devices.
-      api.listen("sync://status", (status) => {
-        if (status.state !== "idle" || useApp.getState().phase !== "unlocked") return;
-        refreshAfterSync();
-        if (useMcp.getState().servers) void loadMcp();
-      }),
-      // AI-32: servers start, stop and fail on their own; the tools menu shows it live.
-      api.listen("ai://mcp-status", (status) => {
-        if (useApp.getState().phase === "unlocked") applyMcpStatus(status);
-      }),
-      // AI-07: a click on a notification shows what it was about; Rust brought the window back.
-      api.listen("app://notification-click", (target) => {
-        if (useApp.getState().phase === "unlocked") openNotified(target);
-      }),
-    ];
-    return () => subs.forEach((p) => void p.then((un) => un()));
-  }, []);
+  // Locking stops every turn in Rust; reset what was in flight here.
+  useBackendEvent("vault://locked", () => {
+    resetForLock();
+    resetMcp();
+  });
+  // A pull may bring entries, titles and providers from other devices. A round that brings
+  // nothing new sends no change, so it reads nothing again. Scope `ai` covers only conversations,
+  // messages and memories, so providers, settings and MCP servers do not need a reload.
+  useBackendEvent("vault://changed", ({ scope }) => {
+    if (useApp.getState().phase !== "unlocked") return;
+    refreshAfterSync();
+    if (scope !== "ai") {
+      void loadCatalog();
+      if (useMcp.getState().servers) void loadMcp();
+    }
+  });
+  // Servers start, stop and fail on their own.
+  useBackendEvent("ai://mcp-status", (status) => {
+    if (useApp.getState().phase === "unlocked") applyMcpStatus(status);
+  });
+  useBackendEvent("app://notification-click", (target) => {
+    if (useApp.getState().phase === "unlocked") openNotified(target);
+  });
 
-  // AI-08: closing a tab detaches its conversation (it stays in history), and stops those it left in the background (AI-07).
   useEffect(
     () =>
       useTabs.subscribe((st, prev) => {
@@ -65,7 +62,6 @@ export function useAiLifecycle() {
     [],
   );
 
-  // Settings → AI may have changed providers, the default model, or MCP servers.
   useEffect(
     () =>
       useApp.subscribe((st, prev) => {

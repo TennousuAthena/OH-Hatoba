@@ -1,5 +1,3 @@
-//! `fetch_url` against a mock server on 127.0.0.1.
-//!
 //! The tests use a [`Fetcher`] whose policy is the public one plus an exception for 127.0.0.1
 //! (the mock server), and a resolver with fixed answers: `public.test` stands for a public host
 //! that is really the mock server, `rebind.test` resolves to a private address, `mixed.test` to
@@ -42,7 +40,6 @@ fn fetcher() -> Fetcher {
     fetcher_with(MAX_DOWNLOAD_BYTES, FETCH_TIMEOUT)
 }
 
-/// `http://public.test:<port><path>`: reaches the mock server through the guarded resolver.
 fn public_url(server: &MockServer, path: &str) -> String {
     format!("http://public.test:{}{path}", server.address().port())
 }
@@ -102,7 +99,6 @@ async fn html_becomes_markdown() {
     }
     assert_eq!(result.total_length, md.chars().count() as u64);
 
-    // The same page through its IP literal.
     let direct = fetcher()
         .fetch(&format!("{}/page", server.uri()), 0, false, &cancel)
         .await
@@ -259,7 +255,6 @@ async fn private_addresses_are_refused_including_after_a_redirect() {
             "{at}"
         );
     }
-    // Directly, without a redirect.
     for url in [
         format!("http://rebind.test:{port}/page"),
         format!("http://mixed.test:{port}/page"),
@@ -269,7 +264,6 @@ async fn private_addresses_are_refused_including_after_a_redirect() {
         let err = fetcher().fetch(&url, 0, false, &cancel).await.unwrap_err();
         assert_eq!(err, AiError::Blocked(BLOCKED_MESSAGE.into()), "{url}");
     }
-    // Only the page itself was ever requested from the mock server's own routes.
     let paths: Vec<String> = server
         .received_requests()
         .await
@@ -346,7 +340,6 @@ async fn redirects_to_another_host_are_returned_not_followed() {
         redirect(302, "https://elsewhere.test/page?q=1"),
     )
     .await;
-    // The same host on another port, and in other letter case, is followed.
     mount(
         &server,
         "/port",
@@ -602,7 +595,6 @@ fn content_types_and_charsets_parse() {
         Some("gbk")
     );
     assert_eq!(sniff_meta_charset(b"<p>plain</p>"), None);
-    // GBK for 中文.
     assert_eq!(
         decode(&[0xD6, 0xD0, 0xCE, 0xC4], Some("gbk"), false),
         "中文"
@@ -615,10 +607,7 @@ fn content_types_and_charsets_parse() {
 
 #[test]
 fn dom_size_is_measured_without_recursion() {
-    let tree = htmd::HtmlToMarkdown::new()
-        .html_to_tree("<html><body><div><p>x</p></div></body></html>")
-        .unwrap();
-    // document > html > body > div > p > text, and html, head, body, div and p.
+    let tree = parse_html("<html><body><div><p>x</p></div></body></html>");
     assert_eq!(dom_size(&tree), (6, 5));
 }
 
@@ -632,7 +621,6 @@ fn markdown_keeps_structure() {
          [the docs](https://nginx.org/en/docs/).\n\ndiagram ![logo](https://example.com/logo.png)\
          \n\n*   one\n*   two"
     );
-    // Too short to have main content.
     assert_eq!(converted.part, PagePart::Whole);
     assert_eq!(converted.title.as_deref(), Some("Nginx reload"));
 }
@@ -682,7 +670,6 @@ async fn articles_come_back_as_their_main_content() {
     let cancel = CancellationToken::new();
     let at = |path: &str| public_url(&server, path);
 
-    // After a redirect, so links resolve against the page's final URL.
     let main = fetcher()
         .fetch(&at("/old"), 0, false, &cancel)
         .await
@@ -727,7 +714,6 @@ async fn articles_come_back_as_their_main_content() {
         len = main.total_length
     )));
 
-    // The whole page on request, its links absolute too.
     let whole = fetcher()
         .fetch(&at("/docs/guide/"), 0, true, &cancel)
         .await
@@ -835,7 +821,6 @@ fn code_blocks_keep_their_lines() {
         "```bash\nsudo apt update\nsudo apt install curl\n```"
     );
     assert_eq!(code("<pre>a<br>b &lt;c&gt;</pre>"), "```\na\nb <c>\n```");
-    // A fence longer than any backtick run inside.
     assert_eq!(
         code("<pre class=\"lang-md\">```\nx\n```</pre>"),
         "````md\n```\nx\n```\n````"
@@ -855,4 +840,48 @@ fn links_resolve_against_the_base_element() {
          [other](https://other.test/)"
     );
     assert_eq!(converted.title, None);
+}
+
+/// Pins what htmd writes for links, tables and escapes, so an upgrade shows its changes here.
+#[test]
+fn links_keep_their_urls_as_the_page_has_them() {
+    let html = r##"<h2>Install <a href="#install">#</a></h2>
+<p><a href="https://x.example/a?b=1&amp;c=2">query</a>
+<a href="https://en.wikipedia.org/wiki/Rust_(programming_language)">Rust (lang)</a>
+<a href="https://x.example/a b">space</a> <a href="https://x.example/a\b">backslash</a>
+<a href="https://x.example/t" title="The &quot;best&quot; page">titled</a></p>
+<p><a href="https://x.example/auto">https://x.example/auto</a> <a href="mailto:me@x.example">mail me</a></p>
+<p>Nested <a href="https://x.example/n"><strong>bold</strong> and <code>code</code></a>, padded <a href="https://x.example/p">
+   Edit this page
+</a> and no href <a name="x">anchor</a>, then <a href="https://x.example/w">docs </a>next.</p>
+<a href="https://x.example/card"><div><h3>Card</h3><p>Description</p></div></a>
+<table><tr><th>Key</th><th>Value</th></tr>
+<tr><td>a|b</td><td><a href="https://x.example/t?a=1&amp;b=2">cell<br>link</a></td></tr></table>
+<p>Edit ~/.bashrc, press <kbd>Ctrl</kbd>+<kbd>C</kbd>, mail &lt;me@x.example&gt; or use *k* and snake_case.</p>
+<p># not a heading</p>
+<p><img src="https://x.example/i(1).png?a=1&amp;b=2" alt="An [alt] text" title="Img title">
+<img src="https://x.example/i 2.png" alt="spaced"> <img src="data:image/png;base64,AAAA" alt="inline"></p>"##;
+    let markdown = markdown_converter().convert(parse_html(html)).unwrap();
+    assert_eq!(
+        markdown,
+        r##"## Install [\#](#install)
+
+[query](https://x.example/a?b=1&c=2) [Rust (lang)](<https://en.wikipedia.org/wiki/Rust_(programming_language)>) [space](<https://x.example/a b>) [backslash](https://x.example/a\b) [titled](https://x.example/t "The \"best\" page")
+
+[https://x.example/auto](https://x.example/auto) [mail me](mailto:me@x.example)
+
+Nested [**bold** and `code`](https://x.example/n), padded [Edit this page](https://x.example/p) and no href anchor, then [docs](https://x.example/w) next.
+
+[Card Description](https://x.example/card)
+
+| Key  | Value                                    |
+| ---- | ---------------------------------------- |
+| a\|b | [cell link](https://x.example/t?a=1&b=2) |
+
+Edit \~/.bashrc, press Ctrl\+C, mail \<me@x.example> or use \*k\* and snake\_case.
+
+\# not a heading
+
+![An \[alt\] text](<https://x.example/i(1).png?a=1&b=2> "Img title") ![spaced](<https://x.example/i 2.png>) inline"##
+    );
 }

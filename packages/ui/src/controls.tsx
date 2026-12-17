@@ -14,7 +14,6 @@ import { useUiStrings } from "./strings";
 
 export { s as controlStyles };
 
-/** Phosphor icon, e.g. `<Icon name="key" />` → `<i class="ph ph-key">`. */
 export function Icon({
   name,
   fill,
@@ -39,7 +38,6 @@ export function Icon({
   );
 }
 
-/** A disclosure's caret, which turns to point down as it opens. */
 export function DisclosureCaret({ open, size, className }: { open: boolean; size?: number; className?: string }) {
   return (
     <Icon name="caret-right" size={size} className={cx(s.disclosureCaret, open && s.disclosureCaretOpen, className)} />
@@ -52,7 +50,6 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: "md" | "sm" | "xs";
   icon?: string;
-  /** Icon after the label (e.g. arrow-up-right for external links). */
   trailingIcon?: string;
   busy?: boolean;
 }
@@ -127,32 +124,23 @@ export function LinkButton({
   );
 }
 
-export function IconButton({
-  icon,
-  label,
-  active,
-  size,
-  fill,
-  small,
-  danger,
-  className,
-  type = "button",
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon: string;
   label: string;
   active?: boolean;
-  /** The glyph's size in px. */
   size?: number;
-  /** The filled glyph, e.g. a set star. */
   fill?: boolean;
-  /** 20px square, for a row's inline actions (remove, clear). */
   small?: boolean;
-  /** Turns red under the pointer, for a delete. */
   danger?: boolean;
-}) {
+}
+
+export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
+  { icon, label, active, size, fill, small, danger, className, type = "button", ...rest },
+  ref,
+) {
   return (
     <button
+      ref={ref}
       type={type}
       aria-label={label}
       title={label}
@@ -168,13 +156,12 @@ export function IconButton({
       <Icon name={icon} size={size} fill={fill} />
     </button>
   );
-}
+});
 
 export interface TextFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
   mono?: boolean;
   large?: boolean;
   invalid?: boolean;
-  /** Password-style input with a reveal toggle. */
   secret?: boolean;
   leading?: ReactNode;
   trailing?: ReactNode;
@@ -239,7 +226,6 @@ export interface SegmentOption<V extends string> {
   icon?: string;
   /** Names the segment, also to assistive technology, where a narrow page shows only its icon. */
   title?: string;
-  /** Not offered now; the selected option stays selected. */
   disabled?: boolean;
 }
 
@@ -311,7 +297,6 @@ export function Segmented<V extends string>({
   );
 }
 
-/** A number with − and + buttons, one step each (Settings → Terminal → Font Size, Settings → Appearance → AI Panel → Text Size). */
 export function Stepper({
   value,
   min,
