@@ -1,0 +1,97 @@
+{
+  "candidate": "a812ce014f5e0159de6097d898d77f85f30e0766",
+  "tag": "v0.9.0",
+  "previousTag": "v0.8.10",
+  "changes": {
+    "commands": {
+      "added": [
+        "appMenuSet",
+        "knownHostsList",
+        "knownHostDelete",
+        "knownHostsImportPreview",
+        "knownHostsImport",
+        "deploySignIn",
+        "deploySignInAgain",
+        "deploySignInCancel",
+        "autostartGet",
+        "autostartSet"
+      ],
+      "removed": [],
+      "changed": [
+        "aiChatgptSignIn"
+      ]
+    },
+    "events": {
+      "added": [
+        "app-menu://action"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    "dtos": {
+      "added": [
+        "AppMenuAction",
+        "AppMenuEntry",
+        "AppMenuEvent",
+        "AppMenuInput",
+        "AppSubmenu",
+        "AppSubmenuRole",
+        "KnownHostCandidate",
+        "KnownHostImportStatus",
+        "KnownHostKeyView",
+        "KnownHostView",
+        "KnownHostsImportPreview",
+        "ReduceMotion",
+        "SignInLink",
+        "SignInPageInput",
+        "SignInPageText",
+        "StandardMenuItem"
+      ],
+      "removed": [],
+      "changed": [
+        "ErrorCode",
+        "LocalPrefs",
+        "SyncStatus"
+      ]
+    }
+  },
+  "baselineAudit": {
+    "base": "951de88b40523b0b4a5cb0344c2bc26015899057",
+    "reviewFileCount": 1058,
+    "requiresReview": true
+  },
+  "integrationCommit": "c175035799eceddca9b5e9e329bddbd70585dd6e",
+  "generatedCommands": 242,
+  "arm64SharedHandlers": 212,
+  "tabletBuilds": [
+    "0.8.10",
+    "0.9.0"
+  ],
+  "pcTestedOnCandidate": false,
+  "baselineAdvanced": false,
+  "localChecks": {
+    "webVitestPassed": 1586,
+    "runtimeAndOhosPassed": 208,
+    "noDefaultFeaturesPassed": 241,
+    "buildAndContractsPassed": 14,
+    "hapValidatorPassed": 6,
+    "deviceValidatorPassed": 5,
+    "desktopWorkspacePassed": 1766,
+    "desktopWorkspaceFailures": [
+      "platform::login_shell::tests::shell::what_the_shell_started_is_killed_with_it",
+      "stats::tests::the_script_reads_this_machine",
+      "blackholed_address_times_out",
+      "tcp_probe_reports_reachability_only",
+      "probes_go_through_the_proxy_and_wait_for_the_server"
+    ]
+  },
+  "cleanup": {
+    "idleCheckSeconds": 608,
+    "screenTimeoutRestored": true,
+    "temporaryKeepAwakeRemoved": true,
+    "temporaryMappingsRemoved": true,
+    "originalEffectiveTagLevelRestored": true,
+    "globalLogLevelChanged": false,
+    "hdcDisconnected": true
+  }
+}

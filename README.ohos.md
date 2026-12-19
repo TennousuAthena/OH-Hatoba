@@ -1,22 +1,22 @@
 # OH-Hatoba
 
 Hatoba 的 HarmonyOS 社区移植版，适用于 ARM64 **鸿蒙电脑（2in1）和鸿蒙平板**，最低声明为 HarmonyOS 6 / API20。
-当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.8.10。
+当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.9.0，尚未公开发布。
 [已验证基线](platform/harmonyos/upstream.json)仍为 v0.8.5。保留上游提交历史和 README。
 应用显示名称与图标沿用上游 Hatoba；Hvigor 构建时直接同步桌面产品名称和原始 PNG 图标。
 
 ## 下载与安装
 
-[下载 v0.8.10 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10) · [构建记录](platform/harmonyos/docs/evidence/2026-12-17-release-0810-export.json) · [真机验证](platform/harmonyos/docs/validation.md#matebook-0810)
+[下载 v0.8.10 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10) · [构建记录](platform/harmonyos/docs/evidence/2026-12-17-release-0810-export.json) · [平板复测](platform/harmonyos/docs/validation.md#matepad-090) · [电脑实测](platform/harmonyos/docs/validation.md#matebook-0810)
 
-本版只发布 **未签名 release HAP**（`moe.kiwi.ohhatoba`，版本码 `81000`）。下载后先核对
+公开的 v0.8.10 只提供 **未签名 release HAP**（`moe.kiwi.ohhatoba`，版本码 `81000`）。下载后先核对
 Release 页面列出的 SHA-256，再用匹配包名和目标设备的证书与 Profile 自行签名后安装。
 未签名的 HAP 无法直接安装。本版不提供鸿蒙电脑本地安装 APP，也未声明手机支持。
 
 ## 当前进度
 
 默认入口已经是完整的 Hatoba React 应用。鸿蒙宿主编译同一份 Rust 业务源文件，
-通过生成的分发器接入 205 个处理函数；前端仍共用上游的 232 命令 facade。
+通过生成的分发器接入 212 个处理函数；前端仍共用上游的 242 命令 facade。
 
 - SSH、Telnet、命令历史与建议、PTY、SFTP、三类端口转发、保险库、同步/Worker 部署、远程 AI、Skills、HTTP MCP 和 OAuth
   使用上游实现，没有建立鸿蒙业务副本。
@@ -26,12 +26,10 @@ Release 页面列出的 SHA-256，再用匹配包名和目标设备的证书与 
   上游 AEAD。生物识别保险库密钥使用独立的认证保护 Asset，认证结果不经过 Web。
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
 
-v0.8.10 已在 MateBook Pro（鸿蒙电脑，2in1）上通过调试包安装、网络与业务测试、普通启动、
-窗口最大化和还原。SSH 和 Telnet 分别传输 2.25 MiB。平板仍待本版复测，桌面 Rust 回归有 5 项失败。
-详见[本次真机记录](platform/harmonyos/docs/validation.md#matebook-0810)。
-
-v0.8.5 的同一签名包已在 API26 平板与 MateBook Pro（2in1）完成安装、网络/业务端到端和
-普通入口复验；两类设备均通过 SSH/Telnet 各 768 KiB 流控及真实 AI 发送/保存/取消检查。
+MatePad Pro 已从 v0.8.10 的本地签名副本覆盖升级到 v0.9.0，两版各通过两轮端到端诊断和普通入口测试。
+新版还验证了已知主机管理、触控选项、浮动键盘唤起与收起，以及切回应用时的页面状态。
+MateBook Pro 已验证 v0.8.10 调试包，新版仍待电脑复测。桌面 Rust 回归尚有 5 项失败。
+详见[实测记录与限制](platform/harmonyos/docs/validation.md#matepad-090)。
 
 本版不提供本地终端、stdio MCP、桌面 SSH Agent/CLI、外部程序编辑器、托盘和桌面自动更新。
 来自其他设备的这些配置会保留；本机能力控制执行和界面入口。
