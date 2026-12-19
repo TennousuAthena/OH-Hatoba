@@ -50,8 +50,10 @@ API20 基线设备、中文输入法、真实文件选择器和系统恢复仍�
 本机副本，验证成功并保存后再清理旧副本。主密码、恢复码、跨端同步格式和已有保险库条目保持不变。
 若新增指纹或人脸使对应授权失效，可使用主密码解锁后重新绑定。请妥善保管主密码和恢复码。
 
-[MateBook Pro 指纹验证](platform/harmonyos/docs/validation.md#huks-090)使用独立测试保险库。
-普通版设置页、MatePad Pro 的生物识别和人脸认证仍待真机验证。
+[MateBook Pro](platform/harmonyos/docs/validation.md#huks-090) 和
+[MatePad Pro](platform/harmonyos/docs/validation.md#matepad-huks-090) 均已用隔离测试包验证指纹开通、
+重启应用后解锁、关闭绑定和主密码解锁。平板还验证了共享设置开关和锁定页。
+普通版绑定、旧版凭据迁移和人脸认证仍待实测。
 
 ## 构建
 

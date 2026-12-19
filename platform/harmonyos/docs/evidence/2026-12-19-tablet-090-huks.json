@@ -1,0 +1,111 @@
+{
+  "device": "HUAWEI MatePad Pro (tablet)",
+  "system": "HarmonyOS 7.0.0.111 / API26",
+  "date": "2026-12-19",
+  "biometricTest": {
+    "isolatedSignedSha256": "48d6e0f66a108d69e911bd601d6ef34d0ca60e23521817f566424cbdb2820ca9",
+    "scope": "Private instrumented build. Automated interaction with the shared React security settings, verification dialog and lock screen using the release build of the OHOS Rust runtime. Generated vault in a separate directory with isolated Asset and HUKS aliases. Real system authentication.",
+    "runs": [
+      {
+        "validationRun": "c7aa548e343345f3ab2824fea2ba3a40",
+        "availableModalities": [
+          "fingerprint"
+        ],
+        "huksExtension": true,
+        "promptCount": 1,
+        "authenticatedWith": [
+          "fingerprint"
+        ],
+        "outcome": "The Security switch was off. The test vault passphrase and system authentication were accepted. HUKS decryption verified the binding. The switch changed to on. The vault was locked."
+      },
+      {
+        "validationRun": "566b53b60df54fc988cdb6b6e6e1cb91",
+        "availableModalities": [
+          "fingerprint"
+        ],
+        "huksExtension": true,
+        "promptCount": 1,
+        "authenticatedWith": [
+          "fingerprint"
+        ],
+        "outcome": "A new process started locked. System authentication and HUKS decryption unlocked the vault. Disabling the switch removed the biometric button. A further biometric unlock request was rejected. Master passphrase unlock succeeded and the vault was locked again."
+      }
+    ]
+  },
+  "regularBuild": {
+    "isolatedDataRemoved": true,
+    "regularSignedSha256": "9f6af862db994a349b2b725e9796f88994d2e414ae3d1dac30c13f0e8c445d47",
+    "versionName": "0.9.0",
+    "versionCode": 90000,
+    "firstInstallTimePreserved": true,
+    "bundleName": "moe.kiwi.ohhatoba",
+    "unsignedReleaseSha256": "a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b",
+    "identicalEntries": 84
+  },
+  "diagnostics": {
+    "verifiedAt": "2026-12-19T08:23:04.195223+00:00",
+    "validationRun": "9f0f48146af446ac84f58e15ed5902b8",
+    "device": "HUAWEI MatePad Pro (tablet)",
+    "system": "HarmonyOS 7.0.0.111 / API26",
+    "webReceivedAndRendered": true,
+    "sharedBusinessSmoke": true,
+    "native": {
+      "host_protocol": 1,
+      "upstream_version": "0.9.0",
+      "upstream_commit": "a812ce014f5e0159de6097d898d77f85f30e0766",
+      "architecture": "aarch64",
+      "target_os": "linux",
+      "target_env": "ohos"
+    },
+    "checks": [
+      {
+        "name": "random_aead_and_tamper_rejection",
+        "passed": true
+      },
+      {
+        "name": "sqlite_schema",
+        "passed": true
+      },
+      {
+        "name": "ssh_ed25519_roundtrip",
+        "passed": true
+      },
+      {
+        "name": "tokio_runtime",
+        "passed": true
+      },
+      {
+        "name": "ai_provider_url_validation",
+        "passed": true
+      }
+    ],
+    "scope": "Native dependencies plus real typed-facade vault create/reopen, SSH and Telnet host CRUD, agent configuration preservation, per-host command history isolation/removal/clear and leading-space exclusion, lock event, denied locked read and unlock. Does not validate SSH networking, TLS, IME or lifecycle recovery.",
+    "installedArtifact": {
+      "name": "entry-default-signed.hap",
+      "sha256": "9f6af862db994a349b2b725e9796f88994d2e414ae3d1dac30c13f0e8c445d47",
+      "bytes": 24606316,
+      "bundleName": "moe.kiwi.ohhatoba"
+    }
+  },
+  "application": {
+    "verifiedAt": "2026-12-19T08:23:06.452018+00:00",
+    "device": "HUAWEI MatePad Pro (tablet)",
+    "validationRun": "06c812f8b82942a6ae3a378524835256",
+    "system": "HarmonyOS 7.0.0.111 / API26",
+    "normalApplicationBoot": true,
+    "reactRendered": true,
+    "scope": "Normal application entry loads its real native runtime, host capabilities, vault status and React application. No projection or UI interaction; does not prove layout, IME, touch or biometric usability.",
+    "nativeWindowSurfaceSynchronized": true
+  },
+  "power": {
+    "startPercent": 100,
+    "endPercent": 100,
+    "pluggedAtStart": true,
+    "originalSleepSeconds": 600,
+    "idleSeconds": 604,
+    "unchangedLastScreenOffDuringIdle": true,
+    "initialKeepAwake": false,
+    "restoredKeepAwake": false
+  },
+  "limits": "Biometric checks used the isolated build. The final regular package was tested for startup and isolated diagnostics. No personal vault, legacy biometric migration, system enrollment changes or API20 hardware were tested."
+}
