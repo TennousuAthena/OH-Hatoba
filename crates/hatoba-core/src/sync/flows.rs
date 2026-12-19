@@ -119,6 +119,7 @@ pub async fn enable_sync(
     {
         return Err(Error::RemoteInitialized);
     }
+    with_vault(vault, |v| v.start_syncing_with(&remote))?;
 
     sync_round(vault, backend, &SyncOptions::default()).await?;
     Ok(session)
@@ -203,7 +204,7 @@ pub async fn restore_from_cloud(
     config: &SyncConfig,
 ) -> Result<Session> {
     let device_id = with_vault(vault, |v| {
-        if v.status().initialized {
+        if v.is_initialized()? {
             Err(Error::VaultAlreadyInitialized)
         } else {
             v.restore_device_id()
@@ -252,7 +253,7 @@ pub async fn join_remote_vault(
 ) -> Result<Joined> {
     let device_id = with_vault(vault, |v| {
         joinable(v)?;
-        Ok(v.device_id())
+        v.device_id()
     })?;
     if !backend.health().await?.initialized {
         return Err(Error::RemoteNotInitialized);
@@ -291,9 +292,9 @@ pub async fn sign_in(
     password: &str,
     device: DeviceInfo,
 ) -> Result<Session> {
-    let device_id = with_vault(vault, |v| {
-        if v.status().initialized {
-            Ok(v.device_id())
+    let (device_id, config) = with_vault(vault, |v| {
+        if v.is_initialized()? {
+            Ok((v.device_id()?, v.sync_config()?))
         } else {
             Err(Error::VaultNotInitialized)
         }
@@ -306,9 +307,38 @@ pub async fn sign_in(
         if v.local_meta()? != local_view(&auth.meta) {
             v.adopt_remote_meta(&auth.meta)?;
         }
+        // Sync that was turned off or pointed elsewhere meanwhile is not the remote that answered.
+        if v.sync_config()? == config {
+            v.sign_in_to(&auth.meta)?;
+        }
         Ok(())
     })?;
     Ok(auth.session)
+}
+
+/// Asks the remote that this vault syncs with which one it is, for a vault that does not know:
+/// one that set up sync before Hatoba kept that, or through a Worker that did not send it. A
+/// vault that knows makes no request.
+pub async fn identify_remote(vault: &SharedVault, backend: &dyn SyncBackend) -> Result<()> {
+    let asking = with_vault(vault, |v| {
+        Ok(if v.knows_sync_remote()? {
+            None
+        } else {
+            v.sync_config()?
+        })
+    })?;
+    let Some(config) = asking else {
+        return Ok(());
+    };
+    let remote = backend.fetch_vault().await?;
+    with_vault(vault, |v| {
+        // Sync that was turned off or pointed elsewhere meanwhile is not the remote that answered.
+        if v.sync_config()?.as_ref() == Some(&config) {
+            v.learn_sync_remote(&remote)
+        } else {
+            Ok(())
+        }
+    })
 }
 
 fn local_view(remote: &VaultMeta) -> crate::vault::LocalMeta {
@@ -392,8 +422,8 @@ pub async fn recover_remote(
     let recovery_key = code.recovery_key();
     let recovery_auth = code.recovery_auth();
     let (device_id, existing) = with_vault(vault, |v| {
-        Ok(if v.status().initialized {
-            (v.device_id(), true)
+        Ok(if v.is_initialized()? {
+            (v.device_id()?, true)
         } else {
             (new_id(), false)
         })
@@ -433,6 +463,8 @@ pub async fn recover_remote(
                 protected_vault_key: change.protected_vault_key_json.clone(),
                 recovery_vault_key: recovered.recovery_vault_key.clone(),
                 seq: 0,
+                // `/v1/recover` does not say which remote this is; the first round asks.
+                created_at: None,
             };
             v.install_remote_vault(&meta, vault_key.clone(), &device_id, None, None)
         }

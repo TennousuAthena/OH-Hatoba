@@ -1,3 +1,4 @@
+import { DEFAULT_PREFS } from "@/app/defaultPrefs";
 import { formatTarget } from "@/session/quickConnect";
 import type { HatobaApi, Unlisten } from "../api";
 import type { EventMap } from "../types";
@@ -31,9 +32,10 @@ import { version as appVersion } from "../../../package.json";
  *   ?platform=windows | macos | linux       ?update=available | badsig | dropped | offline |
  *     error
  *   ?manager=scoop | aur | other            (the package manager that installed Hatoba)
- *   ?deploy=fail | waiting | vault | foreign | nosub | accounts | permission | nobundle
+ *   ?deploy=fail | waiting | vault | foreign | nosub | accounts | permission | nobundle |
+ *     signinwait | signinfail | nobrowser | expired | expiredrun
  *   ?star=due
- *   ?worker=available | required | custom | app
+ *   ?worker=available | required | custom | app   ?selfhost=on
  *   ?ssh=timeout | refused | dns | unreachable | auth_failed | disconnected |
  *     proxy_unreachable | proxy_auth | proxy
  *   ?launch=<command line>                  ?cli=offpath | access | outdated
@@ -61,9 +63,15 @@ import { version as appVersion } from "../../../package.json";
  * 1234 until another is set; five wrong ones in a row turn it off until an unlock with the
  * master password. `?worker` shows a Worker update notice (§6.7, Upgrades): `available` on a
  * Worker the app deployed, `required` on one deployed another way (sync paused), `custom` on a
- * custom domain, and `app` for a Worker that needs a newer Hatoba. "Update Worker" honours
+ * custom domain, and `app` for a Worker that needs a newer Hatoba. `?selfhost=on` makes sync use a
+ * self-hosted server instead, also with `?worker`, whose notices then link to the guide;
+ * connecting to an address outside workers.dev does the same. "Update Worker" honours
  * `?deploy=fail`, `waiting`, `permission`, `nobundle`, and `accounts`, and also `missing`,
- * `novault`, `newer`, and `foreign` for the review. `?lang` sets the language pref and the
+ * `novault`, `newer`, and `foreign` for the review. The sign-in to Cloudflare comes back after 1.5
+ * seconds: `?deploy=signinwait` leaves it waiting, `nobrowser` too as if no browser opened, `signinfail`
+ * fails it, `expired` makes the
+ * review find the sign-in expired until "Sign in again", and `expiredrun` ends it at the upload
+ * step, for the run and for Remove alike. `?lang` sets the language pref and the
  * language of the sample data until the page reloads. Built with `--mode demo`, it is the
  * website's demo instead (see `VISITOR`), where the parameters still work. Nothing here is
  * secure; it never runs inside the Tauri app.
@@ -86,6 +94,7 @@ export function createMockApi(): HatobaApi {
   const deployDemo = q.get("deploy");
   const sshDemo = q.get("ssh");
   const workerDemo = q.get("worker");
+  const selfHostDemo = q.get("selfhost") === "on";
   let closeDemo = q.get("close") === "prompt";
   const version = VISITOR ? appVersion : "0.1.0-dev";
 
@@ -94,10 +103,11 @@ export function createMockApi(): HatobaApi {
     telnetHosts: demo === "empty" || VISITOR ? [] : D.TELNET_HOSTS.map((h) => ({ ...h })),
     groups: demo === "empty" ? [] : D.GROUPS.map((g) => ({ ...g })),
     keys: demo === "empty" ? [] : D.KEYS.map((k) => ({ ...k })),
+    knownHosts: demo === "empty" ? [] : D.KNOWN_HOSTS.map((k) => ({ ...k })),
     proxies: demo === "empty" ? [] : D.PROXIES.map((p) => ({ ...p })),
     // The demo keeps prefs only until the page reloads, so a reload starts it over.
     prefs: VISITOR
-      ? { ...D.PREFS, ai_panel_open: true }
+      ? { ...DEFAULT_PREFS, ai_panel_open: true }
       : readStoredPrefs(() => localStorage.getItem("hatoba.mock.prefs")),
   };
   const lang = passedLocale();
@@ -133,6 +143,7 @@ export function createMockApi(): HatobaApi {
     syncDemo,
     deployDemo,
     workerDemo,
+    selfHostDemo,
   });
   let dashboardStopAll = () => {};
   const { unlocked, needUnlocked, ...vaultApi } = createVaultMock({

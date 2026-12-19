@@ -6,7 +6,6 @@ The labels that these files name in English, as the interface shows them in Japa
 
 | en | ja |
 |---|---|
-| Sync | 同期 |
 | Cloud Sync | クラウド同期 |
 | Sync is off | クラウド同期はオフ |
 | Stored on this device only | このデバイスにのみ保存 |
@@ -18,6 +17,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Enter your master password again | マスターパスワードを再入力してください |
 | Sync error | 同期エラー |
 | Worker update required | Worker の更新が必要 |
+| Server update required | サーバーの更新が必要 |
 | Hatoba update required | Hatoba の更新が必要 |
 | Resolved automatically, review pending | 自動的に解決済み・確認待ち |
 
@@ -31,6 +31,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Deploy a Worker from Hatoba | Hatoba から Worker をデプロイ |
 | Recommended | 推奨 |
 | Connect a deployed Worker | デプロイ済みの Worker に接続 |
+| Self-host the sync server | 同期サーバーをセルフホスト |
 | Use an API Token | API トークンを直接入力 |
 | How is my data encrypted? | データはどう暗号化される？ |
 | Continue | 続ける |
@@ -58,8 +59,10 @@ The labels that these files name in English, as the interface shows them in Japa
 | Restore from Cloud | クラウドから復元 |
 | Method | 接続方式 |
 | Sync Worker | 同期 Worker |
+| Self-Hosted Server | セルフホストサーバー |
 | Direct D1 | D1 直接接続 |
 | Worker URL | Worker URL |
+| Server URL | サーバー URL |
 | Test Connection | 接続テスト |
 | Restore Vault | 保管庫を復元 |
 
@@ -71,6 +74,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Connection | 接続 |
 | Endpoint | エンドポイント |
 | Worker Version | Worker のバージョン |
+| Server Version | サーバーのバージョン |
 | Database | データベース |
 | Sync automatically | 自動同期 |
 | Devices | デバイス |
@@ -109,6 +113,15 @@ The labels that these files name in English, as the interface shows them in Japa
 | en | ja |
 |---|---|
 | Connect | 接続 |
+| Deploy with Your Cloudflare Account | Cloudflare アカウントでデプロイ |
+| Sign In to Cloudflare | Cloudflare にサインイン |
+| Waiting for the sign-in in your browser… | ブラウザーでのサインインを待っています… |
+| Copy Link | リンクをコピー |
+| Couldn’t open your browser. Copy the link and open it in a browser. | ブラウザーを開けませんでした。リンクをコピーしてブラウザーで開いてください。 |
+| Cancel | キャンセル |
+| Use an API token instead | 代わりに API トークンを使う |
+| Sign in to Cloudflare instead | 代わりに Cloudflare にサインインする |
+| Sign in again | もう一度サインイン |
 | Deploy with an API Token | API トークンでデプロイ |
 | The token needs two permissions | トークンには 2 つの権限が必要です |
 | Create a token in Cloudflare | Cloudflare でトークンを作成 |
@@ -122,7 +135,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Database name | データベース名 |
 | Deploy | デプロイ |
 | Continue | 続ける |
-| Check the token and account | トークンとアカウントを確認 |
+| Check the Cloudflare account | Cloudflare アカウントを確認 |
 | Look for an existing Worker and database | 既存の Worker とデータベースを確認 |
 | Create the database | データベースを作成 |
 | Create the tables | テーブルを作成 |
@@ -152,7 +165,17 @@ The labels that these files name in English, as the interface shows them in Japa
 | Test Connection | 接続をテスト |
 | Connected | 接続しました |
 
-### Method 3: Use an API Token (direct D1)
+### Method 3: Self-host the sync server
+
+| en | ja |
+|---|---|
+| Run the Sync Server | 同期サーバーを起動 |
+| Self-hosting guide | セルフホストの手順 |
+| Server URL | サーバー URL |
+| Setup Token | Setup Token |
+| Test Connection | 接続をテスト |
+
+### Method 4: Use an API Token (direct D1)
 
 | en | ja |
 |---|---|
@@ -173,6 +196,8 @@ The labels that these files name in English, as the interface shows them in Japa
 | Worker Version | Worker のバージョン |
 | Check for updates | アップデートを確認 |
 | Update the Sync Worker | 同期 Worker の更新 |
+| Sign In to Cloudflare | Cloudflare にサインイン |
+| Use an API token instead | 代わりに API トークンを使う |
 | Review the Update | 更新内容の確認 |
 | Update | 更新 |
 | Updating the Sync Worker | 同期 Worker を更新しています |
@@ -183,6 +208,8 @@ The labels that these files name in English, as the interface shows them in Japa
 | Upgrade steps | アップグレード手順 |
 | Worker update required | Worker の更新が必要 |
 | Hatoba update required | Hatoba の更新が必要 |
+| Server update required | サーバーの更新が必要 |
+| Server Version | サーバーのバージョン |
 
 ## `references/troubleshooting-sync.md`
 
@@ -196,6 +223,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Enter your master password again | マスターパスワードを再入力してください |
 | Sync error | 同期エラー |
 | Worker update required | Worker の更新が必要 |
+| Server update required | サーバーの更新が必要 |
 | Hatoba update required | Hatoba の更新が必要 |
 | Sync is off | クラウド同期はオフ |
 | Stored on this device only | このデバイスにのみ保存 |
@@ -203,6 +231,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Sync Now | 今すぐ同期 |
 | Endpoint | エンドポイント |
 | Update Worker | Worker を更新 |
+| Upgrade steps | アップグレード手順 |
 | Check for Updates | アップデートを確認 |
 
 ### Messages
@@ -218,6 +247,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Cloud Sync is already on for this device. Disconnect it before joining another cloud vault. | このデバイスではすでにクラウド同期がオンになっています。別のクラウドの保管庫に参加するには、先にクラウド同期を解除してください。 |
 | Connection failed. Check the URL and your network. | 接続に失敗しました。URL とネットワークを確認してください。 |
 | Enter the full Worker address, e.g. https://hatoba-sync.example.workers.dev. | Worker の完全なアドレスを入力してください（例: https://hatoba-sync.example.workers.dev）。 |
+| Enter the full server address, e.g. https://sync.example.com. | サーバーの完全なアドレスを入力してください（例: https://sync.example.com）。 |
 | Incorrect master password. | マスターパスワードが正しくありません。 |
 | Cancelled. | キャンセルしました。 |
 
@@ -237,6 +267,12 @@ The labels that these files name in English, as the interface shows them in Japa
 | en | ja |
 |---|---|
 | Cloudflare didn’t accept this API token. Check that it’s complete and not expired or disabled. An account-owned token also needs the account ID. | Cloudflare がこの API トークンを受け付けませんでした。トークンが完全か、期限切れや無効になっていないかを確認してください。アカウント所有のトークンには Account ID も必要です。 |
+| The Cloudflare sign-in didn’t finish. Try again. | Cloudflare へのサインインが完了しませんでした。もう一度お試しください。 |
+| The Cloudflare sign-in has expired. | Cloudflare へのサインインの有効期限が切れました。 |
+| Your Cloudflare user can’t change Workers in this account. | お使いの Cloudflare ユーザーは、このアカウントの Workers を変更できません。 |
+| Your Cloudflare user can’t change D1 databases in this account. | お使いの Cloudflare ユーザーは、このアカウントの D1 データベースを変更できません。 |
+| Sign In to Cloudflare | Cloudflare にサインイン |
+| Sign in again | もう一度サインイン |
 | Cloudflare returned an error. Try again later. | Cloudflare がエラーを返しました。しばらくしてからもう一度お試しください。 |
 | Choose a workers.dev subdomain for this account. | このアカウントの workers.dev サブドメインを選んでください。 |
 | This workers.dev subdomain is taken. Choose another. | この workers.dev サブドメインはすでに使われています。別の名前を選んでください。 |
@@ -254,7 +290,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | workers.dev subdomain | workers.dev サブドメイン |
 | Check again | もう一度確認 |
 | Remove what Hatoba created | Hatoba が作成したものを削除 |
-| Check the token and account | トークンとアカウントを確認 |
+| Check the Cloudflare account | Cloudflare アカウントを確認 |
 | Look for an existing Worker and database | 既存の Worker とデータベースを確認 |
 | Create the database | データベースを作成 |
 | Create the tables | テーブルを作成 |

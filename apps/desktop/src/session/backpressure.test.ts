@@ -253,6 +253,38 @@ describe("terminal output backpressure and channel resilience", () => {
     expect(mockedApi.terminal_ack).toHaveBeenCalledWith("sid-1", OUTPUT_ACK_BATCH_BYTES);
   });
 
+  it.each(["ssh", "telnet"] as const)(
+    "resolves %s frame consumption on disposal without a duplicate ACK",
+    async (kind) => {
+      let send!: (frame: Uint8Array) => unknown;
+      const open = kind === "ssh" ? mockedApi.ssh_connect : mockedApi.telnet_open;
+      open.mockImplementationOnce(async (_id, _opts, cb) => {
+        send = cb;
+        return "sid-queued";
+      });
+      const source =
+        kind === "ssh" ? { hostId: "h1", target: null } : { hostId: null, target: null, telnet: { hostId: "t1" } };
+      const session = track(new LiveSession("tab-queued", source));
+      let complete!: () => void;
+      vi.mocked(session.term.write).mockImplementation((_data, cb) => {
+        if (cb) complete = cb;
+      });
+      session.attach(container);
+      await flush();
+      // HarmonyOS waits on this promise before it releases the frame's transport credits.
+      const consumed = vi.fn();
+      const pending = Promise.resolve(send(dataFrame(OUTPUT_ACK_BATCH_BYTES))).then(consumed);
+      await flush();
+      expect(consumed).not.toHaveBeenCalled();
+      expect(mockedApi.terminal_ack).not.toHaveBeenCalled();
+      await session.dispose();
+      await pending;
+      complete();
+      expect(consumed).toHaveBeenCalledOnce();
+      expect(mockedApi.terminal_ack).toHaveBeenCalledExactlyOnceWith("sid-queued", OUTPUT_ACK_BATCH_BYTES);
+    },
+  );
+
   it("returns byte credits for generation-dropped and disposed frames to the original session", async () => {
     const handlers: Array<(frame: Uint8Array) => void> = [];
     mockedApi.ssh_connect

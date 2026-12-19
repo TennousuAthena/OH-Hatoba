@@ -38,6 +38,42 @@ pub async fn run(cache: &Path) -> AppResult<bool> {
     grants.release(&resolved);
     let revoked = grants.resolve(&handle, false).is_err() && config.exists();
 
+    // Preview and import reopen the same authorized descriptor. Neither may
+    // fall back to a home directory or accept a raw sandbox path.
+    let known_file = area.join("selected-known-hosts");
+    let marker = "# generated known_hosts document\n";
+    fs::write(&known_file, marker)?;
+    let file = File::open(&known_file)?;
+    let known = unsafe { grants.register(file.as_raw_fd(), "known_hosts", false) }?;
+    drop(file);
+    for command in ["known_hosts_import_preview", "known_hosts_import"] {
+        let mut args = serde_json::json!({"path": known});
+        grants.prepare(command, &mut args)?;
+        let path = args["path"].as_str().map(Path::new);
+        // macOS /dev/fd duplicates the original offset. Match the fresh
+        // read cursor that opening /proc/self/fd on OHOS already provides.
+        #[cfg(target_os = "macos")]
+        if let Some(selected) = path {
+            use std::io::Seek;
+            File::open(selected)?.rewind()?;
+        }
+        let (_, text) = hatoba_runtime::import::known_hosts::read(path)?;
+        if text != marker
+            || grants
+                .prepare(command, &mut serde_json::json!({"path": null}))
+                .is_ok()
+            || grants
+                .prepare(command, &mut serde_json::json!({"path": known_file}))
+                .is_ok()
+        {
+            return Ok(false);
+        }
+    }
+    grants.release(&known);
+    if grants.resolve(&known, false).is_ok() {
+        return Ok(false);
+    }
+
     let zip = area.join("selected-archive");
     fs::write(&zip, include_bytes!("fixtures/generated-skill.zip"))?;
     let file = File::open(&zip)?;

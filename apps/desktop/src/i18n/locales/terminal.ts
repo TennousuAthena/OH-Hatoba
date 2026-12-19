@@ -99,9 +99,9 @@ export default defineMessages({
     "terminal.hostMissing": "找不到这台主机，它可能已被删除。",
 
     "terminal.find.placeholder": "查找",
-    "terminal.find.prev": "上一个（Shift+Enter）",
-    "terminal.find.next": "下一个（Enter）",
-    "terminal.find.close": "关闭查找（Esc）",
+    "terminal.find.prev": "上一个",
+    "terminal.find.next": "下一个",
+    "terminal.find.close": "关闭查找",
     "terminal.find.none": "无结果",
     "terminal.find.count": "{i}/{n}",
 
@@ -112,7 +112,6 @@ export default defineMessages({
     "terminal.suggest.empty": "没有匹配的命令",
     "terminal.paste.more": "… 另有 {n} 行",
     "terminal.paste.confirm": "粘贴",
-    "terminal.clipboardDenied": "无法访问剪贴板。",
 
     "terminal.password.title": "输入 {name} 的密码",
     "terminal.password.body": "{target} 设置为“每次连接时询问”。",
@@ -160,6 +159,7 @@ export default defineMessages({
     "sftp.col.name": "名称",
     "sftp.col.size": "大小",
     "sftp.col.modified": "修改",
+    "sftp.col.permissions": "权限",
     "sftp.empty": "此文件夹为空",
     "sftp.loading": "正在读取…",
     "sftp.loadFailed": "无法读取此目录",
@@ -191,6 +191,7 @@ export default defineMessages({
     "sftp.eta.minutes": "约 {n} 分钟",
     "sftp.eta.hours": "约 {n} 小时",
     "sftp.invalidName": "名称不能为空，也不能包含 /。",
+    "sftp.move.taken": "“{folder}”中已有“{name}”。",
 
     "sftp.menu.edit": "编辑",
     "sftp.editing": "正在编辑",
@@ -213,7 +214,7 @@ export default defineMessages({
     "sftp.edit.unsent.titleOne": "上传对“{name}”的修改？",
     "sftp.edit.unsent.title": "上传对 {n} 个文件的修改？",
     "sftp.edit.unsent.body": "最近一次保存还没有上传到 {host}。",
-    "sftp.edit.unsent.offline": "最近一次保存还没有上传到 {host}，而这个标签页已断开连接。重新连接后才能上传。",
+    "sftp.edit.unsent.offline": "最近一次保存还没有上传到 {host}，而这个会话已断开连接。重新连接后才能上传。",
     "sftp.edit.unsent.locked": "最近一次保存还没有上传。Hatoba 锁定期间不会上传。",
     "sftp.edit.unsent.quit": "最近一次保存还没有上传。上传或放弃修改后，Hatoba 会退出。",
     "sftp.edit.unsent.quitLockedTitle": "放弃修改并退出？",
@@ -227,10 +228,10 @@ export default defineMessages({
     "terminal.status.failed": "Connection failed",
     "terminal.status.disconnected": "Disconnected",
     "terminal.via": "via",
-    "terminal.find": "Find in terminal",
+    "terminal.find": "Find in Terminal",
     "terminal.sftp": "SFTP",
     "terminal.sftpToggle": "Show or hide the SFTP file panel",
-    "terminal.more": "More actions",
+    "terminal.more": "More Actions",
 
     "terminal.fwd": "Port Forwarding",
     "terminal.fwd.running": "{n} forwards running",
@@ -325,9 +326,9 @@ export default defineMessages({
     "terminal.hostMissing": "This host no longer exists. It may have been deleted.",
 
     "terminal.find.placeholder": "Find",
-    "terminal.find.prev": "Previous (Shift+Enter)",
-    "terminal.find.next": "Next (Enter)",
-    "terminal.find.close": "Close find (Esc)",
+    "terminal.find.prev": "Previous",
+    "terminal.find.next": "Next",
+    "terminal.find.close": "Close Find",
     "terminal.find.none": "No results",
     "terminal.find.count": "{i}/{n}",
 
@@ -339,7 +340,6 @@ export default defineMessages({
     "terminal.suggest.empty": "No matching commands",
     "terminal.paste.more": "… {n} more lines",
     "terminal.paste.confirm": "Paste",
-    "terminal.clipboardDenied": "Can’t access the clipboard.",
 
     "terminal.password.title": "Enter the password for {name}",
     "terminal.password.body": "{target} is set to ask every time.",
@@ -379,15 +379,16 @@ export default defineMessages({
     "terminal.banner.open": "Open Link",
 
     "sftp.title": "SFTP",
-    "sftp.upload": "Upload files",
-    "sftp.newFolder": "New folder",
+    "sftp.upload": "Upload Files",
+    "sftp.newFolder": "New Folder",
     "sftp.refresh": "Refresh",
-    "sftp.parent": "Parent folder",
+    "sftp.parent": "Parent Folder",
     "sftp.items": "{n} items",
     "sftp.items_one": "{n} item",
     "sftp.col.name": "Name",
     "sftp.col.size": "Size",
     "sftp.col.modified": "Modified",
+    "sftp.col.permissions": "Permissions",
     "sftp.empty": "This folder is empty",
     "sftp.loading": "Loading…",
     "sftp.loadFailed": "Can’t read this folder",
@@ -412,7 +413,7 @@ export default defineMessages({
     "sftp.pathCopied": "Path copied",
     "sftp.dropHere": "Drop to upload to {path}",
     "sftp.transfers": "Transfers",
-    "sftp.cancelTransfer": "Cancel transfer",
+    "sftp.cancelTransfer": "Cancel Transfer",
     "sftp.dismissTransfer": "Dismiss",
     "sftp.transferCancelled": "Cancelled",
     "sftp.transferWaiting": "Waiting",
@@ -421,6 +422,7 @@ export default defineMessages({
     "sftp.eta.minutes": "{n} min left",
     "sftp.eta.hours": "{n} h left",
     "sftp.invalidName": "The name can’t be empty or contain /.",
+    "sftp.move.taken": "“{folder}” already has an item named “{name}”.",
 
     "sftp.menu.edit": "Edit",
     "sftp.editing": "Editing",
@@ -446,9 +448,9 @@ export default defineMessages({
     "sftp.edit.unsent.body": "Their last saves haven’t uploaded to {host} yet.",
     "sftp.edit.unsent.body_one": "Its last save hasn’t uploaded to {host} yet.",
     "sftp.edit.unsent.offline":
-      "Their last saves haven’t uploaded to {host}, and the tab isn’t connected. Reconnect to upload them.",
+      "Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them.",
     "sftp.edit.unsent.offline_one":
-      "Its last save hasn’t uploaded to {host}, and the tab isn’t connected. Reconnect to upload it.",
+      "Its last save hasn’t uploaded to {host}, and the session isn’t connected. Reconnect to upload it.",
     "sftp.edit.unsent.locked": "Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked.",
     "sftp.edit.unsent.locked_one": "Its last save hasn’t uploaded yet. Nothing uploads while Hatoba is locked.",
     "sftp.edit.unsent.quit": "Their last saves haven’t uploaded yet. Hatoba quits once they’re uploaded or discarded.",
@@ -472,16 +474,16 @@ export default defineMessages({
     "terminal.sftpToggle": "SFTP ファイルパネルを表示/非表示",
     "terminal.more": "その他の操作",
 
-    "terminal.fwd": "ポートフォワーディング",
+    "terminal.fwd": "ポート転送",
     "terminal.fwd.running": "{n} 件の転送が実行中",
-    "terminal.fwd.none": "このホストにはポートフォワーディングがまだありません。",
+    "terminal.fwd.none": "このホストにはポート転送がまだありません。",
     "terminal.fwd.start": "開始",
     "terminal.fwd.stop": "停止",
     "terminal.fwd.starting": "開始中…",
     "terminal.fwd.autoPort": "自動",
     "terminal.fwd.copy": "{addr} をコピー",
     "terminal.fwd.copied": "{addr} をコピーしました",
-    "terminal.fwd.manage": "ポートフォワーディングを管理",
+    "terminal.fwd.manage": "ポート転送を管理",
     "terminal.fwd.onServer": "サーバーの {addr}",
     "terminal.fwd.socks": "SOCKS プロキシ",
 
@@ -561,9 +563,9 @@ export default defineMessages({
     "terminal.hostMissing": "このホストは見つかりません。削除された可能性があります。",
 
     "terminal.find.placeholder": "検索",
-    "terminal.find.prev": "前へ（Shift+Enter）",
-    "terminal.find.next": "次へ（Enter）",
-    "terminal.find.close": "検索を閉じる（Esc）",
+    "terminal.find.prev": "前へ",
+    "terminal.find.next": "次へ",
+    "terminal.find.close": "検索を閉じる",
     "terminal.find.none": "一致なし",
     "terminal.find.count": "{i}/{n}",
 
@@ -575,7 +577,6 @@ export default defineMessages({
     "terminal.suggest.empty": "一致するコマンドはありません",
     "terminal.paste.more": "… ほか {n} 行",
     "terminal.paste.confirm": "貼り付け",
-    "terminal.clipboardDenied": "クリップボードにアクセスできません。",
 
     "terminal.password.title": "{name} のパスワードを入力",
     "terminal.password.body": "{target} は「毎回確認」に設定されています。",
@@ -624,6 +625,7 @@ export default defineMessages({
     "sftp.col.name": "名前",
     "sftp.col.size": "サイズ",
     "sftp.col.modified": "更新",
+    "sftp.col.permissions": "権限",
     "sftp.empty": "このフォルダーは空です",
     "sftp.loading": "読み込み中…",
     "sftp.loadFailed": "このフォルダーを読み取れません",
@@ -656,6 +658,7 @@ export default defineMessages({
     "sftp.eta.minutes": "残り約 {n} 分",
     "sftp.eta.hours": "残り約 {n} 時間",
     "sftp.invalidName": "名前を空にしたり、/ を含めたりすることはできません。",
+    "sftp.move.taken": "「{folder}」には「{name}」がすでにあります。",
 
     "sftp.menu.edit": "編集",
     "sftp.editing": "編集中",
@@ -679,7 +682,7 @@ export default defineMessages({
     "sftp.edit.unsent.title": "{n} 個のファイルの変更をアップロードしますか？",
     "sftp.edit.unsent.body": "最後の保存が {host} にまだアップロードされていません。",
     "sftp.edit.unsent.offline":
-      "最後の保存が {host} にまだアップロードされておらず、このタブは接続されていません。アップロードするには再接続してください。",
+      "最後の保存が {host} にまだアップロードされておらず、このセッションは接続されていません。アップロードするには再接続してください。",
     "sftp.edit.unsent.locked":
       "最後の保存はまだアップロードされていません。Hatoba のロック中は何もアップロードされません。",
     "sftp.edit.unsent.quit":
@@ -788,9 +791,9 @@ export default defineMessages({
     "terminal.hostMissing": "找不到這台主機，它可能已被刪除。",
 
     "terminal.find.placeholder": "尋找",
-    "terminal.find.prev": "上一個（Shift+Enter）",
-    "terminal.find.next": "下一個（Enter）",
-    "terminal.find.close": "關閉尋找（Esc）",
+    "terminal.find.prev": "上一個",
+    "terminal.find.next": "下一個",
+    "terminal.find.close": "關閉尋找",
     "terminal.find.none": "無結果",
     "terminal.find.count": "{i}/{n}",
 
@@ -801,7 +804,6 @@ export default defineMessages({
     "terminal.suggest.empty": "沒有符合的命令",
     "terminal.paste.more": "… 另有 {n} 行",
     "terminal.paste.confirm": "貼上",
-    "terminal.clipboardDenied": "無法存取剪貼簿。",
 
     "terminal.password.title": "輸入 {name} 的密碼",
     "terminal.password.body": "{target} 設定為「每次連線時詢問」。",
@@ -849,6 +851,7 @@ export default defineMessages({
     "sftp.col.name": "名稱",
     "sftp.col.size": "大小",
     "sftp.col.modified": "修改",
+    "sftp.col.permissions": "權限",
     "sftp.empty": "此資料夾是空的",
     "sftp.loading": "正在讀取…",
     "sftp.loadFailed": "無法讀取此目錄",
@@ -880,6 +883,7 @@ export default defineMessages({
     "sftp.eta.minutes": "約 {n} 分鐘",
     "sftp.eta.hours": "約 {n} 小時",
     "sftp.invalidName": "名稱不能空白，也不能包含 /。",
+    "sftp.move.taken": "「{folder}」中已有「{name}」。",
 
     "sftp.menu.edit": "編輯",
     "sftp.editing": "正在編輯",
@@ -902,7 +906,7 @@ export default defineMessages({
     "sftp.edit.unsent.titleOne": "上傳對「{name}」的修改？",
     "sftp.edit.unsent.title": "上傳對 {n} 個檔案的修改？",
     "sftp.edit.unsent.body": "最近一次儲存還沒有上傳到 {host}。",
-    "sftp.edit.unsent.offline": "最近一次儲存還沒有上傳到 {host}，而這個分頁已中斷連線。重新連線後才能上傳。",
+    "sftp.edit.unsent.offline": "最近一次儲存還沒有上傳到 {host}，而這個工作階段已中斷連線。重新連線後才能上傳。",
     "sftp.edit.unsent.locked": "最近一次儲存還沒有上傳。Hatoba 鎖定期間不會上傳。",
     "sftp.edit.unsent.quit": "最近一次儲存還沒有上傳。上傳或放棄修改後，Hatoba 會結束。",
     "sftp.edit.unsent.quitLockedTitle": "放棄修改並結束？",

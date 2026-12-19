@@ -77,9 +77,10 @@
   background: var(--fill);
 }
 
+/* The open conversation, marked as the sidebar marks the open session. */
 .rowCurrent,
 .rowCurrent:hover {
-  background: var(--rowsel);
+  background: var(--sel);
 }
 
 .rowMain {
@@ -110,7 +111,7 @@
   white-space: nowrap;
 }
 
-/* As the tab bar marks a tab whose conversation runs or waits for approval. */
+/* As the sidebar marks a session whose conversation runs or waits for approval. */
 .activity {
   display: inline-flex;
   flex: none;

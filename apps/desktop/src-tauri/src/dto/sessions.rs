@@ -133,8 +133,8 @@ pub struct AuthBanner {
     pub text: String,
 }
 
-/// An `ssh://auth-prompt` that is no longer waited for, because the request that asked it ended
-/// unanswered: its dialog closes.
+/// An `ssh://auth-prompt`, `ssh://hostkey-prompt` or `ssh://auth-banner` that is no longer waited
+/// for, because the request that asked it ended unanswered: its dialog closes.
 #[derive(Debug, Clone, Serialize, Type)]
 #[cfg_attr(feature = "desktop-host", derive(tauri_specta::Event))]
 #[cfg_attr(

@@ -4,8 +4,8 @@ import { translate, useT } from "@/i18n";
 import { api } from "@/ipc/api";
 import { useBackendEvent } from "@/ipc/useBackendEvent";
 import { useApp } from "./store";
-import { useOfferedUpdate, useUpdate } from "./update";
 import { hostCapabilities } from "@/lib/hostServices";
+import { offerInstall, useOfferedUpdate, useUpdate } from "./update";
 
 export function ClosePrompt() {
   const t = useT();
@@ -24,7 +24,7 @@ export function ClosePrompt() {
       const { prefs, setPrefs } = useApp.getState();
       await setPrefs({ ...prefs, close_action: action }).catch(() => {});
     }
-    await (action === "tray" ? api.window_hide_to_tray() : api.app_quit());
+    await (action === "tray" ? api.window_hide_to_tray() : api.app_quit()).catch(() => {});
   };
   return (
     <Dialog
@@ -77,13 +77,5 @@ export function useTrayMenu() {
   }, [locale, unlocked, version, installing]);
 
   // The backend has already brought the window back.
-  useBackendEvent("tray://update", () => {
-    const update = useUpdate.getState().result?.update;
-    if (useApp.getState().phase !== "unlocked" || !update) return;
-    useApp.getState().openSettings(true, "about");
-    // The settings window that just opened loads the same code.
-    void import("@/features/settings/AboutPane")
-      .then(({ confirmInstall }) => confirmInstall((key, params) => translate(locale, key, params), update))
-      .catch((e: unknown) => console.error("update confirmation failed", e));
-  });
+  useBackendEvent("tray://update", offerInstall);
 }

@@ -140,9 +140,12 @@ impl Grants {
             "save_text_file" => (Some("path"), true, false),
             "sftp_download" => (Some("localPath"), true, false),
             "sftp_upload" => (Some("localPath"), false, false),
-            "skill_import" | "skill_import_preview" | "hosts_import" | "hosts_import_preview" => {
-                (Some("path"), false, false)
-            }
+            "skill_import"
+            | "skill_import_preview"
+            | "hosts_import"
+            | "hosts_import_preview"
+            | "known_hosts_import"
+            | "known_hosts_import_preview" => (Some("path"), false, false),
             _ => (None, false, false),
         };
         let mut output = None;
@@ -341,6 +344,19 @@ mod tests {
         let file = File::create(&target).unwrap();
         let write = unsafe { grants.register(file.as_raw_fd(), "selected.txt", true) }.unwrap();
         drop(file);
+        for command in ["known_hosts_import_preview", "known_hosts_import"] {
+            for mut rejected in [
+                serde_json::json!({}),
+                serde_json::json!({"path": null}),
+                serde_json::json!({"path": input}),
+                serde_json::json!({"path": write}),
+            ] {
+                assert!(grants.prepare(command, &mut rejected).is_err());
+            }
+            let mut accepted = serde_json::json!({"path": read});
+            assert!(grants.prepare(command, &mut accepted).unwrap().is_none());
+            assert_eq!(accepted["path"], path);
+        }
         let output = grants.resolve(&write, true).unwrap();
         grants.write_text(&output, "中文 🌊\n").await.unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "中文 🌊\n");

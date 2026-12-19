@@ -1,13 +1,15 @@
-use crate::crypto::{self, Aad, Key32, unwrap_key};
+use zeroize::Zeroizing;
+
+use crate::crypto::{self, Aad, Key32, VaultCipher, unwrap_key};
 use crate::error::{Error, Result};
 use crate::model::{Item, SETTINGS_ID};
 use crate::store::{ItemRow, KeyMeta, StoreOps, StoreTx, meta};
 use crate::sync::SyncConfig;
 use crate::sync::backend::{RemoteItem, VaultMeta};
 use crate::sync::engine::remote_row;
-use crate::vault::{Vault, decode_envelope, decode_row, seal_item};
+use crate::vault::{Vault, decode_envelope, decode_envelope_with_cipher, seal_item};
 use crate::vault_items::ItemMap;
-use crate::vault_keys::seal_vault_check;
+use crate::vault_keys::{init_vault_meta, seal_vault_check};
 use crate::vault_local::SealedLocal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,42 +28,65 @@ pub(crate) struct RefreshSummary {
     pub touched_non_ai: bool,
 }
 
-/// Refreshes one item in `items` from `store`, updating `summary`.
-fn refresh_item(
-    store: &impl StoreOps,
-    key: &[u8; 32],
+/// One item written during a sync transaction, carried back so the post-commit refresh updates the
+/// in-memory item map without re-reading SQLite or re-decrypting items already decoded.
+pub(crate) enum SyncTouched {
+    Row {
+        id: String,
+        envelope: Option<String>,
+    },
+    Decoded {
+        id: String,
+        item: Box<Item>,
+    },
+}
+
+fn apply_touched(
+    cipher: &VaultCipher,
+    scratch: &mut Zeroizing<Vec<u8>>,
     items: &mut ItemMap,
-    id: &str,
+    touched: SyncTouched,
     summary: &mut RefreshSummary,
-) -> Result<()> {
-    match store.item_row(id)? {
-        Some(row) => match decode_row(key, &row) {
-            Ok(Some(item)) => {
+) {
+    match touched {
+        SyncTouched::Decoded { id, mut item } => {
+            item.strip_message_data();
+            let is_ai = item.is_ai_data();
+            let prev = items.insert(id, *item);
+            if !is_ai || prev.is_some_and(|p| !p.is_ai_data()) {
+                summary.touched_non_ai = true;
+            }
+        }
+        SyncTouched::Row {
+            id,
+            envelope: Some(env),
+        } => match decode_envelope_with_cipher(
+            cipher,
+            &id,
+            &env,
+            scratch,
+            Item::from_plaintext_stripped,
+        ) {
+            Ok(item) => {
                 let is_ai = item.is_ai_data();
-                let prev = items.insert(id.to_owned(), item);
+                let prev = items.insert(id, item);
                 if !is_ai || prev.is_some_and(|p| !p.is_ai_data()) {
                     summary.touched_non_ai = true;
                 }
             }
-            Ok(None) => {
-                if items.remove(id).is_some_and(|prev| !prev.is_ai_data()) {
-                    summary.touched_non_ai = true;
-                }
-            }
             Err(_) => {
-                tracing::warn!(item_id = id, "item could not be decrypted; skipping");
-                items.remove(id);
+                tracing::warn!(item_id = %id, "item could not be decrypted; skipping");
+                items.remove(&id);
                 summary.skipped += 1;
                 summary.touched_non_ai = true;
             }
         },
-        None => {
-            if items.remove(id).is_some_and(|prev| !prev.is_ai_data()) {
+        SyncTouched::Row { id, envelope: None } => {
+            if items.remove(&id).is_some_and(|prev| !prev.is_ai_data()) {
                 summary.touched_non_ai = true;
             }
         }
     }
-    Ok(())
 }
 
 pub(crate) struct SetupMaterial {
@@ -110,14 +135,38 @@ fn drop_stale_recovery_auth(tx: &impl StoreOps, recovery_vault_key: &str) -> Res
     Ok(())
 }
 
-fn write_remote_key_meta(tx: &impl StoreOps, remote: &VaultMeta) -> Result<()> {
+fn remote_key_meta(remote: &VaultMeta) -> KeyMeta {
     KeyMeta {
         kdf_salt: remote.kdf_salt.clone(),
         kdf_params: remote.kdf_params.clone(),
         protected_vault_key: remote.protected_vault_key.clone(),
         recovery_vault_key: remote.recovery_vault_key.clone(),
     }
-    .write(tx)
+}
+
+fn write_remote_key_meta(tx: &impl StoreOps, remote: &VaultMeta) -> Result<()> {
+    remote_key_meta(remote).write(tx)
+}
+
+/// `remote`'s key metadata, the newer of the two schema versions, and `check`, sealed with
+/// `remote`'s vault key.
+fn write_remote_vault_meta(tx: &impl StoreOps, remote: &VaultMeta, check: &str) -> Result<()> {
+    tx.set_meta(
+        meta::SCHEMA_VERSION,
+        &crate::store::SCHEMA_VERSION
+            .max(remote.schema_version)
+            .to_string(),
+    )?;
+    write_remote_key_meta(tx, remote)?;
+    tx.set_meta(meta::VAULT_CHECK, check)
+}
+
+/// Records `remote` as the one that the revisions and the pull cursor belong to from now on.
+fn write_remote_identity(tx: &impl StoreOps, remote: &VaultMeta) -> Result<()> {
+    match remote.created_at {
+        Some(at) => tx.set_meta(meta::SYNC_REMOTE_CREATED_AT, &at.to_string()),
+        None => tx.delete_meta(meta::SYNC_REMOTE_CREATED_AT),
+    }
 }
 
 impl Vault {
@@ -130,29 +179,49 @@ impl Vault {
         }
     }
 
-    /// Clearing also resets the pull cursor.
+    /// Clearing also resets the pull cursor, and keeps the revisions and which remote they came
+    /// from, for a join back into that remote. Either way the server is no longer known to be
+    /// self-hosted until it answers again.
     pub fn set_sync_config(&mut self, config: Option<&SyncConfig>) -> Result<()> {
         match config {
-            Some(c) => self
-                .store
-                .set_meta(meta::SYNC_BACKEND, &serde_json::to_string(c)?),
+            Some(c) => {
+                let json = serde_json::to_string(c)?;
+                self.store.transaction(|tx| {
+                    tx.set_meta(meta::SYNC_BACKEND, &json)?;
+                    tx.delete_meta(meta::SYNC_SELF_HOSTED)
+                })
+            }
             None => self.store.transaction(|tx| {
                 tx.delete_meta(meta::SYNC_BACKEND)?;
                 tx.delete_meta(meta::SYNC_CURSOR)?;
-                tx.delete_meta(meta::SYNC_LAST_AT)
+                tx.delete_meta(meta::SYNC_LAST_AT)?;
+                tx.delete_meta(meta::SYNC_SELF_HOSTED)
             }),
         }
     }
 
+    /// The sync server's `/v1/health` last said it is self-hosted. Kept so the app names it
+    /// correctly before it answers again, such as when it starts offline.
     #[must_use]
-    pub fn sync_cursor(&self) -> u64 {
-        let n = self
-            .store
-            .get_meta_i64(meta::SYNC_CURSOR)
+    pub fn sync_self_hosted(&self) -> bool {
+        self.store
+            .get_meta(meta::SYNC_SELF_HOSTED)
             .ok()
             .flatten()
-            .unwrap_or(0);
-        u64::try_from(n).unwrap_or(0)
+            .is_some_and(|v| v == "1")
+    }
+
+    pub fn set_sync_self_hosted(&mut self, self_hosted: bool) -> Result<()> {
+        if self_hosted {
+            self.store.set_meta(meta::SYNC_SELF_HOSTED, "1")
+        } else {
+            self.store.delete_meta(meta::SYNC_SELF_HOSTED)
+        }
+    }
+
+    pub fn sync_cursor(&self) -> Result<u64> {
+        let n = self.store.get_meta_i64(meta::SYNC_CURSOR)?.unwrap_or(0);
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     #[must_use]
@@ -160,9 +229,13 @@ impl Vault {
         self.store.get_meta_i64(meta::SYNC_LAST_AT).ok().flatten()
     }
 
+    pub fn try_pending_count(&self) -> Result<u64> {
+        self.store.dirty_count()
+    }
+
     #[must_use]
     pub fn pending_count(&self) -> u64 {
-        self.store.dirty_count().unwrap_or(0)
+        self.try_pending_count().unwrap_or(0)
     }
 
     pub fn local_meta(&self) -> Result<LocalMeta> {
@@ -191,7 +264,7 @@ impl Vault {
             auth_key: keys.auth_key,
             recovery_auth,
             vault_key,
-            device_id: self.device_id(),
+            device_id: self.device_id()?,
         })
     }
 
@@ -200,8 +273,17 @@ impl Vault {
         self.store.set_meta(meta::SYNC_LAST_AT, &now.to_string())
     }
 
+    #[cfg(test)]
     pub(crate) fn dirty_rows(&self) -> Result<Vec<ItemRow>> {
         self.store.dirty_rows()
+    }
+
+    pub(crate) fn dirty_ids(&self) -> Result<Vec<(String, bool)>> {
+        self.store.dirty_ids()
+    }
+
+    pub(crate) fn item_rows_by_ids(&self, ids: &[&str]) -> Result<Vec<ItemRow>> {
+        self.store.item_rows_by_ids(ids)
     }
 
     /// Whether any pending local change is an AI conversation, message part, or deletion that
@@ -229,14 +311,68 @@ impl Vault {
         })
     }
 
+    /// Whether syncing with `remote` can go on from this vault's revisions: it is the remote they
+    /// came from. A remote that does not say when it was set up never is.
+    fn resumes(&self, remote: &VaultMeta) -> Result<bool> {
+        let known = self.store.get_meta_i64(meta::SYNC_REMOTE_CREATED_AT)?;
+        Ok(remote.created_at.is_some() && remote.created_at == known)
+    }
+
+    pub(crate) fn knows_sync_remote(&self) -> Result<bool> {
+        Ok(self
+            .store
+            .get_meta_i64(meta::SYNC_REMOTE_CREATED_AT)?
+            .is_some())
+    }
+
+    /// Flow A, once `remote` is known to hold this vault. Unless the revisions and the cursor
+    /// came from it, they mean nothing to it: every item is queued again and the pull starts
+    /// over, which changes nothing for a vault that was just queued for a new remote.
+    pub(crate) fn start_syncing_with(&mut self, remote: &VaultMeta) -> Result<()> {
+        let resume = self.resumes(remote)?;
+        self.store.transaction(|tx| {
+            if !resume {
+                tx.mark_all_dirty_for_upload()?;
+                tx.delete_meta(meta::SYNC_CURSOR)?;
+            }
+            write_remote_identity(tx, remote)
+        })
+    }
+
+    /// For a vault that signs in again to the remote it is set up with. That remote refused the
+    /// session, so only the `created_at` kept from it shows that it is still the one the revisions
+    /// and the cursor came from. Otherwise, as with a server that was set up again at the same
+    /// address or a vault that kept none, every item is queued again and the pull starts over, as
+    /// a join gives it. A remote that does not say is taken to be the same one.
+    pub(crate) fn sign_in_to(&mut self, remote: &VaultMeta) -> Result<()> {
+        if remote.created_at.is_none() || self.resumes(remote)? {
+            return Ok(());
+        }
+        self.store.transaction(|tx| {
+            tx.mark_all_dirty_for_upload()?;
+            tx.delete_meta(meta::SYNC_CURSOR)?;
+            write_remote_identity(tx, remote)
+        })
+    }
+
+    /// Records `remote`, which answered over the connection this vault's rounds use, as the one
+    /// its revisions came from, for a vault that kept none.
+    pub(crate) fn learn_sync_remote(&mut self, remote: &VaultMeta) -> Result<()> {
+        if remote.created_at.is_none() || self.knows_sync_remote()? {
+            return Ok(());
+        }
+        self.store
+            .transaction(|tx| write_remote_identity(tx, remote))
+    }
+
     /// Runs `f` inside one store transaction with the vault key and current clock reading, then
-    /// refreshes every item id returned by `f` in the decrypted item map after commit.
+    /// updates every touched item in the decrypted item map after commit.
     ///
     /// Tombstoned or missing rows leave the map; rows that fail to decrypt are logged (id only),
     /// removed from the map and counted in the returned `skipped` count.
     pub(crate) fn sync_transaction<T>(
         &mut self,
-        f: impl FnOnce(&StoreTx<'_>, &[u8; 32], i64) -> Result<(Vec<String>, T)>,
+        f: impl FnOnce(&StoreTx<'_>, &[u8; 32], i64) -> Result<(Vec<SyncTouched>, T)>,
     ) -> Result<(RefreshSummary, T)> {
         let now = self.clock.now_ms();
         let Self {
@@ -246,8 +382,18 @@ impl Vault {
         let key = &unlocked.vault_key;
         let (touched, out) = store.transaction(|tx| f(tx, key, now))?;
         let mut summary = RefreshSummary::default();
-        for id in &touched {
-            refresh_item(store, key, &mut unlocked.items, id, &mut summary)?;
+        if !touched.is_empty() {
+            let cipher = VaultCipher::new(key);
+            let mut scratch = Zeroizing::new(Vec::new());
+            for item in touched {
+                apply_touched(
+                    &cipher,
+                    &mut scratch,
+                    &mut unlocked.items,
+                    item,
+                    &mut summary,
+                );
+            }
         }
         Ok((summary, out))
     }
@@ -282,20 +428,15 @@ impl Vault {
         config: Option<&SyncConfig>,
         cloud_settings: Option<&RemoteItem>,
     ) -> Result<()> {
-        if self.is_initialized() {
+        if self.is_initialized()? {
             return Err(Error::VaultAlreadyInitialized);
         }
         let check = seal_vault_check(&vault_key)?;
         let config = config.map(serde_json::to_string).transpose()?;
+        let key_meta = remote_key_meta(remote);
+        let schema_version = crate::store::SCHEMA_VERSION.max(remote.schema_version);
         self.store.transaction(|tx| {
-            tx.set_meta(
-                meta::SCHEMA_VERSION,
-                &crate::store::SCHEMA_VERSION
-                    .max(remote.schema_version)
-                    .to_string(),
-            )?;
-            write_remote_key_meta(tx, remote)?;
-            tx.set_meta(meta::VAULT_CHECK, &check)?;
+            init_vault_meta(tx, schema_version, &key_meta, &check)?;
             tx.set_meta(meta::DEVICE_ID, device_id)?;
             if let Some(config) = &config {
                 tx.set_meta(meta::SYNC_BACKEND, config)?;
@@ -303,6 +444,7 @@ impl Vault {
             if let Some(remote) = cloud_settings {
                 tx.upsert_item_row(&remote_row(remote))?;
             }
+            write_remote_identity(tx, remote)?;
             tx.delete_meta(meta::SYNC_CURSOR)
         })?;
         self.finish_unlock(vault_key)
@@ -320,15 +462,22 @@ impl Vault {
     /// unwrapped key the caller authenticated for. The local master password becomes the
     /// remote's, `config` is recorded, and the pull starts over, all in one transaction.
     ///
-    /// When the remote is this same vault (a device that synced before), every item is queued
-    /// again so the next round reconciles both sides. Otherwise each live item is sealed under
-    /// the remote vault key and queued as new, except the settings: `cloud_settings`, the
-    /// remote's settings item as read just before, replaces the local one. When the remote has
-    /// none that its key opens (none yet, or a damaged one), the local one is queued dated at the
-    /// epoch, older than any settings of the remote's own devices, which therefore replace it
-    /// whenever they arrive (an edit made here after the join is dated as usual). Tombstones,
-    /// items that cannot be decrypted, and the conflict log are dropped, every [`SealedLocal`],
-    /// file snapshot and command history is sealed again, and the PIN unlock is turned off.
+    /// When the remote is this same vault and the one this device last synced with
+    /// ([`Vault::resumes`]), the items keep their revisions, so the next round treats each side's
+    /// changes as it would for a device that had stayed connected. When it holds this same vault
+    /// but is another remote, or may be, every item is queued again so the next round reconciles
+    /// both sides, and one that held no unpushed edit is queued as a copy, which a deletion in
+    /// the remote removes (§6.4).
+    ///
+    /// Otherwise each live item is sealed under the remote vault key and queued as new, except
+    /// the settings: `cloud_settings`, the remote's settings item as read just before, replaces
+    /// the local one. When the remote has none that its key opens (none yet, or a damaged one),
+    /// the local one is queued dated at the epoch, older than any settings of the remote's own
+    /// devices, which therefore replace it whenever they arrive (an edit made here after the join
+    /// is dated as usual). Tombstones, items that cannot be decrypted, and the conflict log are
+    /// dropped, every [`SealedLocal`], file snapshot and command history is sealed again, and the
+    /// PIN unlock is turned off.
+    ///
     /// Returns whether the vault key changed, so the caller can drop what still holds the old one
     /// (biometric unlock, the PIN's copy in the OS credential store).
     ///
@@ -343,6 +492,7 @@ impl Vault {
     ) -> Result<bool> {
         let old = self.vault_key_copy()?;
         let rekey = !self.verify_vault_key(&vault_key)?;
+        let resume = !rekey && self.resumes(remote)?;
         let config = serde_json::to_string(config)?;
         let mut local = Vec::new();
         if rekey {
@@ -400,21 +550,15 @@ impl Vault {
                         None => tx.delete_meta(key)?,
                     }
                 }
-            } else {
+            } else if !resume {
                 tx.mark_all_dirty_for_upload()?;
             }
             drop_stale_recovery_auth(tx, &remote.recovery_vault_key)?;
-            tx.set_meta(
-                meta::SCHEMA_VERSION,
-                &crate::store::SCHEMA_VERSION
-                    .max(remote.schema_version)
-                    .to_string(),
-            )?;
-            write_remote_key_meta(tx, remote)?;
-            tx.set_meta(meta::VAULT_CHECK, &check)?;
+            write_remote_vault_meta(tx, remote, &check)?;
             tx.delete_meta(meta::UNLOCK_FAILURES)?;
             tx.delete_meta(meta::UNLOCK_LAST_FAILURE_AT)?;
             tx.set_meta(meta::SYNC_BACKEND, &config)?;
+            write_remote_identity(tx, remote)?;
             tx.delete_meta(meta::SYNC_CURSOR)?;
             tx.delete_meta(meta::SYNC_LAST_AT)
         })?;
@@ -450,10 +594,27 @@ mod tests {
         vault.set_sync_config(Some(&cfg)).unwrap();
         vault.store.set_meta(meta::SYNC_CURSOR, "42").unwrap();
         assert_eq!(vault.sync_config().unwrap(), Some(cfg));
-        assert_eq!(vault.sync_cursor(), 42);
+        assert_eq!(vault.sync_cursor().unwrap(), 42);
         vault.set_sync_config(None).unwrap();
         assert_eq!(vault.sync_config().unwrap(), None);
-        assert_eq!(vault.sync_cursor(), 0);
+        assert_eq!(vault.sync_cursor().unwrap(), 0);
+    }
+
+    #[test]
+    fn self_hosted_is_forgotten_with_the_sync_config() {
+        let (mut vault, _clock) = unlocked_vault();
+        let cfg = SyncConfig::Worker {
+            url: "https://sync.example.com".into(),
+            deployment: None,
+        };
+        vault.set_sync_config(Some(&cfg)).unwrap();
+        vault.set_sync_self_hosted(true).unwrap();
+        assert!(vault.sync_self_hosted());
+        vault.set_sync_config(Some(&cfg)).unwrap();
+        assert!(!vault.sync_self_hosted());
+        vault.set_sync_self_hosted(true).unwrap();
+        vault.set_sync_config(None).unwrap();
+        assert!(!vault.sync_self_hosted());
     }
 
     #[test]
@@ -469,7 +630,7 @@ mod tests {
         assert!(!vault.dirty_rows().unwrap().iter().any(|r| r.id == host_id));
 
         vault.queue_all_for_upload().unwrap();
-        assert_eq!(vault.sync_cursor(), 0);
+        assert_eq!(vault.sync_cursor().unwrap(), 0);
         let queued = vault
             .dirty_rows()
             .unwrap()
@@ -510,7 +671,7 @@ mod tests {
         let (summary, seen_now) = vault
             .sync_transaction(|tx, key, now| {
                 let renamed = seal_item(key, &kept_id, &host_item("renamed"))?.to_json();
-                tx.upsert_item_row(&ItemRow::live(kept_id.clone(), renamed, 4, now))?;
+                tx.upsert_item_row(&ItemRow::live(kept_id.clone(), renamed.clone(), 4, now))?;
                 tx.upsert_item_row(&ItemRow::tombstone(gone_id.clone(), 2, now))?;
                 let msg = Item::AiMessage(AiMessage {
                     conversation_id: "c1".into(),
@@ -521,14 +682,26 @@ mod tests {
                     updated_at: now,
                 });
                 let msg_env = seal_item(key, &msg_id, &msg)?.to_json();
-                tx.upsert_item_row(&ItemRow::live(msg_id.clone(), msg_env, 1, now))?;
+                tx.upsert_item_row(&ItemRow::live(msg_id.clone(), msg_env.clone(), 1, now))?;
                 tx.upsert_item_row(&ItemRow::live(bad_id.clone(), "not-json".into(), 1, now))?;
                 Ok((
                     vec![
-                        kept_id.clone(),
-                        gone_id.clone(),
-                        msg_id.clone(),
-                        bad_id.clone(),
+                        SyncTouched::Row {
+                            id: kept_id.clone(),
+                            envelope: Some(renamed),
+                        },
+                        SyncTouched::Row {
+                            id: gone_id.clone(),
+                            envelope: None,
+                        },
+                        SyncTouched::Row {
+                            id: msg_id.clone(),
+                            envelope: Some(msg_env),
+                        },
+                        SyncTouched::Row {
+                            id: bad_id.clone(),
+                            envelope: Some("not-json".into()),
+                        },
                     ],
                     now,
                 ))

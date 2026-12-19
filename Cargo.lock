@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-ai"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2372,6 +2372,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "futures",
+ "hatoba-core",
  "hatoba-net",
  "htmd",
  "html5ever 0.40.1",
@@ -2401,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-assistant"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "futures",
@@ -2425,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-cli"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "dirs 7.0.0",
  "serde",
@@ -2435,14 +2436,13 @@ dependencies = [
 
 [[package]]
 name = "hatoba-core"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "aes-gcm",
  "argon2",
  "async-trait",
  "base64 0.22.1",
  "flate2",
- "futures",
  "getrandom 0.4.3",
  "hatoba-net",
  "hkdf 0.13.0",
@@ -2457,6 +2457,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "uuid",
  "wiremock",
  "zeroize",
@@ -2464,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-desktop"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2526,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-ipc"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "hatoba-ai",
  "hatoba-core",
@@ -2539,11 +2540,12 @@ dependencies = [
 
 [[package]]
 name = "hatoba-local"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
  "dirs 7.0.0",
+ "hatoba-ai",
  "hatoba-ssh",
  "libc",
  "portable-pty",
@@ -2562,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-net"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "reqwest",
  "rustls-native-certs",
@@ -2570,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-ohos"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -2591,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-runtime"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2630,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-ssh"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "aes 0.9.3",
  "async-trait",
@@ -2638,11 +2640,13 @@ dependencies = [
  "bytes",
  "cbc 0.2.1",
  "futures",
+ "hmac 0.13.0",
  "md5",
  "russh",
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
@@ -2654,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "hatoba-telnet"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "thiserror 2.0.21",

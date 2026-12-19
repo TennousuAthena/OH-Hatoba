@@ -6,7 +6,7 @@
 export const en = {
   meta: {
     description:
-      "Open-source desktop SSH client with an AI assistant and end-to-end encrypted sync through your own Cloudflare account",
+      "Open-source desktop SSH client with an AI assistant and end-to-end encrypted sync through your own Cloudflare account or server",
     tagline: "Open-source SSH client with AI and encrypted sync",
     downloadTitle: "Download Hatoba",
     downloadLead: (version: string) => `Download Hatoba ${version} for Windows, Linux, and macOS.`,
@@ -48,14 +48,14 @@ export const en = {
     alt: "The approval card for a command the assistant wants to run",
   },
   sync: {
-    title: "Sync through your own Cloudflare account",
-    body: "Hatoba deploys a Worker and a D1 database to your Cloudflare account, then keeps your hosts, keys, and AI conversations in sync between your devices. The free plan usually covers personal use.",
+    title: "Sync through your own Cloudflare account or server",
+    body: "Hatoba deploys a Worker and a D1 database to your Cloudflare account, then keeps your hosts, keys, and AI conversations in sync between your devices. The free plan usually covers personal use. Or run the same sync server on your own machine with Docker.",
     points: [
-      "End-to-end encrypted: data is encrypted on your device before it leaves, so the Worker and the database hold only ciphertext.",
-      "No Hatoba server: sync runs entirely in your account.",
+      "End-to-end encrypted: data is encrypted on your device before it leaves, so the sync server and its database hold only ciphertext.",
+      "No Hatoba server: sync runs entirely in your own Cloudflare account or on your own server.",
       "Optional: everything works offline without it.",
     ],
-    alt: "The Cloud Sync page with the connection, the devices, and the encryption notice",
+    alt: "The sync Worker deployed to a Cloudflare account, with every step checked off",
   },
   essentials: {
     title: "Everything you need from an SSH client",
@@ -70,7 +70,7 @@ export const en = {
       },
       {
         term: "Terminal",
-        text: "Tabs, truecolor, CJK input methods, search, clickable links, and a confirmation before a multi-line paste.",
+        text: "A session list in the sidebar, truecolor, CJK input methods, search, clickable links, and a confirmation before a multi-line paste.",
       },
       {
         term: "SFTP",
@@ -126,6 +126,10 @@ export const en = {
     } as Record<string, string>,
     size: (megabytes: string) => `${megabytes} MB`,
     install: "Install",
+    store: "Microsoft Store",
+    storeBody: "Or install it from the Microsoft Store. Hatoba then updates itself, as with the installer.",
+    /** The text on Microsoft's badge in this language. */
+    storeBadge: "Download from the Microsoft Store",
     packageManager: "Package manager",
     /** Inline Markdown by the ids of PACKAGE_MANAGERS in consts.ts, each followed by its commands. */
     packages: {

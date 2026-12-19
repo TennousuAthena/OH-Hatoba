@@ -22,6 +22,8 @@ pub mod dto;
 pub mod host_chain;
 #[path = "../../../apps/desktop/src-tauri/src/prefs.rs"]
 pub mod prefs;
+#[path = "../../../apps/desktop/src-tauri/src/sign_in_page.rs"]
+pub mod sign_in_page;
 #[path = "../../../apps/desktop/src-tauri/src/terminal.rs"]
 pub mod terminal;
 

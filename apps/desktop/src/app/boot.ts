@@ -65,7 +65,8 @@ export async function boot() {
     if (info.platform === "harmonyos") console.info("OH-Hatoba application boot completed");
   } catch (e) {
     console.error("boot failed", e);
-    applyPrefs(DEFAULT_PREFS);
+    // The store has the prefs read before the failure, or the defaults when their own read failed.
+    applyPrefs(useApp.getState().prefs);
     useApp.setState({ phase: "locked" });
   }
 }

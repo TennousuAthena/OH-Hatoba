@@ -21,11 +21,7 @@ pub const CLOUDFLARE_API_BASE: &str = "https://api.cloudflare.com/client/v4";
 
 const MAX_LIST_PAGES: usize = 20;
 
-pub(crate) fn is_identifier(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
+pub(crate) use crate::vault::valid_id as is_identifier;
 
 pub(crate) enum CfBody {
     Empty,
@@ -101,6 +97,11 @@ impl CfClient {
 
     pub(crate) fn forget(&self) {
         *self.token.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn set_token(&self, token: &str) {
+        *self.token.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(Zeroizing::new(token.trim().to_owned()));
     }
 
     /// Returns `Value::Null` when an endpoint returns no result object.

@@ -18,6 +18,7 @@ export const commands = {
 	windowFloating: () => __TAURI_INVOKE<boolean>("window_floating"),
 	windowHideToTray: () => __TAURI_INVOKE<void>("window_hide_to_tray"),
 	appQuit: () => __TAURI_INVOKE<void>("app_quit"),
+	appMenuSet: (menu: AppMenuInput) => __TAURI_INVOKE<void>("app_menu_set", { menu }),
 	traySetMenu: (menu: TrayMenuInput) => __TAURI_INVOKE<void>("tray_set_menu", { menu }),
 	/**  The WebView sends one only while the window is not focused. */
 	notificationShow: (notification: NotificationInput) => __TAURI_INVOKE<void>("notification_show", { notification }),
@@ -136,6 +137,16 @@ export const commands = {
 	keyPublic: (id: string) => __TAURI_INVOKE<string>("key_public", { id }),
 	/**  The key travels on stdin, so nothing from it is interpreted by the remote shell. */
 	keyDeploy: (keyId: string, hostId: string) => __TAURI_INVOKE<null>("key_deploy", { keyId, hostId }),
+	knownHostsList: () => __TAURI_INVOKE<KnownHostView[]>("known_hosts_list"),
+	/**  Forgets every key saved for the address and port, as `ssh-keygen -R` does. */
+	knownHostDelete: (host: string, port: number) => __TAURI_INVOKE<null>("known_host_delete", { host, port }),
+	/**  Reads `path`, or `~/.ssh/known_hosts` when it is `None`. */
+	knownHostsImportPreview: (path: string | null) => __TAURI_INVOKE<KnownHostsImportPreview>("known_hosts_import_preview", { path }),
+	/**
+	 *  Reads the file again, and imports the keys among `ids` that its preview offered. Returns how
+	 *  many it imported.
+	 */
+	knownHostsImport: (path: string | null, ids: string[]) => __TAURI_INVOKE<number>("known_hosts_import", { path, ids }),
 	sshConnect: (hostId: string, options: ConnectOptions, channel: Channel<TermFrame>) => __TAURI_INVOKE<string>("ssh_connect", { hostId, options, channel }),
 	/**
 	 *  Authentication is the ssh-agent, then the server's keyboard-interactive prompts or a password
@@ -264,6 +275,18 @@ export const commands = {
 	 *  handle.
 	 */
 	deployStart: (apiToken: string, accountId: string | null) => __TAURI_INVOKE<DeployStart>("deploy_start", { apiToken, accountId }),
+	/**
+	 *  Starts a deployment that acts as the user who signs in to Cloudflare in the browser. Ends
+	 *  early when `deploy_sign_in_cancel` cancels it or the vault locks. `link` gets the sign-in's
+	 *  address once its page is ready.
+	 */
+	deploySignIn: (page: SignInPageInput, link: Channel<SignInLink>) => __TAURI_INVOKE<DeployStart>("deploy_sign_in", { page, link }),
+	/**
+	 *  Signs in again for a deployment whose sign-in Cloudflare no longer accepts, so its next step
+	 *  continues where it stopped.
+	 */
+	deploySignInAgain: (handle: string, page: SignInPageInput, link: Channel<SignInLink>) => __TAURI_INVOKE<null>("deploy_sign_in_again", { handle, page, link }),
+	deploySignInCancel: () => __TAURI_INVOKE<void>("deploy_sign_in_cancel"),
 	deployInspect: (handle: string, target: DeployTarget) => __TAURI_INVOKE<DeployPlan>("deploy_inspect", { handle, target }),
 	/**  Run it again after a failure to continue the deployment. */
 	deployRun: (handle: string, target: DeployTarget, progress: Channel<DeployProgress>) => __TAURI_INVOKE<DeployOutcome>("deploy_run", { handle, target, progress }),
@@ -289,6 +312,9 @@ export const commands = {
 	/**  Readable while locked: the unlock screen needs the language. */
 	prefsGet: () => __TAURI_INVOKE<LocalPrefs>("prefs_get"),
 	prefsSave: (prefs: LocalPrefs) => __TAURI_INVOKE<null>("prefs_save", { prefs }),
+	/**  Whether Hatoba is registered to launch at login with the operating system. */
+	autostartGet: () => __TAURI_INVOKE<boolean>("autostart_get"),
+	autostartSet: (enabled: boolean) => __TAURI_INVOKE<boolean>("autostart_set", { enabled }),
 	/**  The first read records when this device started waiting. */
 	starPromptGet: () => __TAURI_INVOKE<StarPrompt>("star_prompt_get"),
 	starPromptDone: () => __TAURI_INVOKE<null>("star_prompt_done"),
@@ -310,9 +336,9 @@ export const commands = {
 	aiProviderTest: (input: AiProviderInput) => __TAURI_INVOKE<AiTestResult>("ai_provider_test", { input }),
 	/**
 	 *  Waits until the browser comes back (at most 15 minutes), `ai_chatgpt_sign_in_cancel` cancels it,
-	 *  or the vault locks.
+	 *  or the vault locks. `link` gets the sign-in's address once its page is ready.
 	 */
-	aiChatgptSignIn: (providerId: string | null) => __TAURI_INVOKE<AiChatgptSignIn>("ai_chatgpt_sign_in", { providerId }),
+	aiChatgptSignIn: (providerId: string | null, page: SignInPageInput, link: Channel<SignInLink>) => __TAURI_INVOKE<AiChatgptSignIn>("ai_chatgpt_sign_in", { providerId, page, link }),
 	aiChatgptSignInCancel: () => __TAURI_INVOKE<void>("ai_chatgpt_sign_in_cancel"),
 	/**
 	 *  Returns whether OpenAI confirmed the revocation; the session is gone from this device either
@@ -462,6 +488,7 @@ export const commands = {
 /** Events */
 export const events = {
 	aiMcpStatus: makeEvent<McpServerStatus>("ai://mcp-status"),
+	appMenuAction: makeEvent<AppMenuEvent>("app-menu://action"),
 	appLaunch: makeEvent<LaunchEvent>("app://launch"),
 	appNotificationClick: makeEvent<NotificationTarget>("app://notification-click"),
 	cliActivity: makeEvent<CliActivityEvent>("cli://activity"),
@@ -1126,7 +1153,10 @@ export type AppError = {
 	ssh_kind: SshErrorKind | null,
 	/**  `key_parse`: why the private key could not be read. */
 	key_kind: KeyParseErrorKind | null,
-	/**  `cloudflare_permission`: the permission the API token lacks. */
+	/**
+	 *  `cloudflare_permission`: the permission the API token lacks. `cloudflare_access`: what the
+	 *  signed-in user cannot change.
+	 */
 	permission: CloudflarePermission | null,
 	/**  `cloudflare`: Cloudflare's numeric error code, when it sent one. */
 	cf_code: number | null,
@@ -1148,6 +1178,36 @@ export type AppInfo = {
 	/**  The zoom already applied to the main window, so startup does not apply it a second time. */
 	zoom: ZoomView | null,
 };
+
+export type AppMenuAction = "about" | "check_updates" | "update" | "settings" | "lock" | "new_tab" | "new_local" | "close_tab" | "close_window" | "sidebar" | "ai_panel" | "zoom_in" | "zoom_out" | "zoom_reset" | "back" | "forward" | "next_tab" | "prev_tab" | "report";
+
+export type AppMenuEntry = 
+/**  One of Hatoba's own, which the frontend carries out on an [`AppMenuEvent`]. */
+{ kind: "action"; action: AppMenuAction; label: string; enabled: boolean } | 
+/**  One that macOS carries out itself, with its own shortcut. */
+{ kind: "standard"; item: StandardMenuItem; label: string } | { kind: "separator" };
+
+/**  An item of Hatoba's own was chosen from the menu bar. */
+export type AppMenuEvent = {
+	action: AppMenuAction,
+};
+
+/**
+ *  The menu bar on macOS, in the interface's language. Windows and Linux show Hatoba's own items in
+ *  the title row's menu instead, so nothing reads it there.
+ */
+export type AppMenuInput = {
+	submenus: AppSubmenu[],
+};
+
+export type AppSubmenu = {
+	title: string,
+	/**  macOS adds its own items to these two, such as the open windows and the search field. */
+	role: AppSubmenuRole | null,
+	entries: AppMenuEntry[],
+};
+
+export type AppSubmenuRole = "window" | "help";
 
 export type Appearance = "system" | "light" | "dark";
 
@@ -1193,8 +1253,8 @@ export type AuthPrompt = {
 };
 
 /**
- *  An `ssh://auth-prompt` that is no longer waited for, because the request that asked it ended
- *  unanswered: its dialog closes.
+ *  An `ssh://auth-prompt`, `ssh://hostkey-prompt` or `ssh://auth-banner` that is no longer waited
+ *  for, because the request that asked it ended unanswered: its dialog closes.
  */
 export type AuthPromptClosed = {
 	request_id: string,
@@ -1423,12 +1483,15 @@ export type DeployProgress = {
 	status: DeployStepStatus,
 };
 
-/**  Step 1 passed. Later calls name the deployment by `handle`; the API token stays in Rust. */
+/**  Step 1 passed. Later calls name the deployment by `handle`; its token stays in Rust. */
 export type DeployStart = {
 	handle: string,
 	/**  The token belongs to the account given with it rather than to a user. */
 	account_owned: boolean,
-	/**  The accounts a user token reaches; empty when the user has to enter the account ID. */
+	/**
+	 *  The accounts a user token or a sign-in reaches; empty when the user has to enter the
+	 *  account ID.
+	 */
 	accounts: CloudflareAccount[],
 	/**  The default Worker and database names. */
 	worker_name: string,
@@ -1505,7 +1568,13 @@ export type ErrorCode = "locked" | "not_initialized" | "already_initialized" | "
 /**  The API token lacks the permission in `permission`. */
 "cloudflare_permission" | 
 /**  Any other Cloudflare API failure; `cf_code` has Cloudflare's code when it sent one. */
-"cloudflare" | "subdomain_required" | "subdomain_unavailable" | "worker_name_taken" | 
+"cloudflare" | 
+/**  A sign-in to Cloudflare did not finish. */
+"cloudflare_sign_in" | 
+/**  Cloudflare no longer accepts the sign-in of the deployment. */
+"cloudflare_signed_out" | 
+/**  The signed-in user cannot change what `permission` names in the account. */
+"cloudflare_access" | "subdomain_required" | "subdomain_unavailable" | "worker_name_taken" | 
 /**  An upgrade found no Hatoba Worker with a vault under the name. */
 "worker_not_found" | 
 /**  An upgrade found a Worker newer than the one this build deploys. */
@@ -1520,7 +1589,9 @@ export type ErrorCode = "locked" | "not_initialized" | "already_initialized" | "
 /**  A downloaded update does not carry a valid signature from the release key. */
 "update_signature" | 
 /**  No editor opened the copy of a remote file. */
-"editor" | "cancelled" | "io" | "internal";
+"editor" | 
+/**  macOS System Settings (Login Items) blocked Hatoba's launch-at-login agent. */
+"login_item_blocked" | "cancelled" | "io" | "internal";
 
 /**
  *  A forward that failed to start on its host's connection, until it starts or stops: a port in
@@ -1820,6 +1891,58 @@ export type KeyView = {
 	used_by: string[],
 };
 
+/**  A host key found in an OpenSSH `known_hosts` file. */
+export type KnownHostCandidate = {
+	id: string,
+	/**
+	 *  As the file names it, or as the saved host does when the file hashes the name or matches
+	 *  it with a pattern.
+	 */
+	host: string,
+	port: number,
+	key_type: string,
+	fingerprint: string,
+	status: KnownHostImportStatus,
+};
+
+export type KnownHostImportStatus = "new" | 
+/**  This key is already trusted for the address and port. */
+"trusted" | 
+/**  Another key of the type is trusted for the address and port, and the import keeps it. */
+"differs";
+
+export type KnownHostKeyView = {
+	key_type: string,
+	/**  The OpenSSH public key line. */
+	public_key: string,
+	fingerprint: string,
+	trusted_at: number,
+};
+
+/**  The host keys trusted for one address and port. */
+export type KnownHostView = {
+	/**  The address as typed, never the resolved IP, as the host key check looks it up. */
+	host: string,
+	port: number,
+	/**  One per key type, the first trusted first. */
+	keys: KnownHostKeyView[],
+	/**  IDs of the saved SSH hosts at this address and port. */
+	used_by: string[],
+};
+
+export type KnownHostsImportPreview = {
+	/**  The file read. */
+	location: string,
+	candidates: KnownHostCandidate[],
+	/**  Hashed names that match no saved host. */
+	hashed: number,
+	/**
+	 *  Other names and lines left out: patterns that match no saved host, certificate
+	 *  authorities, revoked keys, key types Hatoba never checks, and lines that don't parse.
+	 */
+	skipped: number,
+};
+
 export type Language = "system" | "zh-CN" | "zh-TW" | "en" | "ja";
 
 /**  A second launch handed its arguments to this window; `launch_take` returns them. */
@@ -1835,6 +1958,11 @@ export type LocalPrefs = {
 	language: Language,
 	appearance: Appearance,
 	density: Density,
+	/**
+	 *  Movement and resizing in the interface stop; fades stay. `System` follows the system's
+	 *  own setting.
+	 */
+	reduce_motion: ReduceMotion,
 	/**
 	 *  The interface zoom in percent, one of [`crate::platform::window::ZOOM_STEPS`]. Kept per
 	 *  device, since the right size depends on the screen.
@@ -1859,6 +1987,9 @@ export type LocalPrefs = {
 	ai_panel_open: boolean,
 	/**  The AI panel's width in CSS pixels. */
 	ai_panel_width: number,
+	/**  The sidebar's width in CSS pixels, kept while it is collapsed. */
+	sidebar_width: number,
+	sidebar_collapsed: boolean,
 	/**  The proxy that hosts set to the device default connect through, on this device. */
 	default_proxy_id: string | null,
 	/**
@@ -1898,6 +2029,8 @@ export type LocalPrefs = {
 	local_shell: string | null,
 	/**  The app the system opens each kind of file with while `None`. */
 	sftp_editor: string | null,
+	/**  The SFTP panel's width in CSS pixels. */
+	sftp_panel_width: number,
 };
 
 export type LocalShellKind = "unix" | 
@@ -2142,6 +2275,8 @@ export type QuickTarget = {
 	username: string,
 };
 
+export type ReduceMotion = "system" | "on" | "off";
+
 /**  `edit` is `None` once editing has ended and the copy is gone. */
 export type RemoteEditEvent = {
 	edit_id: string,
@@ -2292,6 +2427,34 @@ export type SettingsView = {
 	terminal: TerminalSettings,
 };
 
+/**  Sent once a sign-in's page is ready, so the user can open it in another browser. */
+export type SignInLink = {
+	url: string,
+	/**  Whether the default browser opened it. */
+	browser_opened: boolean,
+};
+
+/**
+ *  What the browser shows when a sign-in in it comes back to Hatoba, in the app's language. In
+ *  each text, a zero-width space marks where a line may break inside CJK text.
+ */
+export type SignInPageInput = {
+	/**  The app's language, as `<html lang>` takes it. */
+	lang: string,
+	dark: boolean,
+	/**  Shown as the code arrives, before Hatoba exchanges it, so it holds however that ends. */
+	finishing: SignInPageText,
+	cancelled: SignInPageText,
+	out_of_date: SignInPageText,
+	/**  The service came back without a code. */
+	failed: SignInPageText,
+};
+
+export type SignInPageText = {
+	title: string,
+	text: string,
+};
+
 export type SkillDetail = {
 	skill: SkillView,
 	/**  `SKILL.md` without its frontmatter. */
@@ -2357,6 +2520,8 @@ export type SshErrorKind = "dns" | "refused" | "timeout" | "unreachable" | "auth
 /**  The host or the device default names a proxy that was deleted. */
 "proxy_missing" | "other";
 
+export type StandardMenuItem = "services" | "hide" | "hide_others" | "show_all" | "quit" | "undo" | "redo" | "cut" | "copy" | "paste" | "select_all" | "fullscreen" | "minimize" | "maximize";
+
 /**  Device-local state of the home tab's GitHub star prompt, never synced. */
 export type StarPrompt = {
 	/**  When this device first read the state, Unix ms. The prompt waits a day from then. */
@@ -2407,6 +2572,11 @@ export type SyncStatus = {
 	 *  the Worker has answered.
 	 */
 	worker: WorkerStatus | null,
+	/**
+	 *  Worker mode with a self-hosted server, as its `/v1/health` last said: the app cannot deploy
+	 *  an update to it.
+	 */
+	self_hosted: boolean,
 	/**
 	 *  The items the last sync round could not upload because they are larger than sync accepts
 	 *  (§6.2). Empty while locked and until a round of this connection has finished.

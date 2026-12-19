@@ -335,12 +335,13 @@ async fn http_checks() -> Vec<(String, bool)> {
     .await
     .is_ok_and(|r| r.is_ok_and(|models| models.iter().any(|m| m.id == "generated-fixture")));
     let model = ModelSpec::new("generated-fixture");
-    let request = ChatRequest {
+    let request: ChatRequest<'_> = ChatRequest {
         provider_id: "fixture",
         model: &model,
         system: "Generated diagnostic data only",
         tools: &[],
         entries: &[],
+        raw_from: 0,
         effort: None,
     };
     let mut received = String::new();

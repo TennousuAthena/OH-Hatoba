@@ -14,6 +14,7 @@ import {
   StatusTile,
   Switch,
   TextField,
+  WordBreaks,
   confirm,
   isImeEvent,
   toast,
@@ -24,8 +25,9 @@ import { formatRelative, useT } from "@/i18n";
 import { api } from "@/ipc/api";
 import type { DeviceView, SyncStatus, TooLargeItem, WorkerUpdate } from "@/ipc/types";
 import { cx } from "@/lib/cx";
-import { ChangePasswordDialog, NewRecoveryDialog, VerifyPasswordDialog } from "@/features/settings/dialogs";
-import { DEPLOY_GUIDE_URL, openExternal } from "@/lib/external";
+import { VaultSecretDialogs } from "@/features/settings/dialogs";
+import { DEPLOY_GUIDE_URL, SELF_HOST_UPDATE_URL, openExternal } from "@/lib/external";
+import { usePasswordForm } from "@/lib/passwordForm";
 import { countsLine, deviceIcon, isStale, refreshSyncStatus, type T } from "./syncUtils";
 import { UpgradeDialog } from "./UpgradeDialog";
 import s from "./Sync.module.css";
@@ -61,7 +63,13 @@ function present(t: T, st: SyncStatus) {
     return {
       icon: "cloud-warning",
       color: "var(--orange)",
-      title: t(st.worker?.update?.kind === "app_required" ? "sync.footer.appUpdate" : "sync.footer.workerUpdate"),
+      title: t(
+        st.worker?.update?.kind === "app_required"
+          ? "sync.footer.appUpdate"
+          : st.self_hosted
+            ? "sync.footer.serverUpdate"
+            : "sync.footer.workerUpdate",
+      ),
       sub: st.pending > 0 ? t("sync.footer.paused_sub", { n: st.pending }) : t("sync.footer.paused_sub_none"),
     };
   const last = st.last_synced_at
@@ -86,8 +94,11 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
   // The Worker version "Update Worker" deploys; the dialog stays open after the notice goes.
   const [upgradeTo, setUpgradeTo] = useState<string | null>(null);
   const { worker } = status;
-  // The notice carries "Update Worker" until it is dismissed; then the version's row does.
-  const dismissedUpdate = worker?.update?.dismissed ? worker.update.bundled : null;
+  // The app can't deploy to a self-hosted server, so it gets the guide instead of "Update Worker".
+  const selfHosted = status.self_hosted;
+  // The notice carries the update until it is dismissed; then the version's row does.
+  const dismissed = !!worker?.update?.dismissed;
+  const dismissedUpdate = !selfHosted && worker?.update?.dismissed ? worker.update.bundled : null;
 
   // The Worker's version is read again whenever this page opens.
   useEffect(() => {
@@ -117,7 +128,7 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
 
   return (
     <div className={s.page}>
-      <PageHeader title={t("rail.sync")}>
+      <PageHeader title={t("sidebar.sync")}>
         <Button
           icon="arrows-clockwise"
           busy={syncing}
@@ -142,14 +153,21 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
           {status.state === "auth_failed" && <ReloginForm />}
 
           {worker?.update && !worker.update.dismissed && (
-            <WorkerUpdateNotice version={worker.version} update={worker.update} onUpdate={setUpgradeTo} />
+            <WorkerUpdateNotice
+              version={worker.version}
+              selfHosted={selfHosted}
+              update={worker.update}
+              onUpdate={setUpgradeTo}
+            />
           )}
           {upgradeTo && <UpgradeDialog bundled={upgradeTo} onClose={() => setUpgradeTo(null)} />}
 
           {status.conflicts > 0 && status.state !== "syncing" && (
             <div className={s.banner} role="status">
               <Icon name="warning-circle" className={s.bannerIcon} />
-              <span className={s.bannerText}>{t("sync.conflictBanner", { n: status.conflicts })}</span>
+              <span className={s.bannerText}>
+                <WordBreaks>{t("sync.conflictBanner", { n: status.conflicts })}</WordBreaks>
+              </span>
               <LinkButton onClick={onReview}>{t("sync.conflictBanner.view")}</LinkButton>
             </div>
           )}
@@ -161,7 +179,11 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
           <Section title={t("sync.sec.connection")}>
             <Group>
               <Row label={t("sync.row.method")}>
-                <RowValue>{t(status.kind === "d1" ? "sync.method.d1" : "sync.method.worker")}</RowValue>
+                <RowValue>
+                  {t(
+                    status.kind === "d1" ? "sync.method.d1" : selfHosted ? "sync.method.server" : "sync.method.worker",
+                  )}
+                </RowValue>
               </Row>
               {status.endpoint && (
                 <Row label={t("sync.row.endpoint")}>
@@ -169,8 +191,9 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
                 </Row>
               )}
               {worker && (
-                <Row label={t("sync.row.workerVersion")}>
+                <Row label={t(selfHosted ? "sync.row.serverVersion" : "sync.row.workerVersion")}>
                   <RowValue>{worker.version}</RowValue>
+                  {dismissed && selfHosted && <ServerGuideLink />}
                   {dismissedUpdate && (
                     <LinkButton onClick={() => setUpgradeTo(dismissedUpdate)}>{t("sync.wu.update")}</LinkButton>
                   )}
@@ -197,10 +220,12 @@ export function SyncStatusView({ status, onReview }: { status: SyncStatus; onRev
 
 function WorkerUpdateNotice({
   version,
+  selfHosted,
   update,
   onUpdate,
 }: {
   version: string;
+  selfHosted: boolean;
   update: WorkerUpdate;
   onUpdate: (bundled: string) => void;
 }) {
@@ -219,17 +244,21 @@ function WorkerUpdateNotice({
 
   const text =
     update.kind === "available"
-      ? t("sync.wu.available", { version, bundled: bundled ?? "" })
+      ? t(selfHosted ? "sync.wu.server.available" : "sync.wu.available", { version, bundled: bundled ?? "" })
       : update.kind === "required"
-        ? t("sync.wu.required", { version })
-        : t("sync.wu.app", { version });
+        ? t(selfHosted ? "sync.wu.server.required" : "sync.wu.required", { version })
+        : t(selfHosted ? "sync.wu.server.app" : "sync.wu.app", { version });
 
   return (
     <div className={cx(s.banner, available && s.bannerInfo)} role="status">
       <Icon name={available ? "arrow-circle-up" : "warning-circle"} className={s.bannerIcon} />
-      <span className={s.bannerText}>{text}</span>
+      <span className={s.bannerText}>
+        <WordBreaks>{text}</WordBreaks>
+      </span>
       {update.kind === "app_required" ? (
         <LinkButton onClick={() => openSettings(true, "about")}>{t("sync.wu.checkApp")}</LinkButton>
+      ) : selfHosted ? (
+        <ServerGuideLink />
       ) : bundled ? (
         <LinkButton onClick={() => onUpdate(bundled)}>{t("sync.wu.update")}</LinkButton>
       ) : (
@@ -242,6 +271,12 @@ function WorkerUpdateNotice({
       )}
     </div>
   );
+}
+
+/** A self-hosted server updates by pulling the new image, as the guide shows. */
+function ServerGuideLink() {
+  const t = useT();
+  return <LinkButton onClick={() => void openExternal(SELF_HOST_UPDATE_URL)}>{t("sync.up.guide")}</LinkButton>;
 }
 
 function TooLargeNotice({ item }: { item: TooLargeItem }) {
@@ -269,7 +304,9 @@ function TooLargeNotice({ item }: { item: TooLargeItem }) {
   return (
     <div className={s.banner} role="status">
       <Icon name="warning-circle" className={s.bannerIcon} />
-      <span className={s.bannerText}>{text}</span>
+      <span className={s.bannerText}>
+        <WordBreaks>{text}</WordBreaks>
+      </span>
       {action}
     </div>
   );
@@ -278,22 +315,17 @@ function TooLargeNotice({ item }: { item: TooLargeItem }) {
 /** auth_failed: the session expired or was revoked; the master password logs this device in again. */
 function ReloginForm() {
   const t = useT();
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const login = async () => {
-    if (!password || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.sync_login(password);
-      await refreshSyncStatus();
-    } catch (e) {
-      setError(errorMessage(t, e));
-      setBusy(false);
-    }
-  };
+  const {
+    password,
+    setPassword,
+    busy,
+    error,
+    setError,
+    submit: login,
+  } = usePasswordForm(async (entered) => {
+    await api.sync_login(entered);
+    await refreshSyncStatus();
+  });
 
   return (
     <div className={s.relogin}>
@@ -401,7 +433,6 @@ function Devices({ status }: { status: SyncStatus }) {
 function SecurityNote() {
   const t = useT();
   const [dialog, setDialog] = useState<"recovery" | "password" | null>(null);
-  const [newCode, setNewCode] = useState<string | null>(null);
 
   const disconnect = async () => {
     const ok = await confirm({
@@ -436,15 +467,7 @@ function SecurityNote() {
           </LinkButton>
         </div>
       </div>
-      {dialog === "recovery" && (
-        <VerifyPasswordDialog
-          body={t("settings.verify.recovery")}
-          onClose={() => setDialog(null)}
-          onVerify={async (pw) => setNewCode(await api.vault_rotate_recovery(pw))}
-        />
-      )}
-      {dialog === "password" && <ChangePasswordDialog onClose={() => setDialog(null)} />}
-      {newCode && <NewRecoveryDialog code={newCode} onClose={() => setNewCode(null)} />}
+      <VaultSecretDialogs open={dialog} onClose={() => setDialog(null)} />
     </div>
   );
 }

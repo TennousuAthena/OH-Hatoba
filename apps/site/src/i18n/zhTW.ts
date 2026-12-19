@@ -2,7 +2,7 @@ import type { Messages } from "./en";
 
 export const zhTW: Messages = {
   meta: {
-    description: "開源桌面 SSH 用戶端，內建 AI 助理，並透過你自己的 Cloudflare 帳戶進行端對端加密同步",
+    description: "開源桌面 SSH 用戶端，內建 AI 助理，並透過你自己的 Cloudflare 帳戶或伺服器進行端對端加密同步",
     tagline: "內建 AI 與加密同步的開源 SSH 用戶端",
     downloadTitle: "下載 Hatoba",
     downloadLead: (version) => `下載適用於 Windows、Linux 和 macOS 的 Hatoba ${version}。`,
@@ -44,14 +44,14 @@ export const zhTW: Messages = {
     alt: "AI 助理要求執行一個命令時的核准卡片",
   },
   sync: {
-    title: "透過你自己的 Cloudflare 帳戶同步",
-    body: "Hatoba 會把 Worker 和 D1 資料庫部署到你的 Cloudflare 帳戶，然後在你的裝置之間同步主機、金鑰和 AI 對話。個人使用通常在免費方案的額度之內。",
+    title: "透過你自己的 Cloudflare 帳戶或伺服器同步",
+    body: "Hatoba 會把 Worker 和 D1 資料庫部署到你的 Cloudflare 帳戶，然後在你的裝置之間同步主機、金鑰和 AI 對話。個人使用通常在免費方案的額度之內。也可以用 Docker 在自己的機器上執行同一個同步伺服器。",
     points: [
-      "端對端加密：資料離開裝置前就已加密，Worker 和資料庫裡只有密文。",
-      "沒有 Hatoba 伺服器：同步完全在你的帳戶裡執行。",
+      "端對端加密：資料離開裝置前就已加密，同步伺服器和它的資料庫裡只有密文。",
+      "沒有 Hatoba 伺服器：同步完全在你自己的 Cloudflare 帳戶裡或伺服器上執行。",
       "同步是選用的：不開啟它，所有功能也都能離線使用。",
     ],
-    alt: "雲端同步頁面，顯示連線方式、裝置清單和加密說明",
+    alt: "同步 Worker 已部署到 Cloudflare 帳戶，每個步驟都已完成",
   },
   essentials: {
     title: "SSH 用戶端該有的，這裡都有",
@@ -66,7 +66,7 @@ export const zhTW: Messages = {
       },
       {
         term: "終端機",
-        text: "多分頁、真彩色、中日韓輸入法、搜尋和可點擊的連結，貼上多行內容前會先確認。",
+        text: "側邊欄工作階段列表、真彩色、中日韓輸入法、搜尋和可點擊的連結，貼上多行內容前會先確認。",
       },
       {
         term: "SFTP",
@@ -119,6 +119,9 @@ export const zhTW: Messages = {
     },
     size: (megabytes) => `${megabytes} MB`,
     install: "安裝",
+    store: "Microsoft Store",
+    storeBody: "也可以從 Microsoft Store 安裝，之後和用安裝程式安裝時一樣，由 Hatoba 自行更新。",
+    storeBadge: "從 Microsoft Store 下載",
     packageManager: "使用套件管理器",
     packages: {
       winget: "使用 [winget](https://learn.microsoft.com/windows/package-manager/winget/) 安裝 Hatoba：",

@@ -137,6 +137,13 @@ void connectHost().then((bridge) => {
           const stat = await api.sftp_stat(sid, "/fixture.bin");
           assert(!!fixture && !!stat && !stat.is_dir && stat.size === fixture.size);
           await api.ssh_resize(sid, 132, 40);
+          // Only the generated loopback server in the diagnostic vault is in scope.
+          const fixtureKey = async () => (await api.known_hosts_list()).find(
+            (entry) => entry.host === "127.0.0.1" && entry.port === 22222,
+          );
+          assert((await fixtureKey())?.keys.some((key) => key.fingerprint.length > 0) === true);
+          await api.known_host_delete("127.0.0.1", 22222);
+          assert(!(await fixtureKey()));
           console.info("OH-Hatoba Web SSH transport passed");
         } finally {
           if (sid) await api.ssh_disconnect(sid);

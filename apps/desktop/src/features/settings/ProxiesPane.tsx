@@ -13,9 +13,10 @@ import {
 } from "@hatoba/ui";
 import { useAllHosts, useVaultData } from "@/app/data";
 import { errorMessage } from "@/app/errors";
+import { useApp } from "@/app/store";
 import { useT } from "@/i18n";
 import { api } from "@/ipc/api";
-import type { ProxyView } from "@/ipc/types";
+import type { LocalPrefs, ProxyView } from "@/ipc/types";
 import { cx } from "@/lib/cx";
 import { hostCapabilities } from "@/lib/hostServices";
 import { proxySummary } from "./proxyLogic";
@@ -61,9 +62,12 @@ export function ProxiesPane() {
     if (!ok) return;
     try {
       await api.proxy_delete(p.id);
-      // The backend also stopped using it on this device.
-      if (prefs.default_proxy_id === p.id) setPrefs({ default_proxy_id: null });
-      if (prefs.app_proxy_id === p.id) setPrefs({ app_proxy_id: null });
+      // The backend already cleared matching device prefs before deleting the proxy.
+      const cur = useApp.getState().prefs;
+      const cleared: Partial<LocalPrefs> = {};
+      if (cur.default_proxy_id === p.id) cleared.default_proxy_id = null;
+      if (cur.app_proxy_id === p.id) cleared.app_proxy_id = null;
+      if (Object.keys(cleared).length > 0) useApp.getState().reconcilePrefs(cleared);
       await useVaultData.getState().reload();
       toast(t("settings.proxy.deleted", { name: p.name }));
     } catch (e) {

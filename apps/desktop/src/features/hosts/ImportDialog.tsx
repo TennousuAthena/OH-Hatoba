@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Checkbox, ErrorText, FooterSpacer, Icon, Sheet, SheetHeader, Spinner, toast } from "@hatoba/ui";
+import { Button, Checkbox, ErrorText, Icon, Sheet, SheetHeader, Spinner, toast } from "@hatoba/ui";
 import { useVaultData } from "@/app/data";
 import { errorMessage } from "@/app/errors";
 import { useApp } from "@/app/store";
@@ -9,6 +9,7 @@ import { api, toAppError, isHarmonyOS } from "@/ipc/api";
 import type { ImportPreview, ImportSource } from "@/ipc/types";
 import { cx } from "@/lib/cx";
 import { pickOpenPath } from "@/lib/native";
+import { ImportActions, usePicked } from "./ImportActions";
 import s from "./ImportDialog.module.css";
 
 export const IMPORT_APPS = {
@@ -42,10 +43,11 @@ export function ImportDialog({ source, onClose }: { source: ImportSource; onClos
   const t = useT();
   const platform = useApp((st) => st.info.platform);
   const app = source === "ssh_config" ? null : IMPORT_APPS[source];
+  const choices: Choice[] = isHarmonyOS() && !app ? [{ extensions: [] }] : CHOOSE[source];
   const [path, setPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const { picked, setPicked, toggle } = usePicked();
   const [importKeys, setImportKeys] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -86,15 +88,6 @@ export function ImportDialog({ source, onClose }: { source: ImportSource; onClos
         ? "%USERPROFILE%\\.ssh\\config"
         : "~/.ssh/config";
 
-  const toggle = (id: string, on: boolean) =>
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-
-  const allPicked = useMemo(() => !!items && items.length > 0 && items.every((c) => picked.has(c.id)), [items, picked]);
   const keyFiles = useMemo(
     () => [
       ...new Set(
@@ -105,11 +98,12 @@ export function ImportDialog({ source, onClose }: { source: ImportSource; onClos
   );
 
   const chooseOther = async (choice: Choice) => {
-    if (!app) return;
     const chosen = await pickOpenPath(
       "directory" in choice
         ? { directory: true }
-        : { filter: { name: t("hosts.import.filter", { app }), extensions: choice.extensions } },
+        : app
+          ? { filter: { name: t("hosts.import.filter", { app }), extensions: choice.extensions } }
+          : {},
     ).catch(() => null);
     if (chosen) setPath(chosen);
   };
@@ -140,13 +134,17 @@ export function ImportDialog({ source, onClose }: { source: ImportSource; onClos
     <Sheet
       onClose={busy ? undefined : onClose}
       footer={
-        <>
-          {items && items.length > 0 && (
-            <Button size="sm" onClick={() => setPicked(allPicked ? new Set() : new Set(items.map((c) => c.id)))}>
-              {allPicked ? t("hosts.import.selectNone") : t("hosts.import.selectAll")}
-            </Button>
-          )}
-          {(isHarmonyOS() && source === "ssh_config" ? [{ extensions: [] }] : CHOOSE[source]).map((choice) => (
+        <ImportActions
+          pickable={items?.map((c) => c.id) ?? []}
+          picked={picked}
+          setPicked={setPicked}
+          label={t("hosts.import.submit", { n: picked.size })}
+          busy={busy}
+          ready={!!items}
+          onImport={() => void submit()}
+          onCancel={onClose}
+        >
+          {choices.map((choice) => (
             <Button
               key={"directory" in choice ? "folder" : "file"}
               size="sm"
@@ -156,14 +154,7 @@ export function ImportDialog({ source, onClose }: { source: ImportSource; onClos
               {"directory" in choice ? t("hosts.import.chooseFolder") : t("hosts.import.chooseFile")}
             </Button>
           ))}
-          <FooterSpacer />
-          <Button onClick={onClose} disabled={busy}>
-            {t("btn.cancel")}
-          </Button>
-          <Button variant="primary" busy={busy} disabled={!items || picked.size === 0} onClick={() => void submit()}>
-            {t("hosts.import.submit", { n: picked.size })}
-          </Button>
-        </>
+        </ImportActions>
       }
     >
       <SheetHeader
@@ -173,7 +164,7 @@ export function ImportDialog({ source, onClose }: { source: ImportSource; onClos
         }
       />
       {error && <ErrorText icon="warning-circle">{error}</ErrorText>}
-      {!items && !error && (
+      {!items && !error && (!isHarmonyOS() || path) && (
         <div className={s.note}>
           <Spinner /> {app ? t("hosts.import.loadingFrom", { app }) : t("hosts.import.loading")}
         </div>

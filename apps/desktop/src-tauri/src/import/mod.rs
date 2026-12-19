@@ -1,4 +1,5 @@
 mod finalshell;
+pub mod known_hosts;
 mod mobaxterm;
 mod putty;
 mod securecrt;
@@ -8,7 +9,7 @@ mod text;
 mod xshell;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hatoba_core::model::ProxyKind;
 use zeroize::Zeroizing;
@@ -102,6 +103,20 @@ pub fn read(source: ImportSource, path: Option<&Path>) -> AppResult<Source> {
         ImportSource::Securecrt => securecrt::read(path),
         ImportSource::Tabby => tabby::read(path),
     }
+}
+
+/// What `parse` reads in the file at `path`, or else at the importer's `default_file`.
+fn read_file_source(
+    path: Option<&Path>,
+    default_file: fn() -> Option<PathBuf>,
+    parse: impl FnOnce(&str) -> AppResult<Source>,
+) -> AppResult<Source> {
+    let Some(path) = path.map(Path::to_path_buf).or_else(default_file) else {
+        return Ok(Source::default());
+    };
+    let mut source = parse(&text::decode(&text::read_file(&path)?))?;
+    source.location = Some(path.to_string_lossy().into_owned());
+    Ok(source)
 }
 
 fn split_user(address: &str) -> (Option<&str>, &str) {

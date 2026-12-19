@@ -22,7 +22,7 @@ use crate::{dto::RemoteEditView, remote_edit};
 /// Sessions stay connected behind the lock screen, but take no input until unlocked, so every SFTP
 /// command fails while locked.
 pub(crate) async fn client(state: &AppState, session_id: &str) -> AppResult<SftpClient> {
-    drop(state.require_unlocked()?);
+    state.check_unlocked()?;
     let live = state.ssh.get(session_id)?;
     let client = live.sftp.get_or_try_init(|| live.session.sftp()).await?;
     Ok(client.clone())
@@ -295,6 +295,11 @@ pub(crate) async fn run_transfer(
     result
 }
 
+/// What follows the last `/` of `path`.
+fn remote_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
 /// `local_path` comes from the native save dialog.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
@@ -306,11 +311,7 @@ pub async fn sftp_download(
     local_path: String,
 ) -> AppResult<String> {
     let sftp = client(&state, &session_id).await?;
-    let name = remote_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&remote_path)
-        .to_owned();
+    let name = remote_name(&remote_path);
     let local = PathBuf::from(local_path);
     let export_app = app.clone();
     Ok(spawn_transfer(
@@ -348,11 +349,7 @@ pub async fn sftp_download_into(
     local_dir: String,
 ) -> AppResult<String> {
     let sftp = client(&state, &session_id).await?;
-    let name = remote_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&remote_path)
-        .to_owned();
+    let name = remote_name(&remote_path);
     let local_name = local_name(&name)?;
     let dir = PathBuf::from(local_dir);
     Ok(spawn_transfer(
@@ -582,7 +579,7 @@ pub async fn sftp_edit_upload(
     edit_id: String,
     overwrite: bool,
 ) -> AppResult<()> {
-    state.with_unlocked(|_| Ok(()))?;
+    state.check_unlocked()?;
     state.edits.upload(&edit_id, overwrite).await
 }
 
@@ -590,7 +587,7 @@ pub async fn sftp_edit_upload(
 #[cfg_attr(feature = "desktop-host", specta::specta)]
 #[cfg(feature = "desktop-host")]
 pub async fn sftp_edit_discard(state: State<'_, AppState>, edit_id: String) -> AppResult<()> {
-    state.with_unlocked(|_| Ok(()))?;
+    state.check_unlocked()?;
     state.edits.discard(&edit_id).await
 }
 

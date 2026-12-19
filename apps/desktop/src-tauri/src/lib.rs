@@ -1,5 +1,6 @@
 //! The WebView never receives secrets (spec §3.2).
 
+mod app_menu;
 mod app_proxy;
 mod cli_access;
 mod commands;
@@ -19,6 +20,7 @@ mod notification;
 mod platform;
 mod prefs;
 mod remote_edit;
+mod sign_in_page;
 mod ssh;
 mod ssh_agent;
 mod state;
@@ -58,6 +60,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             app::window_floating,
             app::window_hide_to_tray,
             app::app_quit,
+            app::app_menu_set,
             app::tray_set_menu,
             app::notification_show,
             app::save_text_file,
@@ -118,6 +121,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             keys::key_delete,
             keys::key_public,
             keys::key_deploy,
+            keys::known_hosts_list,
+            keys::known_host_delete,
+            keys::known_hosts_import_preview,
+            keys::known_hosts_import,
             ssh_cmd::ssh_connect,
             ssh_cmd::ssh_connect_target,
             quick::recent_targets_list,
@@ -190,6 +197,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sync_cmd::sync_conflicts,
             sync_cmd::sync_conflict_resolve,
             deploy_cmd::deploy_start,
+            deploy_cmd::deploy_sign_in,
+            deploy_cmd::deploy_sign_in_again,
+            deploy_cmd::deploy_sign_in_cancel,
             deploy_cmd::deploy_inspect,
             deploy_cmd::deploy_run,
             deploy_cmd::deploy_check,
@@ -204,6 +214,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::settings_save,
             settings::prefs_get,
             settings::prefs_save,
+            settings::autostart_get,
+            settings::autostart_set,
             settings::star_prompt_get,
             settings::star_prompt_done,
             history::command_history_list,
@@ -307,6 +319,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dto::ClosePromptEvent,
             dto::NotificationTarget,
             dto::TrayUpdateEvent,
+            dto::AppMenuEvent,
         ])
 }
 
@@ -365,9 +378,12 @@ pub fn run() {
 
             launch::queue_startup(&data_dir);
             cli::restore(&app.state::<state::AppState>());
+            platform::autostart::restore();
             cli_access::sync(&handle);
 
             notification::init(&handle);
+            #[cfg(target_os = "macos")]
+            app.on_menu_event(app_menu::on_event);
             lock::spawn_watchers(handle.clone());
             sync::spawn_scheduler(handle.clone());
             #[cfg(not(target_os = "macos"))]

@@ -18,7 +18,7 @@ import { formatDateTime, formatRelative, useT } from "@/i18n";
 import { api, toAppError } from "@/ipc/api";
 import type { CliActivity, CliCommandView, CloseAction, Language } from "@/ipc/types";
 import { useBackendEvent } from "@/ipc/useBackendEvent";
-import { copyText } from "@/features/keys/clipboard";
+import { writeClipboard } from "@/lib/clipboard";
 import { cx } from "@/lib/cx";
 import { pickSavePath } from "@/lib/native";
 import { hostCapabilities, hostService } from "@/lib/hostServices";
@@ -65,10 +65,17 @@ export function GeneralPane() {
     <Pane>
       <Group>
         <LanguageRow />
+        {platform !== "harmonyos" && <LaunchAtLoginRow />}
       </Group>
 
       {/* macOS has no close-button row, which leaves the notifications. */}
-      <Section title={t(platform === "macos" ? "settings.section.notifications" : "settings.section.window")}>
+      <Section
+        title={t(
+          platform === "macos" || !hostCapabilities().tray
+            ? "settings.section.notifications"
+            : "settings.section.window",
+        )}
+      >
         {/* WIN-10: macOS's close button hides the window (MAC-06). */}
         {platform !== "macos" && hostCapabilities().tray && (
           <SettingRow label={t("settings.closeAction")} hint={t("settings.closeAction.hint")}>
@@ -196,6 +203,46 @@ function LanguageRow() {
   );
 }
 
+/** Launch at login lives in the OS, so the row reads and writes it through the backend. */
+function LaunchAtLoginRow() {
+  const t = useT();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .autostart_get()
+      .then((on) => live && setEnabled(on))
+      .catch(() => live && setEnabled(false));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const toggle = async (next: boolean) => {
+    setBusy(true);
+    try {
+      setEnabled(await api.autostart_set(next));
+    } catch (e) {
+      toast(errorMessage(t, e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SettingRow label={t("settings.launchAtLogin")}>
+      <Switch
+        label={t("settings.launchAtLogin")}
+        checked={enabled ?? false}
+        disabled={enabled === null || busy}
+        onChange={(on) => void toggle(on)}
+      />
+    </SettingRow>
+  );
+}
+
 const SKILL_INSTALL = "npx skills add scarletkc/Hatoba --skill hatoba-cli -g";
 const SKILL_UPDATE = "npx skills update hatoba-cli -g";
 
@@ -241,10 +288,10 @@ function CliCommandRows() {
 
   const copySkillCommand = async (command: string) => {
     try {
-      await copyText(command);
+      await writeClipboard(command);
       toast(t("btn.copied"), "success");
     } catch {
-      toast(t("err.internal"), "error");
+      toast(t("clipboard.unavailable"), "error");
     }
   };
 

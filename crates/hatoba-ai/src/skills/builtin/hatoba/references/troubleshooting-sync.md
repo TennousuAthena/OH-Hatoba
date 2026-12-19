@@ -4,17 +4,18 @@ Local use never depends on sync: hosts, keys and sessions keep working when sync
 
 ## Sync states
 
-The navigation rail's **Sync** (its icon, and the text when pointing at it) and the Cloud Sync page show one of these. Changes made meanwhile stay on the device and upload later.
+**Cloud Sync** in the sidebar (its icon, and the text when pointing at it) and the Cloud Sync page show one of these. Changes made meanwhile stay on the device and upload later.
 
 Other labels: **Will retry automatically**, **Enter your master password again**, **Stored on this device only**.
 
 | State | What it means | What to do |
 |---|---|---|
-| Offline | The Worker (or Cloudflare) can't be reached | Check the network and the Worker URL (**Endpoint** on the status page). A network that needs a proxy needs it in **Proxy for Hatoba** (Settings → Proxies). It retries by itself; **Sync Now** retries at once |
+| Offline | The Worker, the self-hosted server or Cloudflare can't be reached | Check the network and the Worker or server URL (**Endpoint** on the status page). For a self-hosted server, check that it runs and that its HTTPS reverse proxy answers. A network that needs a proxy needs it in **Proxy for Hatoba** (Settings → Proxies). It retries by itself; **Sync Now** retries at once |
 | Signed out | The session expired or was revoked (another device pressed **Remove** on this one, or the master password changed) | Enter the master password under **Sign In Again** on the status page |
 | Sync error | A sync round failed; the page shows the message | Read the message below; it retries automatically |
 | Worker update required | The Worker is too old for this Hatoba | **Update Worker**; see `references/sync-worker.md` |
-| Hatoba update required | The Worker is newer than this Hatoba supports | Update Hatoba: Settings → About → **Check for Updates** |
+| Server update required | The self-hosted server is too old for this Hatoba | Update it by the **Upgrade steps** in the self-hosting guide; see `references/sync-worker.md` |
+| Hatoba update required | The Worker or server is newer than this Hatoba supports | Update Hatoba: Settings → About → **Check for Updates** |
 | Sync is off | No sync configured on this device | Set it up under **Cloud Sync** |
 
 ## Messages
@@ -28,15 +29,16 @@ Other labels: **Will retry automatically**, **Enter your master password again**
 - "Cloud Sync is already on for this device. Disconnect it before joining another cloud vault."
 - "Connection failed. Check the URL and your network."
 - "Enter the full Worker address, e.g. https://hatoba-sync.example.workers.dev."
+- "Enter the full server address, e.g. https://sync.example.com."
 - "Incorrect master password."
 - "Cancelled."
 
-- "The cloud already holds a vault…" appears when the Worker or database got a vault after step 2 checked it (for example another device set it up at the same moment). Go back to step 2 and connect again: it then offers to join that vault (`references/sync.md`, "Join a cloud vault").
-- "The cloud has no vault yet…" appears when restoring from a Worker or database that was never set up. Set sync up first on the device that has the data.
+- "The cloud already holds a vault…" appears when the Worker, server or database got a vault after step 2 checked it (for example another device set it up at the same moment). Go back to step 2 and connect again: it then offers to join that vault (`references/sync.md`, "Join a cloud vault").
+- "The cloud has no vault yet…" appears when restoring from a Worker, server or database that was never set up. Set sync up first on the device that has the data.
 - "Another Cloud Sync setup is still running…" appears when a setup or join started earlier has not finished, for example one left running in the background by closing the wizard. Only one runs at a time. Wait for it; the status page then shows the result.
 - "Cloud Sync is already on for this device…" appears when joining a cloud vault while this device already syncs, for example because an earlier setup finished in the meantime. To move the device to another cloud vault, use **Disconnect** on the status page first, then join.
 - "Incorrect master password." during setup or restore: enter the master password of the vault that was uploaded, not a new one. If it changed on another device, use the new one. When joining a cloud vault, it is the cloud vault's master password, not this device's.
-- For a Worker URL, use the full address including `https://`. A quick check is opening `<Worker URL>/v1/health` in a browser: it should return JSON with `"service": "hatoba-sync"`, a `version`, and `initialized`.
+- For a Worker or server URL, use the full address including `https://`; plain `http://` works only for the same machine (`localhost` or `127.0.0.1`). A quick check is opening `<URL>/v1/health` in a browser: it should return JSON with `"service": "hatoba-sync"`, a `version`, and `initialized`.
 
 ## An item too large to sync
 
@@ -55,6 +57,10 @@ While sync is on, saving refuses such a host or instructions up front, with one 
 These come from **Deploy a Worker from Hatoba** and from direct D1 mode:
 
 - "Cloudflare didn’t accept this API token. Check that it’s complete and not expired or disabled. An account-owned token also needs the account ID."
+- "The Cloudflare sign-in didn’t finish. Try again."
+- "The Cloudflare sign-in has expired."
+- "Your Cloudflare user can’t change Workers in this account."
+- "Your Cloudflare user can’t change D1 databases in this account."
 - "Cloudflare returned an error. Try again later."
 - "Choose a workers.dev subdomain for this account."
 - "This workers.dev subdomain is taken. Choose another."
@@ -65,6 +71,9 @@ These come from **Deploy a Worker from Hatoba** and from direct D1 mode:
 - "This token can’t edit D1. Add “Account · D1 · Edit” to it in Cloudflare."
 - "Can’t reach Cloudflare. Check your network and try again."
 
+- Sign-in didn't finish: Cloudflare reported an error, or nothing came back from the browser within 15 minutes. Choose **Sign In to Cloudflare** again. Refusing the request in the browser only returns to the start.
+- Sign-in expired: a sign-in ends after about an hour. **Sign in again** next to the message continues the same deployment.
+- The Cloudflare user can't change Workers or D1: the user who signed in has no such right in the chosen account, as a member with a read-only role. Choose another account on the review page, or sign in as a user who can edit Workers and D1 in it.
 - Token rejected: the token is incomplete, expired, disabled, or an account-owned token without the **Account ID**. Create a new one with **Create a token in Cloudflare**; the link fills in both permissions.
 - Missing permission: the message names the dashboard permission, "Account · Workers Scripts · Edit" or "Account · D1 · Edit" (direct D1 mode needs only D1). Edit the token in Cloudflare (**Edit token in Cloudflare**), add it, and retry.
 - Cloudflare error (code N): Cloudflare returned an error; the code is shown. Wait and **Retry**; check Cloudflare's status page if it persists.
@@ -74,7 +83,7 @@ These come from **Deploy a Worker from Hatoba** and from direct D1 mode:
 - This build has no Worker: a development build without the bundled Worker cannot deploy in-app. Use the Deploy to Cloudflare button or wrangler (**Connect a deployed Worker**).
 - A failed step shows the error; **Retry** continues from it, and **Remove what Hatoba created** removes only what this deployment made.
 
-Other labels: **Restore from Cloud**, **Check the token and account**, **Look for an existing Worker and database**, **Create the database**, **Create the tables**, **Upload the Worker**, **Set the setup token**, **Turn on the workers.dev URL**, **Wait for the Worker to answer**, **Account ID (optional)**.
+Other labels: **Restore from Cloud**, **Check the Cloudflare account**, **Look for an existing Worker and database**, **Create the database**, **Create the tables**, **Upload the Worker**, **Set the setup token**, **Turn on the workers.dev URL**, **Wait for the Worker to answer**, **Account ID (optional)**.
 
 ## Devices and conflicts
 
@@ -84,4 +93,4 @@ Other labels: **Restore from Cloud**, **Check the token and account**, **Look fo
 
 ## Still not solved
 
-If the problem is not covered here and looks like a bug, use the feedback path in SKILL.md ("Project, feedback and newer information"): **Report a Problem** in Settings → About opens GitHub's bug report form (say whether sync uses a Worker or direct D1, and the Worker's version from `/v1/health`). Offer to draft the text, remind the user to leave out Worker URLs they consider private, tokens, keys, passwords and recovery codes, and let the user submit it.
+If the problem is not covered here and looks like a bug, use the feedback path in SKILL.md ("Project, feedback and newer information"): **Report a Problem** in Settings → About opens GitHub's bug report form (say whether sync uses a Worker, a self-hosted server or direct D1, and the version from `/v1/health`). Offer to draft the text, remind the user to leave out Worker or server URLs they consider private, tokens, keys, passwords and recovery codes, and let the user submit it.

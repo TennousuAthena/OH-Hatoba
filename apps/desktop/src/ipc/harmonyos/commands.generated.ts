@@ -32,6 +32,13 @@ export const commandContract = {
     "parameters": [],
     "channels": []
   },
+  "appMenuSet": {
+    "command": "app_menu_set",
+    "parameters": [
+      "menu"
+    ],
+    "channels": []
+  },
   "traySetMenu": {
     "command": "tray_set_menu",
     "parameters": [
@@ -437,6 +444,34 @@ export const commandContract = {
     "parameters": [
       "keyId",
       "hostId"
+    ],
+    "channels": []
+  },
+  "knownHostsList": {
+    "command": "known_hosts_list",
+    "parameters": [],
+    "channels": []
+  },
+  "knownHostDelete": {
+    "command": "known_host_delete",
+    "parameters": [
+      "host",
+      "port"
+    ],
+    "channels": []
+  },
+  "knownHostsImportPreview": {
+    "command": "known_hosts_import_preview",
+    "parameters": [
+      "path"
+    ],
+    "channels": []
+  },
+  "knownHostsImport": {
+    "command": "known_hosts_import",
+    "parameters": [
+      "path",
+      "ids"
     ],
     "channels": []
   },
@@ -981,6 +1016,32 @@ export const commandContract = {
     ],
     "channels": []
   },
+  "deploySignIn": {
+    "command": "deploy_sign_in",
+    "parameters": [
+      "page",
+      "link"
+    ],
+    "channels": [
+      1
+    ]
+  },
+  "deploySignInAgain": {
+    "command": "deploy_sign_in_again",
+    "parameters": [
+      "handle",
+      "page",
+      "link"
+    ],
+    "channels": [
+      2
+    ]
+  },
+  "deploySignInCancel": {
+    "command": "deploy_sign_in_cancel",
+    "parameters": [],
+    "channels": []
+  },
   "deployInspect": {
     "command": "deploy_inspect",
     "parameters": [
@@ -1086,6 +1147,18 @@ export const commandContract = {
     ],
     "channels": []
   },
+  "autostartGet": {
+    "command": "autostart_get",
+    "parameters": [],
+    "channels": []
+  },
+  "autostartSet": {
+    "command": "autostart_set",
+    "parameters": [
+      "enabled"
+    ],
+    "channels": []
+  },
   "starPromptGet": {
     "command": "star_prompt_get",
     "parameters": [],
@@ -1160,9 +1233,13 @@ export const commandContract = {
   "aiChatgptSignIn": {
     "command": "ai_chatgpt_sign_in",
     "parameters": [
-      "providerId"
+      "providerId",
+      "page",
+      "link"
     ],
-    "channels": []
+    "channels": [
+      2
+    ]
   },
   "aiChatgptSignInCancel": {
     "command": "ai_chatgpt_sign_in_cancel",

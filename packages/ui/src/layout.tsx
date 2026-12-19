@@ -5,16 +5,20 @@ import { isImeEvent } from "./ime";
 import l from "./layout.module.css";
 import { useUiStrings } from "./strings";
 import { tagColor } from "./tags";
+import { Tooltip } from "./tooltip";
 
 export { l as layoutStyles };
 
 export function PageHeader({
   title,
+  views,
   count,
   search,
   children,
 }: {
   title: ReactNode;
+  /** A switch between the page's views, kept right of the title where neither the count nor the actions move it. */
+  views?: ReactNode;
   count?: ReactNode;
   search?: ReactNode;
   children?: ReactNode;
@@ -22,6 +26,7 @@ export function PageHeader({
   return (
     <div className={l.pageHeader}>
       <div className={l.pageTitle}>{title}</div>
+      {views && <div className={l.pageViews}>{views}</div>}
       {count !== undefined && <div className={l.pageCount}>{count}</div>}
       {(search || children) && (
         <div className={l.pageActions}>
@@ -323,9 +328,11 @@ export function TagChip({ name, removeLabel, onRemove }: { name: string; removeL
     <span className={l.tagChip}>
       <span className={controlStyles.tagDot} style={{ background: tagColor(name) }} />
       {name}
-      <button type="button" aria-label={removeLabel} title={removeLabel} onClick={onRemove}>
-        <Icon name="x" />
-      </button>
+      <Tooltip label={removeLabel}>
+        <button type="button" onClick={onRemove}>
+          <Icon name="x" />
+        </button>
+      </Tooltip>
     </span>
   );
 }

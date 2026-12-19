@@ -19,7 +19,7 @@ async fn the_prompt_names_the_model_and_the_server_and_carries_instructions_and_
     for needle in [
         "You are the model \"Model 1\" (m1), which this request asks for through the provider \
          \"Mock\".\n",
-        "The terminal tab is connected to the host \"prod-db\" as the user \"ops\".\n\
+        "The session is connected to the host \"prod-db\" as the user \"ops\".\n\
          The SSH server identifies itself as \"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\".\n\
          </context>",
         "- Follow the user's instructions and the host notes below; where they differ",
@@ -139,7 +139,7 @@ fn the_mode_last_noted_reads_back_auto_too() {
         let summarized = vec![AiEntry::summary(2, format!("{note}SUMMARY"))];
         assert_eq!(crate::ai::notes::noted_permission(&summarized), Some(mode));
     }
-    assert_eq!(crate::ai::notes::noted_permission(&[]), None);
+    assert_eq!(crate::ai::notes::noted_permission::<AiEntry>(&[]), None);
     let old = vec![AiEntry::user(0, "first"), AiEntry::summary(1, "SUMMARY")];
     assert_eq!(crate::ai::notes::noted_permission(&old), None);
 }

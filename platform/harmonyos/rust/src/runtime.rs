@@ -252,7 +252,7 @@ impl Context {
                 let preview_args = (command == "hosts_import_preview").then(|| args.clone());
                 let release_after = match command.as_str() {
                     "key_import" => args.pointer("/input/path"),
-                    "skill_import" | "hosts_import" | "vault_export_backup" | "skill_export" | "save_text_file" => args.get("path"),
+                    "skill_import" | "hosts_import" | "known_hosts_import" | "vault_export_backup" | "skill_export" | "save_text_file" => args.get("path"),
                     _ => None,
                 }.and_then(Value::as_str).map(str::to_owned);
                 let mut result = hatoba_runtime::dispatch(&app, &command, args).await?;

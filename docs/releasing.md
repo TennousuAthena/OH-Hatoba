@@ -159,20 +159,28 @@ Do this once. Until `AUR_PUBLISH` and `NPM_PUBLISH` are set, the AUR and npm job
 
 ## Microsoft Store
 
-In Partner Center, Hatoba is an EXE app whose package is the release's `Hatoba_X.Y.Z_windows-x64-store-setup.exe`. **Build (Windows)** bundles it with [`tauri.microsoftstore.conf.json`](../apps/desktop/src-tauri/tauri.microsoftstore.conf.json), so it differs from the other installer in two ways:
+In Partner Center, Hatoba is an EXE app, product ID `XPDP4VZV2PQK0L`, whose package is the release's `Hatoba_X.Y.Z_windows-x64-store-setup.exe`. **Build (Windows)** bundles it with [`tauri.microsoftstore.conf.json`](../apps/desktop/src-tauri/tauri.microsoftstore.conf.json), so it differs from the other installer in three ways:
 
 - It carries the WebView2 Runtime, because a Store installer may not download anything while it runs.
 - It has no updater signature. Copies installed from the Store update themselves from the other installer, as winget's do.
+- Run silently, it leaves an installed Hatoba of the same or a newer version as it is and exits with 0. The Store offers Install even where Hatoba was installed another way or has updated itself past the Store's version, and would otherwise put the older version back.
 
-After each stable release, open Hatoba in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), update it with the new release's Store installer as the package URL, and submit it for certification.
+Partner Center refuses a package URL that redirects, as the downloads of a GitHub release do, so the Store's package URL is a copy of the installer in the R2 bucket `hatoba-downloads`. The Store doesn't get every release, since a copy installed from it updates itself. To give the Store a release:
+
+1. Run the [Store installer workflow](../.github/workflows/store-installer.yml) with the release's tag: choose `main` in **Actions → Store installer → Run workflow**. It copies the installer to the bucket and checks that `https://dl.hatoba.fog.moe/vX.Y.Z/Hatoba_X.Y.Z_windows-x64-store-setup.exe` serves it.
+2. Open Hatoba in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), enter that URL from the run summary as the package URL, and submit the update for certification.
+
+The Store installs Hatoba from the file at its package URL, so that file must not change, and a version must stay in the bucket while the Store offers it. Each version takes about 300 MB: delete only the versions older than the one the Store offers.
 
 ### Set up the Microsoft Store
 
 Do this once, with a Partner Center account whose publisher display name is `ScarletKc`, the `bundle.publisher` in [`tauri.conf.json`](../apps/desktop/src-tauri/tauri.conf.json). [Tauri's Store guide](https://v2.tauri.app/distribute/microsoft-store/) warns that the Store refuses a publisher that matches the product name.
 
 1. Under **Apps and games**, choose **New product**, then **EXE or MSI app**, and reserve the name Hatoba. A name that gets no submission within three months is released.
-2. Make the first submission by hand, because the Store's API can only update a product that has one. Under **Packages**, enter the Store installer of the latest stable release, the architecture x64, the app type EXE, the installer parameters `/S`, and the app's languages. Each later update changes only the package URL.
-3. Under **Properties**, give the privacy policy, [`PRIVACY.md`](../PRIVACY.md) on GitHub. Say in the description and in the submission that Hatoba shows replies from generative AI, as Store policy 11.16 requires.
+2. In the Cloudflare account that holds `fog.moe`, create an R2 bucket named `hatoba-downloads`. In the bucket's **Settings**, under **Custom Domains**, connect `dl.hatoba.fog.moe`, and leave the public development URL off. Under **R2 → Manage API tokens**, create an account API token with **Object Read & Write** for that bucket only. In the `packages` environment of [Set up the package managers](#set-up-the-package-managers), add the token's access key ID, secret access key, and S3 endpoint (`https://<account ID>.r2.cloudflarestorage.com`) as the secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_ENDPOINT`, and `https://dl.hatoba.fog.moe` as the variable `R2_PUBLIC_URL`.
+3. Make the first submission. Run the Store installer workflow with the latest stable release's tag. Under **Packages**, enter the package URL from the run summary, the architecture x64, the app type EXE, the installer parameters `/S`, and the app's languages. Each later update changes only the package URL.
+4. Under **Properties**, give the privacy policy, [`PRIVACY.md`](../PRIVACY.md) on GitHub. Say in the submission that Hatoba shows replies from generative AI, as Store policy 11.16 requires.
+5. Import the Store listings of the four languages from the folder that [`packaging/microsoft-store`](../packaging/microsoft-store/README.md#import-into-partner-center) builds, with their text, the box art and poster art, and the screenshots. Their descriptions already say what policy 11.16 asks.
 
 ## Retry a failed release
 

@@ -6,7 +6,6 @@ The labels that these files name in English, as the interface shows them in Trad
 
 | en | zh-TW |
 |---|---|
-| Sync | 雲端同步 |
 | Cloud Sync | 雲端同步 |
 | Sync is off | 未開啟雲端同步 |
 | Stored on this device only | 資料僅儲存在本機 |
@@ -18,6 +17,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Enter your master password again | 請重新輸入主密碼 |
 | Sync error | 同步錯誤 |
 | Worker update required | 需要更新 Worker |
+| Server update required | 需要更新伺服器 |
 | Hatoba update required | 需要更新 Hatoba |
 | Resolved automatically, review pending | 已自動解決，等待檢視 |
 
@@ -31,6 +31,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Deploy a Worker from Hatoba | 從 Hatoba 部署 Worker |
 | Recommended | 建議 |
 | Connect a deployed Worker | 連線到已部署的 Worker |
+| Self-host the sync server | 自架同步伺服器 |
 | Use an API Token | 直接填寫 API 權杖 |
 | How is my data encrypted? | 資料如何加密？ |
 | Continue | 繼續 |
@@ -58,8 +59,10 @@ The labels that these files name in English, as the interface shows them in Trad
 | Restore from Cloud | 從雲端還原 |
 | Method | 連線方式 |
 | Sync Worker | 同步 Worker |
+| Self-Hosted Server | 自架伺服器 |
 | Direct D1 | D1 直接連線 |
 | Worker URL | Worker URL |
+| Server URL | 伺服器 URL |
 | Test Connection | 測試連線 |
 | Restore Vault | 還原保險庫 |
 
@@ -71,6 +74,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Connection | 連線 |
 | Endpoint | 端點 |
 | Worker Version | Worker 版本 |
+| Server Version | 伺服器版本 |
 | Database | 資料庫 |
 | Sync automatically | 自動同步 |
 | Devices | 裝置 |
@@ -109,6 +113,15 @@ The labels that these files name in English, as the interface shows them in Trad
 | en | zh-TW |
 |---|---|
 | Connect | 連線 |
+| Deploy with Your Cloudflare Account | 用 Cloudflare 帳戶部署 |
+| Sign In to Cloudflare | 登入 Cloudflare |
+| Waiting for the sign-in in your browser… | 正在等待瀏覽器中的登入… |
+| Copy Link | 複製連結 |
+| Couldn’t open your browser. Copy the link and open it in a browser. | 無法開啟瀏覽器。請複製連結，在瀏覽器中開啟。 |
+| Cancel | 取消 |
+| Use an API token instead | 改用 API 權杖 |
+| Sign in to Cloudflare instead | 改為登入 Cloudflare |
+| Sign in again | 重新登入 |
 | Deploy with an API Token | 用 API 權杖部署 |
 | The token needs two permissions | 權杖需要兩項權限 |
 | Create a token in Cloudflare | 在 Cloudflare 中建立權杖 |
@@ -122,7 +135,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Database name | 資料庫名稱 |
 | Deploy | 部署 |
 | Continue | 繼續 |
-| Check the token and account | 檢查權杖和帳戶 |
+| Check the Cloudflare account | 檢查 Cloudflare 帳戶 |
 | Look for an existing Worker and database | 尋找現有的 Worker 和資料庫 |
 | Create the database | 建立資料庫 |
 | Create the tables | 建立資料表 |
@@ -152,7 +165,17 @@ The labels that these files name in English, as the interface shows them in Trad
 | Test Connection | 測試連線 |
 | Connected | 已連線 |
 
-### Method 3: Use an API Token (direct D1)
+### Method 3: Self-host the sync server
+
+| en | zh-TW |
+|---|---|
+| Run the Sync Server | 執行同步伺服器 |
+| Self-hosting guide | 自架說明 |
+| Server URL | 伺服器 URL |
+| Setup Token | Setup Token |
+| Test Connection | 測試連線 |
+
+### Method 4: Use an API Token (direct D1)
 
 | en | zh-TW |
 |---|---|
@@ -173,6 +196,8 @@ The labels that these files name in English, as the interface shows them in Trad
 | Worker Version | Worker 版本 |
 | Check for updates | 檢查更新 |
 | Update the Sync Worker | 更新同步 Worker |
+| Sign In to Cloudflare | 登入 Cloudflare |
+| Use an API token instead | 改用 API 權杖 |
 | Review the Update | 確認更新內容 |
 | Update | 更新 |
 | Updating the Sync Worker | 正在更新同步 Worker |
@@ -183,6 +208,8 @@ The labels that these files name in English, as the interface shows them in Trad
 | Upgrade steps | 升級步驟 |
 | Worker update required | 需要更新 Worker |
 | Hatoba update required | 需要更新 Hatoba |
+| Server update required | 需要更新伺服器 |
+| Server Version | 伺服器版本 |
 
 ## `references/troubleshooting-sync.md`
 
@@ -196,6 +223,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Enter your master password again | 請重新輸入主密碼 |
 | Sync error | 同步錯誤 |
 | Worker update required | 需要更新 Worker |
+| Server update required | 需要更新伺服器 |
 | Hatoba update required | 需要更新 Hatoba |
 | Sync is off | 未開啟雲端同步 |
 | Stored on this device only | 資料僅儲存在本機 |
@@ -203,6 +231,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Sync Now | 立即同步 |
 | Endpoint | 端點 |
 | Update Worker | 更新 Worker |
+| Upgrade steps | 升級步驟 |
 | Check for Updates | 檢查更新 |
 
 ### Messages
@@ -218,6 +247,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Cloud Sync is already on for this device. Disconnect it before joining another cloud vault. | 這台裝置已經開啟了雲端同步。要加入其他雲端保險庫，請先中斷雲端同步。 |
 | Connection failed. Check the URL and your network. | 連線失敗，請檢查位址和網路。 |
 | Enter the full Worker address, e.g. https://hatoba-sync.example.workers.dev. | 請輸入完整的 Worker 位址，例如 https://hatoba-sync.example.workers.dev。 |
+| Enter the full server address, e.g. https://sync.example.com. | 請輸入完整的伺服器位址，例如 https://sync.example.com。 |
 | Incorrect master password. | 主密碼不正確。 |
 | Cancelled. | 已取消。 |
 
@@ -237,6 +267,12 @@ The labels that these files name in English, as the interface shows them in Trad
 | en | zh-TW |
 |---|---|
 | Cloudflare didn’t accept this API token. Check that it’s complete and not expired or disabled. An account-owned token also needs the account ID. | Cloudflare 不接受這個 API 權杖。請檢查它是否完整、是否已過期或停用；帳戶所屬的權杖還需要填寫 Account ID。 |
+| The Cloudflare sign-in didn’t finish. Try again. | Cloudflare 登入沒有完成，請重試。 |
+| The Cloudflare sign-in has expired. | Cloudflare 登入已過期。 |
+| Your Cloudflare user can’t change Workers in this account. | 你的 Cloudflare 使用者無法變更此帳戶中的 Workers。 |
+| Your Cloudflare user can’t change D1 databases in this account. | 你的 Cloudflare 使用者無法變更此帳戶中的 D1 資料庫。 |
+| Sign In to Cloudflare | 登入 Cloudflare |
+| Sign in again | 重新登入 |
 | Cloudflare returned an error. Try again later. | Cloudflare 傳回了錯誤，請稍後重試。 |
 | Choose a workers.dev subdomain for this account. | 請為這個帳戶選擇一個 workers.dev 子網域。 |
 | This workers.dev subdomain is taken. Choose another. | 這個 workers.dev 子網域已被佔用，請換一個。 |
@@ -254,7 +290,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | workers.dev subdomain | workers.dev 子網域 |
 | Check again | 再次檢查 |
 | Remove what Hatoba created | 移除 Hatoba 建立的內容 |
-| Check the token and account | 檢查權杖和帳戶 |
+| Check the Cloudflare account | 檢查 Cloudflare 帳戶 |
 | Look for an existing Worker and database | 尋找現有的 Worker 和資料庫 |
 | Create the database | 建立資料庫 |
 | Create the tables | 建立資料表 |

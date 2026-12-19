@@ -40,6 +40,7 @@ import {
   TextArea,
   TextField,
   ToastHost,
+  Tooltip,
   confirm,
   toast,
   useMenu,
@@ -346,6 +347,26 @@ function Layout() {
           </PageHeader>
         </div>
       </Line>
+      <Line label="PageHeader · views" column>
+        <div className={g.framed}>
+          <PageHeader
+            title="Keys"
+            views={
+              <Segmented
+                value="keys"
+                options={[
+                  { value: "keys", label: "Your Keys" },
+                  { value: "known", label: "Known Hosts" },
+                ]}
+                onChange={() => {}}
+              />
+            }
+            count="5 keys"
+          >
+            <Button>Import</Button>
+          </PageHeader>
+        </div>
+      </Line>
       <Line label="Section · Group" column>
         <Section title="Connection">
           <Group>
@@ -501,6 +522,16 @@ function Overlays() {
         >
           confirm()
         </Button>
+      </Line>
+      <Line label="Tooltip">
+        <IconButton icon="lock-simple" label="Lock" shortcut="Ctrl+Shift+L" />
+        <IconButton icon="sidebar-simple" label="Show Sidebar" shortcut="⌃⌘S" />
+        <IconButton icon="copy" label="Copy" />
+        <Tooltip label={"Synced\nJust now"}>
+          <Button icon="cloud-check" aria-label="Sync">
+            Sync
+          </Button>
+        </Tooltip>
       </Line>
       <Line label="toast">
         <Button onClick={() => toast("Copied localhost:15432")}>Info</Button>

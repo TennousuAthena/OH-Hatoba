@@ -2,8 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   Button,
   ErrorText,
-  FooterSpacer,
   FormRow,
+  FormSheet,
   Group,
   HintText,
   Icon,
@@ -13,8 +13,6 @@ import {
   PopupSelect,
   Section,
   Segmented,
-  Sheet,
-  SheetHeader,
   StatusLine,
   TextField,
   WarningText,
@@ -34,9 +32,11 @@ import type {
   AiProtocol,
   AiProviderInput,
   AiProviderView,
+  SignInLink,
 } from "@/ipc/types";
 import { cx } from "@/lib/cx";
 import { openExternal } from "@/lib/external";
+import { SignInLinks, signInPage, useSignInLink } from "@/lib/signIn";
 import {
   addModels,
   decisionDrafts,
@@ -58,7 +58,15 @@ import {
   type KeyDraft,
   type ModelDraft,
 } from "./aiLogic";
-import { IDLE, SavedKeyField, TestConnection, aiErrorDetail, aiErrorMessage, type TestState } from "./aiShared";
+import {
+  IDLE,
+  SavedKeyField,
+  TestConnection,
+  aiErrorDetail,
+  aiErrorMessage,
+  testFailed,
+  type TestState,
+} from "./aiShared";
 import { CHATGPT_USAGE_URL } from "./ChatgptSignIn";
 import s from "./ProviderDialog.module.css";
 
@@ -110,7 +118,7 @@ export function ProviderDialog({
   onSaved: (saved: AiProviderView) => void;
 }) {
   const t = useT();
-  const ids = { form: useId(), name: useId(), url: useId(), key: useId() };
+  const ids = { name: useId(), url: useId(), key: useId() };
   const [form, setForm] = useState<Form>(() => initialForm(provider));
   const [errors, setErrors] = useState<Errors>({});
   const [adding, setAdding] = useState("");
@@ -123,6 +131,7 @@ export function ProviderDialog({
   const hasSavedKey = !!provider?.has_api_key;
   const [account, setAccount] = useState<AiChatgptView | null>(provider?.chatgpt ?? null);
   const [accountBusy, setAccountBusy] = useState<"sign_in" | "sign_out" | null>(null);
+  const { link, setLink, clear: clearLink } = useSignInLink();
   const live = useRef(true);
   const signingInRef = useRef(false);
   /** The provider as the pane last learned of it from here: a sign-in can change its models. */
@@ -240,7 +249,7 @@ export function ProviderDialog({
     setAccountBusy("sign_in");
     signingInRef.current = true;
     try {
-      const result = await api.ai_chatgpt_sign_in(provider.id);
+      const result = await api.ai_chatgpt_sign_in(provider.id, signInPage("ChatGPT"), setLink);
       // A provider without models gets the account's models with the sign-in. The pane learns of
       // the sign-in also when the editor closed after the browser came back.
       const models = provider.models.length ? provider.models : result.provider.models;
@@ -260,7 +269,10 @@ export function ProviderDialog({
       if (live.current && toAppError(err).code !== "cancelled") toast(aiErrorMessage(t, err), "error", 6000);
     } finally {
       signingInRef.current = false;
-      if (live.current) setAccountBusy(null);
+      if (live.current) {
+        setAccountBusy(null);
+        clearLink();
+      }
     }
   };
 
@@ -298,9 +310,7 @@ export function ProviderDialog({
       const result = await api.ai_provider_test(input);
       if (mine === generation.current) setTest({ state: "done", result, model: input.models[0]?.id ?? null });
     } catch (err) {
-      if (mine !== generation.current) return;
-      const { status, message } = aiErrorDetail(t, err);
-      setTest({ state: "error", status, detail: message ?? aiErrorMessage(t, err) });
+      if (mine === generation.current) setTest(testFailed(t, err));
     }
   };
 
@@ -340,245 +350,232 @@ export function ProviderDialog({
   };
 
   return (
-    <Sheet
+    <FormSheet
       width={720}
-      onClose={saving ? undefined : onClose}
+      busy={saving}
       closeOnBackdrop={false}
-      footer={
-        <>
-          <FooterSpacer />
-          <Button onClick={onClose} disabled={saving}>
-            {t("btn.cancel")}
-          </Button>
-          <Button variant="primary" type="submit" form={ids.form} busy={saving}>
-            {t("btn.save")}
-          </Button>
-        </>
-      }
+      title={provider ? t("aiSettings.dlg.editTitle") : t("aiSettings.dlg.addTitle")}
+      submitLabel={t("btn.save")}
+      className={s.form}
+      onSubmit={() => void save()}
+      onClose={onClose}
     >
-      <SheetHeader title={provider ? t("aiSettings.dlg.editTitle") : t("aiSettings.dlg.addTitle")} />
-      <form
-        id={ids.form}
-        className={s.form}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <Group>
-          <FormRow label={t("aiSettings.f.name")} htmlFor={ids.name} error={errors.name}>
-            <TextField
-              id={ids.name}
-              autoFocus
-              value={form.name}
-              invalid={!!errors.name}
-              placeholder={t("aiSettings.f.namePlaceholder")}
-              onChange={(e) => patch({ name: e.target.value }, "name")}
+      <Group>
+        <FormRow label={t("aiSettings.f.name")} htmlFor={ids.name} error={errors.name}>
+          <TextField
+            id={ids.name}
+            autoFocus
+            value={form.name}
+            invalid={!!errors.name}
+            placeholder={t("aiSettings.f.namePlaceholder")}
+            onChange={(e) => patch({ name: e.target.value }, "name")}
+          />
+        </FormRow>
+        {account && (
+          <FormRow label={t("aiSettings.chatgpt.account")} top>
+            <ChatgptAccount
+              account={account}
+              busy={accountBusy}
+              link={link}
+              onSignIn={() => void signIn()}
+              onCancel={() => void api.ai_chatgpt_sign_in_cancel()}
+              onSignOut={() => void signOut()}
             />
           </FormRow>
-          {account && (
-            <FormRow label={t("aiSettings.chatgpt.account")} top>
-              <ChatgptAccount
-                account={account}
-                busy={accountBusy}
-                onSignIn={() => void signIn()}
-                onCancel={() => void api.ai_chatgpt_sign_in_cancel()}
-                onSignOut={() => void signOut()}
+        )}
+        {!account && (
+          <>
+            <FormRow label={t("aiSettings.f.protocol")} top={decision}>
+              <div className={s.protocol}>
+                <PopupSelect<AiProtocol>
+                  ariaLabel={t("aiSettings.f.protocol")}
+                  value={form.protocol}
+                  options={protocolOptions}
+                  onChange={(protocol) => patchConnection({ protocol, protocolChosen: true })}
+                />
+                {decision && <HintText>{t("aiSettings.f.protocol.system_one")}</HintText>}
+              </div>
+            </FormRow>
+            <FormRow label={t("aiSettings.f.baseUrl")} htmlFor={ids.url} top error={errors.baseUrl}>
+              <div className={s.stack}>
+                <TextField
+                  id={ids.url}
+                  mono
+                  value={form.baseUrl}
+                  invalid={!!errors.baseUrl}
+                  placeholder={PLACEHOLDER_URL[form.protocol]}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                />
+                <HintText>{t(`aiSettings.f.baseUrl.${form.protocol}` as MessageKey)}</HintText>
+              </div>
+            </FormRow>
+            <FormRow label={t("aiSettings.f.apiKey")} htmlFor={ids.key}>
+              <SavedKeyField
+                id={ids.key}
+                hasSaved={hasSavedKey}
+                draft={form.key}
+                placeholder={t("aiSettings.f.apiKeyPlaceholder")}
+                onChange={(key) => patchConnection({ key })}
               />
             </FormRow>
-          )}
-          {!account && (
-            <>
-              <FormRow label={t("aiSettings.f.protocol")} top={decision}>
-                <div className={s.protocol}>
-                  <PopupSelect<AiProtocol>
-                    ariaLabel={t("aiSettings.f.protocol")}
-                    value={form.protocol}
-                    options={protocolOptions}
-                    onChange={(protocol) => patchConnection({ protocol, protocolChosen: true })}
-                  />
-                  {decision && <HintText>{t("aiSettings.f.protocol.system_one")}</HintText>}
-                </div>
-              </FormRow>
-              <FormRow label={t("aiSettings.f.baseUrl")} htmlFor={ids.url} top error={errors.baseUrl}>
+            {form.protocol === "anthropic" && (
+              <FormRow label={t("aiSettings.f.authHeader")} top>
                 <div className={s.stack}>
-                  <TextField
-                    id={ids.url}
-                    mono
-                    value={form.baseUrl}
-                    invalid={!!errors.baseUrl}
-                    placeholder={PLACEHOLDER_URL[form.protocol]}
-                    onChange={(e) => setBaseUrl(e.target.value)}
+                  <Segmented<AiAuthHeader>
+                    ariaLabel={t("aiSettings.f.authHeader")}
+                    value={form.authHeader}
+                    options={[
+                      { value: "x-api-key", label: "x-api-key" },
+                      { value: "authorization", label: "Authorization: Bearer" },
+                    ]}
+                    onChange={(authHeader) => patchConnection({ authHeader })}
                   />
-                  <HintText>{t(`aiSettings.f.baseUrl.${form.protocol}` as MessageKey)}</HintText>
+                  <HintText>{t("aiSettings.f.authHeader.hint")}</HintText>
                 </div>
               </FormRow>
-              <FormRow label={t("aiSettings.f.apiKey")} htmlFor={ids.key}>
-                <SavedKeyField
-                  id={ids.key}
-                  hasSaved={hasSavedKey}
-                  draft={form.key}
-                  placeholder={t("aiSettings.f.apiKeyPlaceholder")}
-                  onChange={(key) => patchConnection({ key })}
-                />
-              </FormRow>
-              {form.protocol === "anthropic" && (
-                <FormRow label={t("aiSettings.f.authHeader")} top>
-                  <div className={s.stack}>
-                    <Segmented<AiAuthHeader>
-                      ariaLabel={t("aiSettings.f.authHeader")}
-                      value={form.authHeader}
-                      options={[
-                        { value: "x-api-key", label: "x-api-key" },
-                        { value: "authorization", label: "Authorization: Bearer" },
-                      ]}
-                      onChange={(authHeader) => patchConnection({ authHeader })}
-                    />
-                    <HintText>{t("aiSettings.f.authHeader.hint")}</HintText>
-                  </div>
-                </FormRow>
-              )}
-            </>
-          )}
-        </Group>
+            )}
+          </>
+        )}
+      </Group>
 
-        <Section title={t("aiSettings.models")}>
-          <div className={s.modelsBar}>
-            <HintText className={s.modelsHint}>{t("aiSettings.models.hint")}</HintText>
-            <Button
-              size="sm"
-              icon="cloud-arrow-down"
-              busy={fetched.state === "loading"}
-              onClick={() => void fetchModels()}
-            >
-              {t("aiSettings.models.fetch")}
-            </Button>
-          </div>
+      <Section title={t("aiSettings.models")}>
+        <div className={s.modelsBar}>
+          <HintText className={s.modelsHint}>{t("aiSettings.models.hint")}</HintText>
+          <Button
+            size="sm"
+            icon="cloud-arrow-down"
+            busy={fetched.state === "loading"}
+            onClick={() => void fetchModels()}
+          >
+            {t("aiSettings.models.fetch")}
+          </Button>
+        </div>
 
-          {fetched.state === "error" && (
-            <ErrorText icon="warning-circle">
-              <div>{t("aiSettings.models.fetchFailed")}</div>
-              <div className={`${s.fetchDetail} selectable`}>{fetched.text}</div>
-            </ErrorText>
-          )}
+        {fetched.state === "error" && (
+          <ErrorText icon="warning-circle">
+            <div>{t("aiSettings.models.fetchFailed")}</div>
+            <div className={`${s.fetchDetail} selectable`}>{fetched.text}</div>
+          </ErrorText>
+        )}
 
-          {fetched.state === "ok" && (
-            <ModelPicker
-              list={fetched.list}
-              filter={fetched.filter}
-              picked={new Set(form.models.map((d) => d.id.trim()))}
-              onFilter={(filter) => setFetched({ ...fetched, filter })}
-              onToggle={togglePicked}
-              onHide={() => setFetched({ state: "idle" })}
-            />
-          )}
+        {fetched.state === "ok" && (
+          <ModelPicker
+            list={fetched.list}
+            filter={fetched.filter}
+            picked={new Set(form.models.map((d) => d.id.trim()))}
+            onFilter={(filter) => setFetched({ ...fetched, filter })}
+            onToggle={togglePicked}
+            onHide={() => setFetched({ state: "idle" })}
+          />
+        )}
 
-          <Group>
-            {form.models.length === 0 ? (
-              <div className={s.noModels}>{t("aiSettings.models.empty")}</div>
-            ) : (
-              <div className={s.table}>
-                <div className={cx(s.row, decision && s.rowDecision, s.head)}>
-                  <span>{t("aiSettings.models.col.id")}</span>
-                  <span>{t("aiSettings.models.col.name")}</span>
+        <Group>
+          {form.models.length === 0 ? (
+            <div className={s.noModels}>{t("aiSettings.models.empty")}</div>
+          ) : (
+            <div className={s.table}>
+              <div className={cx(s.row, decision && s.rowDecision, s.head)}>
+                <span>{t("aiSettings.models.col.id")}</span>
+                <span>{t("aiSettings.models.col.name")}</span>
+                {!decision && (
+                  <>
+                    <span>{t("aiSettings.models.col.context")}</span>
+                    <span>{t("aiSettings.models.col.output")}</span>
+                    <span>{t("aiSettings.models.col.effort")}</span>
+                  </>
+                )}
+                <span />
+              </div>
+              {form.models.map((d, i) => (
+                <div className={cx(s.row, decision && s.rowDecision)} key={i}>
+                  <TextField
+                    mono
+                    aria-label={t("aiSettings.models.col.id")}
+                    value={d.id}
+                    invalid={!!problems[i]?.id}
+                    onChange={(e) => setRow(i, { id: e.target.value })}
+                  />
+                  <TextField
+                    aria-label={t("aiSettings.models.col.name")}
+                    value={d.name}
+                    onChange={(e) => setRow(i, { name: e.target.value })}
+                  />
                   {!decision && (
                     <>
-                      <span>{t("aiSettings.models.col.context")}</span>
-                      <span>{t("aiSettings.models.col.output")}</span>
-                      <span>{t("aiSettings.models.col.effort")}</span>
+                      <TextField
+                        mono
+                        aria-label={t("aiSettings.models.col.context")}
+                        value={d.context}
+                        invalid={!!problems[i]?.context}
+                        placeholder={t("aiSettings.models.unknown")}
+                        onChange={(e) => setRow(i, { context: e.target.value })}
+                      />
+                      <TextField
+                        mono
+                        aria-label={t("aiSettings.models.col.output")}
+                        value={d.output}
+                        invalid={!!problems[i]?.output}
+                        placeholder={t("aiSettings.models.unknown")}
+                        onChange={(e) => setRow(i, { output: e.target.value })}
+                      />
+                      <EffortCell
+                        id={d.id.trim() || d.name}
+                        efforts={d.efforts}
+                        onChange={(efforts) => setRow(i, { efforts })}
+                      />
                     </>
                   )}
-                  <span />
+                  <IconButton
+                    icon="x"
+                    size={14}
+                    label={t("aiSettings.models.remove", { id: d.id.trim() || d.name })}
+                    onClick={() => patchModels(form.models.filter((_, j) => j !== i))}
+                  />
                 </div>
-                {form.models.map((d, i) => (
-                  <div className={cx(s.row, decision && s.rowDecision)} key={i}>
-                    <TextField
-                      mono
-                      aria-label={t("aiSettings.models.col.id")}
-                      value={d.id}
-                      invalid={!!problems[i]?.id}
-                      onChange={(e) => setRow(i, { id: e.target.value })}
-                    />
-                    <TextField
-                      aria-label={t("aiSettings.models.col.name")}
-                      value={d.name}
-                      onChange={(e) => setRow(i, { name: e.target.value })}
-                    />
-                    {!decision && (
-                      <>
-                        <TextField
-                          mono
-                          aria-label={t("aiSettings.models.col.context")}
-                          value={d.context}
-                          invalid={!!problems[i]?.context}
-                          placeholder={t("aiSettings.models.unknown")}
-                          onChange={(e) => setRow(i, { context: e.target.value })}
-                        />
-                        <TextField
-                          mono
-                          aria-label={t("aiSettings.models.col.output")}
-                          value={d.output}
-                          invalid={!!problems[i]?.output}
-                          placeholder={t("aiSettings.models.unknown")}
-                          onChange={(e) => setRow(i, { output: e.target.value })}
-                        />
-                        <EffortCell
-                          id={d.id.trim() || d.name}
-                          efforts={d.efforts}
-                          onChange={(efforts) => setRow(i, { efforts })}
-                        />
-                      </>
-                    )}
-                    <IconButton
-                      icon="x"
-                      size={14}
-                      label={t("aiSettings.models.remove", { id: d.id.trim() || d.name })}
-                      onClick={() => patchModels(form.models.filter((_, j) => j !== i))}
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-          </Group>
-          {modelProblem >= 0 && <ErrorText>{modelMessage()}</ErrorText>}
+              ))}
+            </div>
+          )}
+        </Group>
+        {modelProblem >= 0 && <ErrorText>{modelMessage()}</ErrorText>}
 
-          <div className={s.addRow}>
-            <TextField
-              mono
-              aria-label={t("aiSettings.models.addPlaceholder")}
-              value={adding}
-              placeholder={t("aiSettings.models.addPlaceholder")}
-              onChange={(e) => setAdding(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter" || isImeEvent(e)) return;
-                // Enter here adds the model; it must not save the whole form.
-                e.preventDefault();
-                addTyped();
-              }}
-            />
-            <Button size="sm" icon="plus" disabled={!parseModelIds(adding).length} onClick={addTyped}>
-              {t("aiSettings.models.add")}
-            </Button>
-          </div>
-        </Section>
+        <div className={s.addRow}>
+          <TextField
+            mono
+            aria-label={t("aiSettings.models.addPlaceholder")}
+            value={adding}
+            placeholder={t("aiSettings.models.addPlaceholder")}
+            onChange={(e) => setAdding(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || isImeEvent(e)) return;
+              // Enter here adds the model; it must not save the whole form.
+              e.preventDefault();
+              addTyped();
+            }}
+          />
+          <Button size="sm" icon="plus" disabled={!parseModelIds(adding).length} onClick={addTyped}>
+            {t("aiSettings.models.add")}
+          </Button>
+        </div>
+      </Section>
 
-        <TestConnection scope="provider" state={test} chatgpt={!!account} onRun={() => void runTest()} />
+      <TestConnection scope="provider" state={test} chatgpt={!!account} onRun={() => void runTest()} />
 
-        {errors.general && <ErrorText>{errors.general}</ErrorText>}
-      </form>
-    </Sheet>
+      {errors.general && <ErrorText>{errors.general}</ErrorText>}
+    </FormSheet>
   );
 }
 
 function ChatgptAccount({
   account,
   busy,
+  link,
   onSignIn,
   onCancel,
   onSignOut,
 }: {
   account: AiChatgptView;
   busy: "sign_in" | "sign_out" | null;
+  link: SignInLink | null;
   onSignIn: () => void;
   onCancel: () => void;
   onSignOut: () => void;
@@ -595,8 +592,10 @@ function ChatgptAccount({
       )}
       {busy === "sign_in" ? (
         <span className={s.accountActions}>
-          <StatusLine tone="progress">{t("aiSettings.chatgpt.waiting.inline")}</StatusLine>
-          <LinkButton onClick={onCancel}>{t("btn.cancel")}</LinkButton>
+          <StatusLine tone={link?.browser_opened === false ? "warning" : "progress"}>
+            {t(link?.browser_opened === false ? "signIn.noBrowser" : "aiSettings.chatgpt.waiting.inline")}
+          </StatusLine>
+          <SignInLinks link={link} onCancel={onCancel} />
         </span>
       ) : (
         <span className={s.accountActions}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, Icon, LinkButton, Spinner } from "@hatoba/ui";
+import { Button, Icon, LinkButton, Spinner, Tooltip } from "@hatoba/ui";
 import { AppLogo } from "@/app/AppLogo";
 import { enterUnlocked } from "@/app/boot";
 import { errorMessage } from "@/app/errors";
@@ -113,7 +113,12 @@ export function UnlockScreen() {
           .catch(() => null);
         if (v?.retry_at) setRetryAt(v.retry_at);
       }
-      setError(errorMessage(t, e, { biometric: platform === "macos" ? "Touch ID" : "Windows Hello" }));
+      setError(
+        errorMessage(t, e, {
+          biometric:
+            platform === "harmonyos" ? t("host.biometricName") : platform === "macos" ? "Touch ID" : "Windows Hello",
+        }),
+      );
       if (err.code === "wrong_password" || err.code === "throttled" || err.code === "wrong_pin") setShake(true);
       requestAnimationFrame(() => {
         input.current?.focus();
@@ -189,7 +194,12 @@ export function UnlockScreen() {
   }, [biometricOn, lockReason]);
 
   const message = throttled ? t("err.throttled", { s: remaining }) : error;
-  const biometricLabel = platform === "macos" ? t("vault.unlock.touchId") : t("vault.unlock.hello");
+  const biometricLabel =
+    platform === "harmonyos"
+      ? t("host.biometricUnlock")
+      : platform === "macos"
+        ? t("vault.unlock.touchId")
+        : t("vault.unlock.hello");
 
   return (
     <div className={s.root}>
@@ -223,17 +233,17 @@ export function UnlockScreen() {
               }}
             />
             {/* Keeps the focus in the field, so typing and Enter go on from where they were. */}
-            <button
-              type="button"
-              className={s.reveal}
-              aria-label={revealed ? t("field.hide") : t("field.show")}
-              title={revealed ? t("field.hide") : t("field.show")}
-              disabled={throttled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setRevealed((v) => !v)}
-            >
-              <Icon name={revealed ? "eye-slash" : "eye"} />
-            </button>
+            <Tooltip label={revealed ? t("field.hide") : t("field.show")} whileLocked>
+              <button
+                type="button"
+                className={s.reveal}
+                disabled={throttled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setRevealed((v) => !v)}
+              >
+                <Icon name={revealed ? "eye-slash" : "eye"} />
+              </button>
+            </Tooltip>
             <button
               type="submit"
               className={s.go}

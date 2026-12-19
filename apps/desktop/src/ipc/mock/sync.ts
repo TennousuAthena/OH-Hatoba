@@ -1,5 +1,5 @@
 import { appError, type HatobaApi } from "../api";
-import type { SyncConfigInput, SyncStatus } from "../types";
+import type { SignInLink, SyncConfigInput, SyncStatus } from "../types";
 import * as D from "./data";
 import { delay, fail, type MockEmit, type MockState } from "./shared";
 
@@ -20,6 +20,9 @@ type SyncApi = Pick<
   | "sync_conflicts"
   | "sync_conflict_resolve"
   | "deploy_start"
+  | "deploy_sign_in"
+  | "deploy_sign_in_again"
+  | "deploy_sign_in_cancel"
   | "deploy_inspect"
   | "deploy_run"
   | "deploy_check"
@@ -47,17 +50,73 @@ export function createSyncMock(ctx: {
   syncDemo: string | null;
   deployDemo: string | null;
   workerDemo: string | null;
+  selfHostDemo: boolean;
 }): SyncMock {
-  const { state, emit, id, demo, syncDemo, deployDemo, workerDemo } = ctx;
+  const { state, emit, id, demo, syncDemo, deployDemo, workerDemo, selfHostDemo } = ctx;
 
   let conflicts = syncDemo === "conflict" ? [...D.CONFLICTS] : [];
   let devices = [...D.DEVICES];
   let sync: SyncStatus = makeSync();
   let syncGen = 0;
-  let deployment: { handle: string; failed: boolean; waited: boolean; url: string | null; upgrade: boolean } | null =
-    null;
+  let deployment: {
+    handle: string;
+    failed: boolean;
+    waited: boolean;
+    url: string | null;
+    upgrade: boolean;
+    /** Started by a sign-in to Cloudflare, not with an API token. */
+    signedIn: boolean;
+    /** Cloudflare stopped accepting the sign-in (`?deploy=expired`, or `expiredrun` at the upload), until the user signs in again. */
+    expired: boolean;
+  } | null = null;
+  let cancelSignIn: (() => void) | null = null;
+
+  /** The wait for the browser: 1.5 seconds, or until Cancel with `?deploy=signinwait`. */
+  async function browserSignIn(onLink: (link: SignInLink) => void) {
+    cancelSignIn?.();
+    const browserOpened = deployDemo !== "nobrowser";
+    onLink({ url: "https://dash.cloudflare.com/oauth2/auth?client_id=demo&state=demo", browser_opened: browserOpened });
+    const cancelled = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(
+        () => {
+          cancelSignIn = null;
+          resolve(false);
+        },
+        deployDemo === "signinwait" || !browserOpened ? 15 * 60_000 : 1500,
+      );
+      cancelSignIn = () => {
+        clearTimeout(timer);
+        cancelSignIn = null;
+        resolve(true);
+      };
+    });
+    if (cancelled) fail("cancelled", "the sign-in was cancelled");
+    if (deployDemo === "signinfail") fail("cloudflare_sign_in", "the Cloudflare sign-in did not finish");
+  }
+
+  /** What step 2 answers when the token or the sign-in does not reach the account. */
+  function refuseInspect(d: NonNullable<typeof deployment>) {
+    if (d.expired) fail("cloudflare_signed_out", "the Cloudflare sign-in has expired");
+    if (deployDemo !== "permission") return;
+    if (d.signedIn) fail("cloudflare_access", "the Cloudflare sign-in lacks D1 Edit", { permission: "d1" });
+    fail("cloudflare_permission", "token lacks D1 Edit", { permission: "d1" });
+  }
 
   function makeSync(): SyncStatus {
+    const s = demoSync();
+    return selfHostDemo && s.kind === "worker" ? selfHosted(s) : s;
+  }
+
+  function selfHosted(s: SyncStatus): SyncStatus {
+    return {
+      ...s,
+      endpoint: s.endpoint?.endsWith(".workers.dev") ? "sync.example.com" : s.endpoint,
+      database: null,
+      self_hosted: true,
+    };
+  }
+
+  function demoSync(): SyncStatus {
     const s = D.syncStatus();
     if (demo === "empty" || syncDemo === "none")
       return {
@@ -88,7 +147,10 @@ export function createSyncMock(ctx: {
     if (workerDemo === "available")
       return {
         ...s,
-        worker: { version: "0.1.0", update: { kind: "available", bundled: D.BUNDLED_WORKER, dismissed: false } },
+        worker: {
+          version: "0.1.0",
+          update: { kind: "available", bundled: D.BUNDLED_WORKER, dismissed: false },
+        },
       };
     if (workerDemo === "required" || workerDemo === "custom")
       return {
@@ -110,7 +172,10 @@ export function createSyncMock(ctx: {
         ...s,
         state: "paused",
         pending: 3,
-        worker: { version: "1.0.0", update: { kind: "app_required", bundled: D.BUNDLED_WORKER, dismissed: false } },
+        worker: {
+          version: "1.0.0",
+          update: { kind: "app_required", bundled: D.BUNDLED_WORKER, dismissed: false },
+        },
       };
     return s;
   }
@@ -134,7 +199,10 @@ export function createSyncMock(ctx: {
   function upgraded() {
     const paused = sync.state === "paused";
     const gen = syncGen;
-    setSync({ worker: { version: D.BUNDLED_WORKER, update: null }, state: paused ? "syncing" : sync.state });
+    setSync({
+      worker: { version: D.BUNDLED_WORKER, update: null },
+      state: paused ? "syncing" : sync.state,
+    });
     if (paused)
       setTimeout(() => {
         if (syncGen === gen) setSync({ state: "idle", pending: 0, last_synced_at: Date.now() });
@@ -146,6 +214,22 @@ export function createSyncMock(ctx: {
     return deployment;
   }
 
+  /**
+   * `?deploy=fail` fails the first upload, and `?deploy=expiredrun` has the sign-in end there; `expire` keeps it ended
+   * for the steps after.
+   */
+  function failUploadDemo(d: ReturnType<typeof needDeployment>, expire: boolean) {
+    if (deployDemo === "fail" && !d.failed) {
+      d.failed = true;
+      fail("cloudflare", "HTTP 500, code 10013", { cf_code: 10013 });
+    }
+    if (deployDemo === "expiredrun" && d.signedIn && !d.failed) {
+      d.failed = true;
+      if (expire) d.expired = true;
+      fail("cloudflare_signed_out", "the Cloudflare sign-in has expired");
+    }
+  }
+
   const itemCounts = () => ({
     hosts: state.hosts.length,
     keys: state.keys.length,
@@ -153,7 +237,7 @@ export function createSyncMock(ctx: {
   });
 
   function configuredSync(config: SyncConfigInput): SyncStatus {
-    return {
+    const s: SyncStatus = {
       ...D.syncStatus(),
       kind: config.kind,
       endpoint: config.kind === "worker" ? config.url.replace(/^https?:\/\//, "") : null,
@@ -162,6 +246,10 @@ export function createSyncMock(ctx: {
       counts: itemCounts(),
       ...(config.kind === "d1" && { worker: null }),
     };
+    if (config.kind !== "worker") return s;
+    // /v1/health tells the real app; here any address outside workers.dev is a self-hosted server.
+    const workersDev = /^https?:\/\/[^/]+\.workers\.dev(\/|$)/i.test(config.url);
+    return selfHostDemo || !workersDev ? selfHosted(s) : s;
   }
 
   return {
@@ -178,6 +266,7 @@ export function createSyncMock(ctx: {
         last_synced_at: null,
         counts: null,
         worker: null,
+        self_hosted: false,
       };
     },
     resetRestored: (config) => {
@@ -279,6 +368,7 @@ export function createSyncMock(ctx: {
         counts: null,
         conflicts: 0,
         worker: null,
+        self_hosted: false,
       };
       emit("sync://status", sync);
     },
@@ -296,7 +386,15 @@ export function createSyncMock(ctx: {
       await delay(700);
       if (deployDemo === "nobundle") fail("no_worker_bundle");
       if (token.length < 20) fail("cloudflare_token");
-      deployment = { handle: id("deploy"), failed: false, waited: false, url: null, upgrade: false };
+      deployment = {
+        handle: id("deploy"),
+        failed: false,
+        waited: false,
+        url: null,
+        upgrade: false,
+        signedIn: false,
+        expired: false,
+      };
       const accounts =
         deployDemo === "accounts"
           ? [
@@ -314,10 +412,40 @@ export function createSyncMock(ctx: {
         database_name: "hatoba",
       };
     },
-    deploy_inspect: async (handle, target) => {
+    deploy_sign_in: async (_page, onLink) => {
+      if (deployDemo === "nobundle") fail("no_worker_bundle");
+      await browserSignIn(onLink);
+      deployment = {
+        handle: id("deploy"),
+        failed: false,
+        waited: false,
+        url: null,
+        upgrade: false,
+        signedIn: true,
+        expired: deployDemo === "expired",
+      };
+      const accounts = [{ id: "0123456789abcdef0123456789abcdef", name: "Personal" }];
+      if (deployDemo === "accounts") accounts.push({ id: "fedcba9876543210fedcba9876543210", name: "Work" });
+      return {
+        handle: deployment.handle,
+        account_owned: false,
+        accounts,
+        worker_name: "hatoba-sync",
+        database_name: "hatoba",
+      };
+    },
+    deploy_sign_in_again: async (handle, _page, onLink) => {
       needDeployment(handle);
+      await browserSignIn(onLink);
+      needDeployment(handle).expired = false;
+    },
+    deploy_sign_in_cancel: async () => {
+      cancelSignIn?.();
+    },
+    deploy_inspect: async (handle, target) => {
+      const d = needDeployment(handle);
       await delay(800);
-      if (deployDemo === "permission") fail("cloudflare_permission", "token lacks D1 Edit", { permission: "d1" });
+      refuseInspect(d);
       const fresh = target.worker_name !== "hatoba-sync";
       return {
         subdomain: deployDemo === "nosub" ? null : "kc",
@@ -339,10 +467,8 @@ export function createSyncMock(ctx: {
       for (const step of steps) {
         onProgress({ step, status: "running" });
         await delay(step === "wait" ? 1500 : 600);
-        if (step === "upload" && deployDemo === "fail" && !d.failed) {
-          d.failed = true;
-          fail("cloudflare", "HTTP 500, code 10013", { cf_code: 10013 });
-        }
+        if (d.expired) fail("cloudflare_signed_out", "the Cloudflare sign-in has expired");
+        if (step === "upload") failUploadDemo(d, true);
         if (step === "wait" && deployDemo === "waiting" && !d.waited) {
           d.waited = true;
           d.url = `https://${target.worker_name}.${target.subdomain ?? "kc"}.workers.dev`;
@@ -362,6 +488,7 @@ export function createSyncMock(ctx: {
     deploy_cleanup: async (handle) => {
       const d = needDeployment(handle);
       await delay(900);
+      if (d.expired) fail("cloudflare_signed_out", "the Cloudflare sign-in has expired");
       d.failed = false;
     },
     deploy_cancel: async (handle) => {
@@ -410,9 +537,9 @@ export function createSyncMock(ctx: {
           };
     },
     deploy_upgrade_inspect: async (handle, target) => {
-      needDeployment(handle);
+      const d = needDeployment(handle);
       await delay(800);
-      if (deployDemo === "permission") fail("cloudflare_permission", "token lacks D1 Edit", { permission: "d1" });
+      refuseInspect(d);
       const version = sync.worker?.version ?? null;
       const stop =
         target.worker_name !== "hatoba-sync"
@@ -440,10 +567,7 @@ export function createSyncMock(ctx: {
         }
         onProgress({ step, status: "running" });
         await delay(step === "wait" ? 1500 : 600);
-        if (step === "upload" && deployDemo === "fail" && !d.failed) {
-          d.failed = true;
-          fail("cloudflare", "HTTP 500, code 10013", { cf_code: 10013 });
-        }
+        if (step === "upload") failUploadDemo(d, false);
         if (step === "wait" && deployDemo === "waiting" && !d.waited) {
           d.waited = true;
           return { url: `https://${sync.endpoint}`, ready: false };

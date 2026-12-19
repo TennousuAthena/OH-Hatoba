@@ -47,6 +47,7 @@ quote = "1"
 serde_json.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 hatoba-core = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"

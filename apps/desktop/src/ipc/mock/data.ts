@@ -1,3 +1,4 @@
+import type { KnownHostRecord } from "./shared";
 import { mockLocale } from "./visitor";
 import type {
   AvailableUpdate,
@@ -11,7 +12,6 @@ import type {
   ImportCandidate,
   ImportSource,
   KeyView,
-  LocalPrefs,
   ProxyView,
   QuickTarget,
   ServerStatsView,
@@ -342,6 +342,115 @@ export const KEYS: KeyView[] = [
   },
 ];
 
+export function knownHost(
+  id: string,
+  host: string,
+  port: number,
+  key_type: string,
+  key: string,
+  trusted: number,
+): KnownHostRecord {
+  const prefix: Record<string, string> = {
+    "ssh-ed25519": "AAAAC3NzaC1lZDI1NTE5AAAAI",
+    "ecdsa-sha2-nistp256": "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB",
+    "ssh-rsa": "AAAAB3NzaC1yc2EAAAADAQABAAABgQ",
+  };
+  return {
+    id,
+    host,
+    port,
+    key_type,
+    public_key: `${key_type} ${prefix[key_type]}${key}`,
+    fingerprint: `SHA256:${key.slice(0, 43)}`,
+    trusted_at: trusted,
+  };
+}
+
+/** Every saved SSH host but homelab-nas, which shows the first-connection prompt, and the recent quick connections. */
+export const KNOWN_HOSTS: KnownHostRecord[] = [
+  knownHost(
+    "kh-bastion",
+    "bastion.tky.example.net",
+    2222,
+    "ssh-ed25519",
+    "Bq7Rk2mWx9TzL4vN0aYc3HdJ8pUe6sFiGo1QwEr5Kt",
+    at(3, 2),
+  ),
+  knownHost("kh-api", "43.206.118.27", 22, "ssh-ed25519", "Lm4Qz8vWc1YkR7dTx0aN2bG5hJfU9sVr3KpE6oHi2n", at(3, 14)),
+  knownHost(
+    "kh-api-ecdsa",
+    "43.206.118.27",
+    22,
+    "ecdsa-sha2-nistp256",
+    "Xp2Lw7Rd4Tn9Kc1Vb6Mz3Qh8Jf5Gs0Ae4Ny7Uo2Ik9",
+    at(3, 14),
+  ),
+  knownHost("kh-api-02", "43.206.118.31", 22, "ssh-ed25519", "Hd3Ns8Kq1Wv6Zb4Xm9Lc2Rt7Py5Fg0Ju3Ea8Oi6Tk1", at(4, 9)),
+  knownHost("kh-db-01", "10.24.3.11", 22, "ssh-ed25519", "Ty6Gb1Mv8Rk3Nx5Qc0Lw2Zd9Hs4Jp7Fa1Ue6Oi3Kn8", at(5, 2)),
+  knownHost("kh-staging", "172.31.40.8", 22, "ssh-ed25519", "Wc9Nq4Ls2Kd7Vm1Xb6Rt3Hz8Jy5Pf0Ga2Ue9Oi4Tn7", at(6, 18)),
+  knownHost(
+    "kh-pihole",
+    "192.168.1.53",
+    22,
+    "ecdsa-sha2-nistp256",
+    "Qd1Rk7Mv3Wn9Lb5Xc2Zt8Hs4Jp6Fy0Ga3Ue7Oi1Tk5",
+    at(8, 30),
+  ),
+  knownHost("kh-db-02", "10.24.3.12", 22, "ssh-ed25519", "zj7lXjlRnVpBoccI6tSu8CNbFue3VLM6fLDCOeoa97q", at(5, 2)),
+  knownHost(
+    "kh-staging-worker",
+    "172.31.40.15",
+    22,
+    "ssh-ed25519",
+    "Hx3AbUvQZEd4MIiNXNWTw2G0w7yXfiCA1BqbglYTkZb",
+    at(6, 18),
+  ),
+  knownHost(
+    "kh-ci",
+    "192.168.50.21",
+    22,
+    "ecdsa-sha2-nistp256",
+    "EIJXFZu9WPw3R8gmmFECEqz1GFkrf1AbaWSwdejxxjn",
+    at(7, 21),
+  ),
+  knownHost("kh-edge", "159.89.204.73", 22, "ssh-ed25519", "L6YQpAukYm2k1LdE7c2AKm0rqyuKQKd5fKoaE5yiyJy", at(9, 1)),
+  knownHost("kh-pi", "raspberrypi.local", 22, "ssh-ed25519", "6zCpT2PMEWu8JBmMabbucCCxEV0yypBPhT89jgCIdat", at(9, 28)),
+  knownHost(
+    "kh-runner",
+    "build-runner.internal",
+    2222,
+    "ssh-ed25519",
+    "ik4W5ipubpF1U6Mf995Tw2k3DLhLO7MP7asjOStG3yD",
+    at(10, 12),
+  ),
+  knownHost("kh-quick", "10.0.8.21", 22, "ssh-ed25519", "Uf8Jm2Rq6Kv1Wb9Nx4Lc7Zd3Ht5Ps0Ga8Ye2Oi6Tn4", at(10, 7)),
+  knownHost(
+    "kh-old",
+    "203.0.113.40",
+    22,
+    "ssh-rsa",
+    "Ne4Vx9Lq2Rm7Kc1Wb5Zt8Hd3Jp6Fs0Ga4Uy9Oi2Tk7",
+    new Date(2025, 1, 11).getTime(),
+  ),
+];
+
+/** What the mock reads as an OpenSSH known_hosts file; ids and dates are filled in on import. */
+export const KNOWN_HOSTS_FILE: KnownHostRecord[] = [
+  knownHost("", "github.com", 22, "ssh-ed25519", "uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s", 0),
+  knownHost("", "github.com", 22, "ecdsa-sha2-nistp256", "p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM", 0),
+  knownHost("", "github.com", 22, "ssh-rsa", "4ijGn5xRCbYn6Ut8Q4kQx2PZ9Lw1Hd7Vb3Jy0Kc6Fs2", 0),
+  knownHost("", "gitlab.com", 22, "ssh-ed25519", "eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8", 0),
+  knownHost("", "bastion.tky.example.net", 2222, "ssh-ed25519", "Bq7Rk2mWx9TzL4vN0aYc3HdJ8pUe6sFiGo1QwEr5Kt", 0),
+  knownHost("", "43.206.118.27", 22, "ssh-ed25519", "Lm4Qz8vWc1YkR7dTx0aN2bG5hJfU9sVr3KpE6oHi2n", 0),
+  knownHost("", "10.24.3.11", 22, "ssh-ed25519", "Pk3Wd8Ls1Nq6Vb9Xm4Rt2Hz7Jy5Gf0Ca3Ue8Oi1Tn6", 0),
+  knownHost("", "10.24.3.12", 22, "ssh-ed25519", "Rf6Hn1Kq8Wv3Zb5Xm0Lc9Rt2Py7Fg4Ju6Ea1Oi3Tk8", 0),
+  knownHost("", "192.168.1.20", 22, "ecdsa-sha2-nistp256", "Gb2Mv7Rk4Nx9Qc1Lw6Zd3Hs8Jp5Fa0Ue2Oi7Kn4Ty1", 0),
+  knownHost("", "fe80::1c2b:3aff:fe4d:5e6f", 22, "ssh-ed25519", "Jm9Rq3Kv6Wb1Nx8Lc4Zd7Ht2Ps5Ga0Ye3Oi9Tn6Uf2", 0),
+];
+
+/** Hashed names that match no saved host, and other entries, that the mock file leaves out. */
+export const KNOWN_HOSTS_FILE_LEFT_OUT = { hashed: 3, skipped: 2 };
+
 export const FORWARDS: ForwardView[] = [
   {
     id: "f-pg",
@@ -439,37 +548,6 @@ export const SERVER_COMMANDS: string[] = [
   "vim",
 ];
 
-export const PREFS: LocalPrefs = {
-  language: "system",
-  appearance: "system",
-  density: "regular",
-  ui_zoom: 100,
-  host_probe: true,
-  auto_update_check: true,
-  ai_permission_mode: "manual",
-  ai_bypass_confirmed: false,
-  ai_notifications: true,
-  ai_panel_open: false,
-  ai_panel_width: 380,
-  default_proxy_id: null,
-  app_proxy_id: null,
-  auto_lock_minutes: 15,
-  lock_on_sleep: true,
-  lock_disconnects_sessions: false,
-  clipboard_clear_secs: 90,
-  hosts_view: "list",
-  hosts_sort: "recent",
-  hosts_stats: false,
-  dashboard_hidden_columns: [],
-  dashboard_interval_secs: 3,
-  dashboard_cpu_alert: 90,
-  dashboard_mem_alert: 90,
-  dashboard_disk_alert: 90,
-  close_action: "ask",
-  local_shell: null,
-  sftp_editor: null,
-};
-
 export const AVAILABLE_UPDATE: AvailableUpdate = {
   version: "0.2.0",
   notes: [
@@ -536,6 +614,7 @@ export function syncStatus(): SyncStatus {
     message: null,
     counts: { hosts: HOSTS.length, keys: KEYS.length, groups: GROUPS.length },
     worker: { version: BUNDLED_WORKER, update: null },
+    self_hosted: false,
     too_large: [],
   };
 }

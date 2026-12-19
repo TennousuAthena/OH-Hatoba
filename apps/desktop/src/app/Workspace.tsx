@@ -1,31 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { toast } from "@hatoba/ui";
-import { toggleAiPanel } from "@/features/ai/actions";
 import { EditFilesHost } from "@/features/ai/calls/EditFiles";
 import { useAiLifecycle } from "@/features/ai/lifecycle";
 import { ForwardsPage } from "@/features/hosts/ForwardsPage";
 import { HostEditPage } from "@/features/hosts/HostEditPage";
 import { TelnetEditPage } from "@/features/hosts/TelnetEditPage";
 import { HostsPage } from "@/features/hosts/HostsPage";
-import { useHostsUi } from "@/features/hosts/ui";
 import { KeysPage } from "@/features/keys/KeysPage";
 import { EditDialogs } from "@/features/sftp/EditDialogs";
 import { SessionDialogs } from "@/features/terminal/SessionDialogs";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useT } from "@/i18n";
 import { api } from "@/ipc/api";
-import { cx } from "@/lib/cx";
 import { lazyModule, useLazyModule, type LazyModule } from "@/lib/lazyModule";
-import { closeSessionTab, openLocalTerminal } from "@/session/connect";
 import { startForwardListeners } from "@/session/forwards";
 import { useLaunches } from "./launch";
+import { canGoBack, canGoForward, useHistory } from "./history";
 import { LoadFailed } from "./LoadFailed";
-import { useShortcuts, type ShortcutAction } from "./shortcuts";
+import { useMenuBarPlace } from "./menuBar";
+import { runCommand } from "./commands";
+import { useShortcuts } from "./shortcuts";
 import { Sidebar } from "./Sidebar";
+import { useSidebarAutoFold, useSidebarMode, useSidebarWidth } from "./sidebarLayout";
 import { StarPrompt } from "./StarPrompt";
 import { useApp, type Page } from "./store";
 import { useTabs } from "./tabs";
-import { TabBar } from "./TitleBar";
+import { TitleBar } from "./TitleBar";
 import { useAutoUpdateCheck } from "./update";
 import s from "./App.module.css";
 
@@ -33,6 +33,16 @@ import s from "./App.module.css";
 const aiPanel = lazyModule(() => import("@/features/ai/AiPanel"));
 const settings = lazyModule(() => import("@/features/settings/SettingsWindow"));
 const syncPage = lazyModule(() => import("@/features/sync/SyncPage"));
+
+/** Tells the menu bar whether there is a session to close and a page to go back or forward to. */
+function useFeedMenuBar() {
+  const onHome = useTabs((st) => st.active === "home");
+  const back = useHistory(canGoBack);
+  const forward = useHistory(canGoForward);
+  useEffect(() => {
+    useMenuBarPlace.setState({ onHome, back, forward });
+  }, [onHome, back, forward]);
+}
 
 /** Awaited with the workspace's code, so a panel left open shows with the first frame. */
 export async function warm() {
@@ -49,6 +59,7 @@ export function WorkspaceMain() {
   const unlocked = phase === "unlocked";
 
   useAiLifecycle();
+  useFeedMenuBar();
   useActivityPing(unlocked);
   useAutoUpdateCheck(unlocked);
   useLaunches(unlocked);
@@ -109,9 +120,9 @@ function Main() {
   }, [aiOpen, restoredAiOpen]);
   const tabs = useTabs((st) => st.tabs);
   const active = useTabs((st) => st.active);
-  // Only the terminals stay mounted behind the lock screen; the home page and its dialogs go.
+  // Only the terminals stay mounted behind the lock screen; the page and its dialogs go.
   const locked = useApp((st) => st.phase === "locked");
-  const rail = active === "home" && !locked;
+  const showPage = active === "home" && !locked;
   const panel = useLazyModule(aiPanel, aiOpen);
   const AiPanel = panel.module?.AiPanel;
   // Hiding the panel and showing it again tries the code once more.
@@ -119,68 +130,48 @@ function Main() {
     if (panel.failed) toast(t("err.internal"), "error");
   }, [panel.failed, t]);
 
-  const onShortcut = useCallback((action: ShortcutAction) => {
-    const app = useApp.getState();
-    // Behind the lock screen the tabs stay as they are.
-    if (app.phase === "locked") return;
-    const tabsState = useTabs.getState();
-    switch (action) {
-      case "search":
-      case "newTab":
-        if (app.page.kind !== "hosts") {
-          app.navigate({ kind: "hosts", group: null });
-          useHostsUi.getState().clearFilters();
-        }
-        tabsState.activate("home");
-        app.focusSearch();
-        break;
-      case "newLocal":
-        void openLocalTerminal();
-        break;
-      case "closeTab":
-        if (tabsState.active !== "home") void closeSessionTab(tabsState.active);
-        break;
-      case "nextTab":
-        tabsState.cycle(1);
-        break;
-      case "prevTab":
-        tabsState.cycle(-1);
-        break;
-      case "settings":
-        app.openSettings(true);
-        break;
-      case "lock":
-        void app.lock();
-        break;
-      case "aiPanel":
-        toggleAiPanel();
-        break;
-    }
-  }, []);
-  useShortcuts(platform, onShortcut);
+  useShortcuts(platform, runCommand);
 
   return (
-    <div className={s.window}>
-      <TabBar onNewTab={() => onShortcut("newTab")} onCloseTab={(id) => void closeSessionTab(id)} />
-      <div className={s.workspace}>
-        {/* The rail navigates the home tab, so a session's tab has the window's whole width. */}
-        {rail && <Sidebar />}
-        <div className={cx(s.content, rail && s.contentBeside)}>
-          <div className={s.body}>
-            {rail && (
-              // A new page fades in, keyed so that going from one to another plays it again.
-              <div key={page.kind} className={s.page}>
-                <HomePage page={page} />
-              </div>
-            )}
-            {tabs.map((tab) => (
-              <TerminalView key={tab.id} tab={tab} active={active === tab.id} />
-            ))}
-            {rail && <StarPrompt />}
-          </div>
-          {aiOpen && AiPanel && <AiPanel slotId={active} animate={!restoredAiOpen} />}
+    <Frame sidebar={<Sidebar onNewTab={() => runCommand("newTab")} />}>
+      <div className={s.content}>
+        <div className={s.body}>
+          {showPage && (
+            // A new page fades in, keyed so that going from one to another plays it again.
+            <div key={page.kind} className={s.page}>
+              <HomePage page={page} />
+            </div>
+          )}
+          {tabs.map((tab) => (
+            <TerminalView key={tab.id} tab={tab} active={active === tab.id} />
+          ))}
+          {showPage && <StarPrompt />}
         </div>
+        {aiOpen && AiPanel && <AiPanel slotId={active} animate={!restoredAiOpen} />}
       </div>
+    </Frame>
+  );
+}
+
+/**
+ * The title row and the sidebar around the content. Apart from Main, so that dragging the sidebar's edge
+ * re-renders the frame and not the page inside it.
+ */
+function Frame({ sidebar, children }: { sidebar: ReactNode; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const mode = useSidebarMode();
+  const width = useSidebarWidth();
+  useSidebarAutoFold(ref);
+  return (
+    <div
+      ref={ref}
+      className={s.window}
+      data-sidebar={mode}
+      style={{ "--sidebar-width": `${width}px` } as CSSProperties}
+    >
+      <TitleBar />
+      {mode !== "hidden" && sidebar}
+      {children}
     </div>
   );
 }

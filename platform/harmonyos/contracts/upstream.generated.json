@@ -45,6 +45,15 @@
       "signature": "",
       "result": "void"
     },
+    "appMenuSet": {
+      "command": "app_menu_set",
+      "parameters": [
+        "menu"
+      ],
+      "channels": [],
+      "signature": "menu: AppMenuInput",
+      "result": "void"
+    },
     "traySetMenu": {
       "command": "tray_set_menu",
       "parameters": [
@@ -572,6 +581,42 @@
       "channels": [],
       "signature": "keyId: string, hostId: string",
       "result": "null"
+    },
+    "knownHostsList": {
+      "command": "known_hosts_list",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "KnownHostView[]"
+    },
+    "knownHostDelete": {
+      "command": "known_host_delete",
+      "parameters": [
+        "host",
+        "port"
+      ],
+      "channels": [],
+      "signature": "host: string, port: number",
+      "result": "null"
+    },
+    "knownHostsImportPreview": {
+      "command": "known_hosts_import_preview",
+      "parameters": [
+        "path"
+      ],
+      "channels": [],
+      "signature": "path: string | null",
+      "result": "KnownHostsImportPreview"
+    },
+    "knownHostsImport": {
+      "command": "known_hosts_import",
+      "parameters": [
+        "path",
+        "ids"
+      ],
+      "channels": [],
+      "signature": "path: string | null, ids: string[]",
+      "result": "number"
     },
     "sshConnect": {
       "command": "ssh_connect",
@@ -1258,6 +1303,38 @@
       "signature": "apiToken: string, accountId: string | null",
       "result": "DeployStart"
     },
+    "deploySignIn": {
+      "command": "deploy_sign_in",
+      "parameters": [
+        "page",
+        "link"
+      ],
+      "channels": [
+        1
+      ],
+      "signature": "page: SignInPageInput, link: Channel<SignInLink>",
+      "result": "DeployStart"
+    },
+    "deploySignInAgain": {
+      "command": "deploy_sign_in_again",
+      "parameters": [
+        "handle",
+        "page",
+        "link"
+      ],
+      "channels": [
+        2
+      ],
+      "signature": "handle: string, page: SignInPageInput, link: Channel<SignInLink>",
+      "result": "null"
+    },
+    "deploySignInCancel": {
+      "command": "deploy_sign_in_cancel",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "void"
+    },
     "deployInspect": {
       "command": "deploy_inspect",
       "parameters": [
@@ -1391,6 +1468,22 @@
       "signature": "prefs: LocalPrefs",
       "result": "null"
     },
+    "autostartGet": {
+      "command": "autostart_get",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "boolean"
+    },
+    "autostartSet": {
+      "command": "autostart_set",
+      "parameters": [
+        "enabled"
+      ],
+      "channels": [],
+      "signature": "enabled: boolean",
+      "result": "boolean"
+    },
     "starPromptGet": {
       "command": "star_prompt_get",
       "parameters": [],
@@ -1487,10 +1580,14 @@
     "aiChatgptSignIn": {
       "command": "ai_chatgpt_sign_in",
       "parameters": [
-        "providerId"
+        "providerId",
+        "page",
+        "link"
       ],
-      "channels": [],
-      "signature": "providerId: string | null",
+      "channels": [
+        2
+      ],
+      "signature": "providerId: string | null, page: SignInPageInput, link: Channel<SignInLink>",
       "result": "AiChatgptSignIn"
     },
     "aiChatgptSignInCancel": {
@@ -2157,6 +2254,7 @@
     "window://close-prompt": "ClosePromptEvent",
     "app://notification-click": "NotificationTarget",
     "tray://update": "TrayUpdateEvent",
+    "app-menu://action": "AppMenuEvent",
     "cli://activity": "CliActivityEvent"
   },
   "dtos": {
@@ -2215,6 +2313,12 @@
     "AiUsage": "cda5bf08509d394372b6fc1cfa4f8f7873d3fd0e0b7240afba32418cc7231116",
     "AppError": "7c0b77c39383a76c15342af2cfe3ad34d285cc85f1557fc57f580e1cbab78393",
     "AppInfo": "16808fd47a297b364750dc98f480c6c908761c403f9d899e29d7e04de0a19dbf",
+    "AppMenuAction": "d57b69b6695cac9fd52ba3cd89b3ad37045cc8cdb5d7efd95aa13a4e70b9ebda",
+    "AppMenuEntry": "e4db95ff41d913e624fde3365e371f24fd80b3f39398f0b52d2170ed8d111b45",
+    "AppMenuEvent": "b85bf9f2863e8b7832a27e895ccd50a098b4e76718261a22b325e7e82d5dcf26",
+    "AppMenuInput": "5fcf8f2c17c57781ec42ece6f1b414e6039099a411f2a0b7683e7592e957a37c",
+    "AppSubmenu": "2068f9e2c5d4a748fb79f8d2faa6eec0fae4a94eeb02f4be39c7e3e7e62e2697",
+    "AppSubmenuRole": "dfc5c0c39f722801fbcf386ffd2bdde0a0e63f23714e8d7547c39db18ec35389",
     "Appearance": "459d3b2fbea432ae470fa2bc126e6e274a3b68c420d092dcf559b321a5da6615",
     "AuthBanner": "39bd68986be026edc35aaee52d5e894cae0cafe5718e998cf4b1c2a688872c36",
     "AuthKind": "59bdfab037e7f058382d22d77671402ea88380b0021fff7d93eaba0b986e0bf7",
@@ -2257,7 +2361,7 @@
     "DirectoryListing": "46b1047562b2a252a690da3062e13098439c628d726b4afa753d2a02fa11b83b",
     "DroppedFile": "639f29369275b4a82029e8011b8cefa5470bd7ebca815f4c9faf88ad92066eac",
     "DroppedFileRefusal": "e0e08dee71ba4874709425af07ace3a2001bbd3156bc8d4be8ce23908c305ecf",
-    "ErrorCode": "46cb6e1f3e1e105fa286f5b897207336d40f9e3d8b4e4efbd44138f390c70efa",
+    "ErrorCode": "8df356b3ad561954af32ee808a1ef5d21210404a0f5dec5aaac54c33b1ad5c70",
     "FailedForwardView": "252f5686df00397e0d283705847f07e08b6fea37c0ce749e62682e2167cfbd6d",
     "FileEntry": "e3006b586ed029962c6670d1c663437d53340986262cfd5f72a5ee4f1a4a60f9",
     "FileStat": "39e1a72e4b282343561949d5753ea5535305a1c354524b9be28b96b7609a8228",
@@ -2287,10 +2391,15 @@
     "KeyImportInput": "590e6cf5d8b6a4352e945745be00110c05fed0247a627015d6fe2169acce9e22",
     "KeyParseErrorKind": "947079b9db7e5158f926e6e09fb775ddb81a87f831a922e7b855bab5c19d950f",
     "KeyView": "4fa8c753a6f898a4163cb31bb33526dc4823e5a152f0ed9c59f7da2364de1ee5",
+    "KnownHostCandidate": "cac191a1be4add4af573b1296c442098e3b2f4e44ba01445402208ccf7cc6b45",
+    "KnownHostImportStatus": "9d3911eb7e88a6d7a745bca5bc5316b6db74262f62ba7ec95824db6b281473a0",
+    "KnownHostKeyView": "a4e8b1148c18ef6cc8f54ebb87c4f7d8703bd3db9030d9ee6753bdccd2203ad4",
+    "KnownHostView": "72f6778d57e57296bb2250391a212b0c31051f421e8edfa7d22f8cc6ac360a8a",
+    "KnownHostsImportPreview": "6073614fa014264ef9ce26f2eaf79ef75c57f591a820f051e2dadc755f3e3c71",
     "Language": "a355c19f6c57d52d6a5114e69004042ba04678655f4d51aaeb2f7393ead6e7c6",
     "LaunchEvent": "9ae0e8c72434ccaf3d67e46e24278ffbec4ca3642bb39090c60edec704a1c7dd",
     "LocalOpenOptions": "5f5ba9ae2d82a61db50f15be00481a6224bac700f4560344a9665f8c3461316d",
-    "LocalPrefs": "52909ca28adc719a38cb60890d87aa09c81dc3ee140925599c650a148bd547eb",
+    "LocalPrefs": "dfcc654d24a02dd3142b33782273ea6a86fdbc2a7b0acbe005ea0e668ac58326",
     "LocalShellKind": "58ff8a4b92881aa5102eea0953df87d49624c4e2a25bf8b4eebd122b8288315a",
     "LocalShellView": "6f106d7af5ca87bd8c1e2d781b510b680e11ba74017802a045a6890c221fb70c",
     "LockReason": "82d017280f2f9743a0adc01bae0fa928f7510ad01504df44c7c9c047d4e14348",
@@ -2323,6 +2432,7 @@
     "ProxyMode": "ccb2d62ac1b3c8d9ad78014188485f5918aa9b577700af0aed68de0d9729532e",
     "ProxyView": "a18b9622b4df036571e655120c07ee081777c0fd99f36382309e6850b86c9508",
     "QuickTarget": "2e114965da10a6e0d6fbd7a9394b7d0f2c2da53e51ff71bc3989aed7bb1d497e",
+    "ReduceMotion": "65a8e403e95d8e51d68a5511921e49180117221ea58b25525c275e69fd4a0e1d",
     "RemoteEditEvent": "bdf9ad53e1115f7942655855a40c57423f5b5009b729ffbe94d0479038a42177",
     "RemoteEditQuitEvent": "1da2700c686c7ed41cd7c2d36619c96728b241bddffff82233e448d4e5355419",
     "RemoteEditState": "acf984493193f32a04e0a6bb10e67d0385d3358450f4be788336c614a71e5909",
@@ -2338,6 +2448,9 @@
     "SessionStateEvent": "c045dd7cc8fd894b349ef7a2b95d1ce079b1124e51ffb6c1ffbd334c4968ebb4",
     "SettingsPatch": "d6ebfad9bc0980fbd9b8d7370e426a61017a86209e517ce64fbeec29a4d3da53",
     "SettingsView": "9aa39796478fc6c1b12e15dbaa66fe15a61ef04ed7bb925875a08a1d7cc7943a",
+    "SignInLink": "48a4c627dd2c0aa3918b7a7f538725e063a40cd9da8019158fdbc09e716e1e3c",
+    "SignInPageInput": "813516c68b5e8c722c2b0cc26257c1242be7f86473b6082c1e34a8ff508c612c",
+    "SignInPageText": "9da092645a394f233ebf31e80d3d06c4b416d73f56f9c5bf043fc6e442360d3c",
     "SkillDetail": "462e1b89e7bf09143862481975f47cbf76348571522f2d553044897d5cd648d6",
     "SkillFileView": "e75097046f6c66ee900a1aa4241194adee228c731e30974135e927aa56c92d06",
     "SkillImportPreview": "9d80fd6fca295c08b7fd81d2005d8b7ad80b4fe0da049345aaa351652976e3ff",
@@ -2345,13 +2458,14 @@
     "SkillIssue": "4f8b378de84980fbd2fcab1751755891d6300336dc51f1e290c3351416051a2d",
     "SkillView": "7d229b82ef88e2afcf7ea901c4a315e9c6897d43a8ae9d1eaea71d9dc9e8740d",
     "SshErrorKind": "c4c302346ed79100fbdbefda964866c3e29877447c6686e133c8a7083fb71cc5",
+    "StandardMenuItem": "b07709555d69511df0e9b570c34460eb584ac247d6a7c4d742f18a7e28879b2e",
     "StarPrompt": "533ceedf0746b0f8d50ae3df10200f69312f7e721623efad8ee1b1c544da58a5",
     "StatsEvent": "a1607f418b627cd46b06f88ffeaea8e5bdfa11a7504023f6bb10931805ed60f2",
     "SyncConfigInput": "6c4f0b42f5ae23eb3db9f1d664e312c7183877b16c9b067333f09c3edb8bdcdf",
     "SyncCounts": "184b8e145d8272301639f453fac8f847155fd7801f23435cfa41a6dbd50cb7a3",
     "SyncKind": "83c2c505fe85143a5756ab042e102ebe06657063dd066114cd6f8eaec27f96b2",
     "SyncState": "a9cd8c45c2b78407e4f49b66621ac8ce4268552e763bdde0d9e1a42d0d5d0b56",
-    "SyncStatus": "6bd622675d8b716b4e54ef32c5b81071ef000ca3ab5ca10dee614e49092df6ef",
+    "SyncStatus": "12d9c01baf0502eb4970e6289e9bd51754c2f3541d0d2013bd7e03368716c12e",
     "SyncTestResult": "e250b945eb07cc040012fa0de3d16af4451c9de6c51f855eff02bb61c0d04976",
     "TagCount": "033b346dba13ce1dec3fe382b70bb701f800eeaed3b16239b8f050a7e9f9de30",
     "TelnetHostInput": "6894288d95cb11fd7999e269e62f112283f0eb3f94a08bfb234f84069f0705f6",

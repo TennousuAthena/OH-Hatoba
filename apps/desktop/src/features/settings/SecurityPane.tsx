@@ -5,7 +5,7 @@ import { useApp } from "@/app/store";
 import { useT } from "@/i18n";
 import { api } from "@/ipc/api";
 import { shortcutLabel } from "@/lib/platform";
-import { ChangePasswordDialog, NewRecoveryDialog, SetPinDialog, VerifyPasswordDialog } from "./dialogs";
+import { SetPinDialog, VaultSecretDialogs, VerifyPasswordDialog } from "./dialogs";
 import { durationLabel } from "./durations";
 import { Pane, Section, SettingRow, usePrefs } from "./shared";
 import s from "./SecurityPane.module.css";
@@ -23,10 +23,10 @@ export function SecurityPane() {
   const vault = useApp((st) => st.vault);
   const [prefs, setPrefs] = usePrefs();
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [newCode, setNewCode] = useState<string | null>(null);
 
   const mac = platform === "macos";
-  const biometricLabel = mac ? t("settings.sec.touchId") : t("settings.sec.hello");
+  const biometricLabel =
+    platform === "harmonyos" ? t("host.biometricUnlock") : mac ? t("settings.sec.touchId") : t("settings.sec.hello");
 
   const setBiometric = async (on: boolean) => {
     if (on) return setDialog("hello");
@@ -144,7 +144,13 @@ export function SecurityPane() {
 
       {dialog === "hello" && (
         <VerifyPasswordDialog
-          body={mac ? t("settings.verify.touchId") : t("settings.verify.hello")}
+          body={
+            platform === "harmonyos"
+              ? t("host.biometricVerify")
+              : mac
+                ? t("settings.verify.touchId")
+                : t("settings.verify.hello")
+          }
           onClose={() => setDialog(null)}
           onVerify={async (pw) => {
             await api.biometric_enable(pw);
@@ -153,15 +159,7 @@ export function SecurityPane() {
         />
       )}
       {dialog === "pin" && <SetPinDialog onClose={() => setDialog(null)} />}
-      {dialog === "recovery" && (
-        <VerifyPasswordDialog
-          body={t("settings.verify.recovery")}
-          onClose={() => setDialog(null)}
-          onVerify={async (pw) => setNewCode(await api.vault_rotate_recovery(pw))}
-        />
-      )}
-      {dialog === "password" && <ChangePasswordDialog onClose={() => setDialog(null)} />}
-      {newCode && <NewRecoveryDialog code={newCode} onClose={() => setNewCode(null)} />}
+      <VaultSecretDialogs open={dialog} onClose={() => setDialog(null)} />
     </Pane>
   );
 }

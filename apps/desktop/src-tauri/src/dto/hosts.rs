@@ -313,6 +313,62 @@ pub struct KeyView {
     pub used_by: Vec<String>,
 }
 
+/// The host keys trusted for one address and port.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KnownHostView {
+    /// The address as typed, never the resolved IP, as the host key check looks it up.
+    pub host: String,
+    pub port: u16,
+    /// One per key type, the first trusted first.
+    pub keys: Vec<KnownHostKeyView>,
+    /// IDs of the saved SSH hosts at this address and port.
+    pub used_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KnownHostKeyView {
+    pub key_type: String,
+    /// The OpenSSH public key line.
+    pub public_key: String,
+    pub fingerprint: String,
+    pub trusted_at: i64,
+}
+
+/// A host key found in an OpenSSH `known_hosts` file.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KnownHostCandidate {
+    pub id: String,
+    /// As the file names it, or as the saved host does when the file hashes the name or matches
+    /// it with a pattern.
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub fingerprint: String,
+    pub status: KnownHostImportStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum KnownHostImportStatus {
+    New,
+    /// This key is already trusted for the address and port.
+    Trusted,
+    /// Another key of the type is trusted for the address and port, and the import keeps it.
+    Differs,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KnownHostsImportPreview {
+    /// The file read.
+    pub location: String,
+    pub candidates: Vec<KnownHostCandidate>,
+    /// Hashed names that match no saved host.
+    pub hashed: u32,
+    /// Other names and lines left out: patterns that match no saved host, certificate
+    /// authorities, revoked keys, key types Hatoba never checks, and lines that don't parse.
+    pub skipped: u32,
+}
+
 #[derive(Debug, Clone, Deserialize, Type)]
 pub struct KeyImportInput {
     pub name: String,

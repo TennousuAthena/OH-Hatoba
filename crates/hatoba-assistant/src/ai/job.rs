@@ -22,8 +22,8 @@ use super::{AiEnv, MCP_PREFIX, conn, files, lock, memory, parse, search};
 use crate::http::Http;
 use crate::mcp::{McpManager, OfferedTool};
 
-pub(super) const DISCONNECTED: &str = "The terminal tab is disconnected, so the command did not run. Ask \
-     the user to reconnect the tab.";
+pub(super) const DISCONNECTED: &str = "The session is disconnected, so the command did not run. \
+     Ask the user to reconnect it.";
 
 pub(super) enum WebSearch {
     Service(SearchConfig),
@@ -150,7 +150,7 @@ impl Job {
                 Err(message) => Self::error(message),
             },
             BuiltinTool::ReadTerminal | BuiltinTool::SendInput => Self::error(format!(
-                "{} runs in the terminal tab and cannot run here.",
+                "{} runs in the terminal and cannot run here.",
                 tool.name()
             )),
             BuiltinTool::CallMcpTool => Self::error(format!("There is no tool named \"{name}\".")),
@@ -184,7 +184,9 @@ impl Job {
             Self::RunCommand(args) => run_command(env, session_id, &args, cancel).await,
             Self::Memory(args, place) => {
                 let mut v = lock(vault);
-                if v.is_unlocked() {
+                if cancel.is_cancelled() {
+                    (ToolStatus::Cancelled, String::new())
+                } else if v.is_unlocked() {
                     memory::run(&mut v, place.as_ref(), &args)
                 } else {
                     (ToolStatus::Error, "The vault is locked.".to_owned())
@@ -378,7 +380,7 @@ mod tests {
             assert!(matches!(
                 job,
                 Job::Ready(ToolStatus::Error, msg)
-                    if msg == format!("{name} runs in the terminal tab and cannot run here.")
+                    if msg == format!("{name} runs in the terminal and cannot run here.")
             ));
         }
     }

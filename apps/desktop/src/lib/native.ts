@@ -1,16 +1,6 @@
 import { isTauri, isHarmonyOS } from "@/ipc/api";
 import { hostService } from "./hostServices";
 
-export async function copyText(text: string): Promise<void> {
-  if (isHarmonyOS()) return hostService("clipboard_write", { text });
-  if (isTauri()) {
-    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-    await writeText(text);
-    return;
-  }
-  await navigator.clipboard.writeText(text);
-}
-
 /**
  * In a plain browser there is no dialog, so the suggested name is returned (the mock backend
  * turns it into a download).

@@ -1,12 +1,12 @@
 //! Process-wide state managed by Tauri. Secrets only ever live here, in Rust (spec §3.2).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use std::time::Instant;
 
 use crate::host::{AppHandle, Manager};
-use hatoba_core::vault::Vault;
+use hatoba_core::vault::{Clock, SystemClock, Vault};
 
 use crate::app_proxy::AppProxy;
 #[cfg(feature = "desktop-host")]
@@ -14,7 +14,7 @@ use crate::cli_access::CliAccess;
 use crate::connection::Connections;
 use crate::dashboard::Dashboard;
 use crate::deploy::Deployments;
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 #[cfg(feature = "desktop-host")]
 use crate::local::LocalManager;
 use crate::lock::LockPolicy;
@@ -62,6 +62,7 @@ pub struct AppState {
     pub lock_policy: LockPolicy,
     unlocked: Arc<AtomicBool>,
     ui_zoom: AtomicU32,
+    page_epoch: AtomicU64,
     last_activity: Mutex<Instant>,
 }
 
@@ -113,6 +114,7 @@ impl AppState {
             lock_policy: LockPolicy::default(),
             unlocked,
             ui_zoom: AtomicU32::new(ui_zoom),
+            page_epoch: AtomicU64::new(0),
             last_activity: Mutex::new(Instant::now()),
         }
     }
@@ -152,13 +154,11 @@ impl AppState {
         &self,
         f: impl FnOnce(&mut Vault) -> AppResult<R> + Send + 'static,
     ) -> AppResult<R> {
-        let vault = Arc::clone(&self.vault);
-        blocking(move || {
-            let mut guard = vault.lock_unpoisoned();
-            if !guard.is_unlocked() {
+        self.vault_blocking(move |v| {
+            if !v.is_unlocked() {
                 return Err(AppError::locked());
             }
-            f(&mut guard)
+            f(v)
         })
         .await
     }
@@ -166,6 +166,38 @@ impl AppState {
     /// Lock-free check for window events on the main thread.
     pub fn is_unlocked(&self) -> bool {
         self.unlocked.load(Ordering::Acquire)
+    }
+
+    /// Without the vault's mutex, which a slow vault operation can hold: what does not read the
+    /// vault, such as keystrokes, does not wait behind it.
+    pub(crate) fn check_unlocked(&self) -> AppResult<()> {
+        if self.is_unlocked() {
+            Ok(())
+        } else {
+            Err(AppError::locked())
+        }
+    }
+
+    /// Bumped at each reload, for what a page started to tell that the page is gone: an open in
+    /// flight during the reload registers its session after the teardown took the others.
+    pub(crate) fn page_epoch(&self) -> u64 {
+        self.page_epoch.load(Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "desktop-host")]
+    pub(crate) fn bump_page_epoch(&self) {
+        self.page_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn check_page_epoch(&self, epoch: u64) -> AppResult<()> {
+        if self.page_epoch() == epoch {
+            Ok(())
+        } else {
+            Err(AppError::new(
+                ErrorCode::Cancelled,
+                "window reloaded before the session finished opening",
+            ))
+        }
     }
 
     /// Cached device-local zoom preference so window events never lock the vault mutex.
@@ -202,10 +234,7 @@ pub fn state(app: &AppHandle) -> crate::host::State<'_, AppState> {
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default()
+    SystemClock.now_ms()
 }
 
 pub async fn blocking<R: Send + 'static>(

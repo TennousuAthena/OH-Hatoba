@@ -258,6 +258,8 @@ struct HealthWire {
     #[serde(default)]
     api: u32,
     initialized: bool,
+    #[serde(default)]
+    self_hosted: bool,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +292,8 @@ struct VaultWire {
     recovery_vault_key: String,
     #[serde(default)]
     seq: u64,
+    #[serde(default)]
+    created_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +419,7 @@ impl SyncBackend for WorkerBackend {
             version: w.version,
             api: w.api,
             initialized: w.initialized,
+            self_hosted: w.self_hosted,
         })
     }
 
@@ -514,6 +519,7 @@ impl SyncBackend for WorkerBackend {
             protected_vault_key: w.protected_vault_key,
             recovery_vault_key: w.recovery_vault_key,
             seq: w.seq,
+            created_at: w.created_at,
         })
     }
 
@@ -583,11 +589,7 @@ impl SyncBackend for WorkerBackend {
 
     async fn revoke_device(&self, device_id: &str) -> Result<()> {
         // Device ids are UUIDs; refuse anything that could alter the path.
-        if device_id.is_empty()
-            || !device_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        if !crate::vault::valid_id(device_id) {
             return Err(Error::InvalidUrl("invalid device id".into()));
         }
         self.call_session(Method::DELETE, &format!("/v1/devices/{device_id}"), None)
@@ -723,5 +725,19 @@ mod tests {
             expires_at: 1,
         };
         assert!(!format!("{s:?}").contains("secret-token"));
+    }
+
+    #[tokio::test]
+    async fn revoke_device_rejects_ids_longer_than_64_bytes() {
+        let backend = WorkerBackend::new("https://sync.example.com").unwrap();
+        let too_long = "a".repeat(65);
+        assert!(matches!(
+            backend.revoke_device(&too_long).await,
+            Err(Error::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            backend.revoke_device("../other").await,
+            Err(Error::InvalidUrl(_))
+        ));
     }
 }

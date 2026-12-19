@@ -31,6 +31,55 @@ describe("HarmonyOS transport", () => {
     bridge.close();
   });
 
+  it("uses the same document grant for known-host preview and import", async () => {
+    const port = new Port();
+    const bridge = new HostBridge(port as unknown as MessagePort);
+    const api = await createHarmonyApi(bridge);
+    const grant = "generated-document-handle";
+    const preview = api.known_hosts_import_preview(grant);
+    expect(port.messages[0]).toMatchObject({ command: "known_hosts_import_preview", args: { path: grant } });
+    port.reply({ location: "known_hosts", candidates: [], hashed: 0, skipped: 0 });
+    await preview;
+    const imported = api.known_hosts_import(grant, ["k1"]);
+    expect(port.messages[1]).toMatchObject({ command: "known_hosts_import", args: { path: grant, ids: ["k1"] } });
+    port.reply(1);
+    await expect(imported).resolves.toBe(1);
+    bridge.close();
+  });
+
+  it.each(["deploy_sign_in", "deploy_sign_in_again", "ai_chatgpt_sign_in"] as const)(
+    "%s delivers the browser link on its channel and allows the native sign-in deadline",
+    async (command) => {
+      vi.useFakeTimers();
+      const port = new Port();
+      const bridge = new HostBridge(port as unknown as MessagePort);
+      const api = await createHarmonyApi(bridge);
+      const text = { title: "Generated page", text: "" };
+      const page = { lang: "en", dark: false, finishing: text, cancelled: text, out_of_date: text, failed: text };
+      const onLink = vi.fn();
+      const signIn = command === "deploy_sign_in"
+        ? api.deploy_sign_in(page, onLink)
+        : command === "deploy_sign_in_again"
+          ? api.deploy_sign_in_again("handle", page, onLink)
+          : api.ai_chatgpt_sign_in(null, page, onLink);
+      const call = port.messages[0];
+      expect(call).toMatchObject({ command, args: { page, link: { channel: 1 } } });
+      if (command === "deploy_sign_in_again") expect(call.args).toHaveProperty("handle", "handle");
+      if (command === "ai_chatgpt_sign_in") expect(call.args).toHaveProperty("providerId", null);
+      const link = { url: "https://example.invalid/", browser_opened: false };
+      port.receive({ v: 1, type: "channel", channel: 1, payload: link });
+      expect(onLink).toHaveBeenCalledWith(link);
+      const rejected = expect(signIn).rejects.toMatchObject({ code: "cancelled" });
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(port.messages).toHaveLength(1);
+      port.receive({ v: 1, type: "reply", id: call.id, ok: false, error: { code: "cancelled", detail: "cancelled" } });
+      await rejected;
+      port.receive({ v: 1, type: "channel", channel: 1, payload: link });
+      expect(onLink).toHaveBeenCalledTimes(1);
+      bridge.close();
+    },
+  );
+
   it("exposes all generated commands through the shared enumerable adapter", async () => {
     const bridge = new HostBridge(new Port() as unknown as MessagePort);
     const api = await createHarmonyApi(bridge);

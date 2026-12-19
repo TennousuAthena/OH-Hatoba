@@ -11,6 +11,7 @@ mod handler;
 pub mod hostkey;
 pub mod interactive;
 pub mod keys;
+pub mod known_hosts;
 pub mod local_sh;
 mod net;
 mod ppk;
@@ -40,6 +41,7 @@ pub use keys::{
     GenerateKind, KeyAlgorithm, KeyError, ParsedKey, fingerprint_sha256, generate_key,
     parse_private_key, try_fingerprint_sha256,
 };
+pub use known_hosts::{KnownHostEntry, KnownHosts, parse_known_hosts};
 pub use net::dial;
 pub use probe::{tcp_probe, tcp_probe_via};
 pub use proxy::{ProxyConfig, ProxyKind};
@@ -50,3 +52,12 @@ pub use session::{
 };
 pub use sftp::{FileEntry, RemoteStat, SftpClient, TransferDirection, TransferProgress};
 pub use suggest::ServerSuggestions;
+
+/// Waits until `deadline`, or forever without one: a `select!` branch for a deadline that may not
+/// be set.
+pub async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}

@@ -19,6 +19,9 @@ pub struct ServerInfo {
     pub version: String,
     pub api: u32,
     pub initialized: bool,
+    /// The sync server runs on the user's own machine rather than on Cloudflare, so the app
+    /// cannot deploy an update to it.
+    pub self_hosted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +82,10 @@ pub struct VaultMeta {
     pub protected_vault_key: String,
     pub recovery_vault_key: String,
     pub seq: u64,
+    /// When the remote was set up, in Unix milliseconds. It tells this remote from another one
+    /// that holds the same vault, such as a server that was set up again. `None` from a Worker
+    /// older than 0.1.7, which does not send it.
+    pub created_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,6 +188,11 @@ pub trait SyncBackend: Send + Sync {
     /// `POST /v1/items`. Results are in request order. Implementations split requests larger
     /// than [`MAX_CHANGES_PER_PUSH`].
     async fn push(&self, changes: Vec<Change>) -> Result<Vec<PushResult>>;
+    /// Preferred `(max_items, max_envelope_bytes)` per [`push`](Self::push) call so each call fits
+    /// in one backend request and commits locally before the next chunk runs.
+    fn max_push_chunk(&self) -> (usize, usize) {
+        (MAX_CHANGES_PER_PUSH, usize::MAX)
+    }
     async fn update_vault_meta(&self, update: VaultMetaUpdate) -> Result<()>;
     async fn devices(&self) -> Result<Vec<RemoteDevice>>;
     async fn revoke_device(&self, device_id: &str) -> Result<()>;

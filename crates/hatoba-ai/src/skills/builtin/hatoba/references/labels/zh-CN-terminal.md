@@ -1,14 +1,14 @@
-# Simplified Chinese labels: terminal tabs, SFTP, port forwarding and connection errors
+# Simplified Chinese labels: terminal sessions, SFTP, port forwarding and connection errors
 
 The labels that these files name in English, as the interface shows them in Simplified Chinese (zh-CN). Quote them exactly; the same English label can read differently in another file or section. A word in braces, such as {host}, stands for the value the interface fills in.
 
 ## `references/terminal.md`
 
-### Local terminal tabs
+### Local terminals
 
 | en | zh-CN |
 |---|---|
-| New Local Terminal | 新建本地终端 |
+| Sessions | 会话 |
 | Local Terminal | 本地终端 |
 | Connect to Host | 连接主机 |
 | This Computer | 本机 |
@@ -30,11 +30,11 @@ The labels that these files name in English, as the interface shows them in Simp
 | Disconnected | 已断开 |
 | via | 经由 |
 | Show Resource Usage | 显示资源占用 |
-| Find in terminal | 在终端中查找 |
+| Find in Terminal | 在终端中查找 |
 | Port Forwarding | 端口转发 |
 | SFTP | SFTP |
 | Show or hide the SFTP file panel | 显示或隐藏 SFTP 文件面板 |
-| More actions | 更多操作 |
+| More Actions | 更多操作 |
 
 ### Resource usage
 
@@ -72,9 +72,9 @@ The labels that these files name in English, as the interface shows them in Simp
 | Paste multiple lines? | 粘贴多行内容？ |
 | Find | 查找 |
 | No results | 无结果 |
-| Previous (Shift+Enter) | 上一个（Shift+Enter） |
-| Next (Enter) | 下一个（Enter） |
-| Close find (Esc) | 关闭查找（Esc） |
+| Previous | 上一个 |
+| Next | 下一个 |
+| Close Find | 关闭查找 |
 | Confirm before pasting multiple lines | 粘贴多行文本前确认 |
 | Terminal | 终端 |
 | Right-Click in Terminal | 终端中的右键 |
@@ -144,13 +144,16 @@ The labels that these files name in English, as the interface shows them in Simp
 
 | en | zh-CN |
 |---|---|
-| Upload files | 上传文件 |
-| New folder | 新建文件夹 |
+| Upload Files | 上传文件 |
+| New Folder | 新建文件夹 |
 | Refresh | 刷新 |
-| Parent folder | 上级目录 |
+| Parent Folder | 上级目录 |
 | Name | 名称 |
 | Size | 大小 |
 | Modified | 修改 |
+| Permissions | 权限 |
+| List Density | 列表密度 |
+| Drag to resize, double-click to reset | 拖动调整宽度，双击恢复默认宽度 |
 | This folder is empty | 此文件夹为空 |
 | Loading… | 正在读取… |
 | Can’t read this folder | 无法读取此目录 |
@@ -174,6 +177,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | These files will be permanently deleted from the server. This can’t be undone. | 这些文件会从服务器上永久删除，无法撤销。 |
 | These items and everything in the selected folders will be permanently deleted from the server. This can’t be undone. | 这些项目及所选文件夹中的所有内容会从服务器上永久删除，无法撤销。 |
 | Path copied | 路径已复制 |
+| “{folder}” already has an item named “{name}”. | “{folder}”中已有“{name}”。 |
 | Drop to upload to {path} | 松开以上传到 {path} |
 
 ### Edit files
@@ -202,7 +206,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Upload | 上传 |
 | Discard Changes | 放弃修改 |
 | Their last saves haven’t uploaded to {host} yet. | 最近一次保存还没有上传到 {host}。 |
-| Their last saves haven’t uploaded to {host}, and the tab isn’t connected. Reconnect to upload them. | 最近一次保存还没有上传到 {host}，而这个标签页已断开连接。重新连接后才能上传。 |
+| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. | 最近一次保存还没有上传到 {host}，而这个会话已断开连接。重新连接后才能上传。 |
 | Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. | 最近一次保存还没有上传。Hatoba 锁定期间不会上传。 |
 | Couldn’t open “{name}” in an editor. You can choose one in Settings → Terminal. | 无法在编辑器中打开“{name}”。可以在设置 → 终端中选择编辑器。 |
 | {n} files didn’t upload. | {n} 个文件没有上传。 |
@@ -212,7 +216,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | en | zh-CN |
 |---|---|
 | Transfers | 传输 |
-| Cancel transfer | 取消传输 |
+| Cancel Transfer | 取消传输 |
 | Dismiss | 清除 |
 | Waiting | 等待中 |
 | Cancelled | 已取消 |

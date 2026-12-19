@@ -1,14 +1,19 @@
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
 use crate::host::{AppHandle, State};
 use hatoba_core::model::{Item, KeyAlgorithm as CoreAlg, SshKey};
+use hatoba_core::vault::Vault;
 use hatoba_ssh::{KeyAlgorithm as SshAlg, ParsedKey};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::convert::{key_view, key_views};
-use crate::dto::{KeyAlgorithm, KeyGenerateInput, KeyImportInput, KeyView};
+use crate::convert::{key_view, key_views, known_host_views};
+use crate::dto::{
+    KeyAlgorithm, KeyGenerateInput, KeyImportInput, KeyView, KnownHostView, KnownHostsImportPreview,
+};
 use crate::error::{AppError, AppResult, KeyParseErrorKind};
+use crate::import::known_hosts;
 use crate::state::{AppState, blocking, now_ms};
 use crate::{ssh, sync};
 
@@ -88,31 +93,44 @@ fn store_parsed(
             "" => default_key_name(parsed.algorithm).to_owned(),
             n => n.to_owned(),
         };
-        let key = SshKey {
-            name,
-            algorithm: core_algorithm(parsed.algorithm),
-            // OpenSSH text as imported (possibly passphrase-encrypted); the vault encrypts it
-            // again.
-            private_key: parsed.openssh_private.clone(),
-            passphrase: if parsed.encrypted {
-                passphrase.map(Zeroizing::new)
-            } else {
-                None
-            },
-            public_key: parsed.public_openssh.clone(),
-            fingerprint: parsed.fingerprint.clone(),
-            comment: parsed.comment.clone(),
-            created_at: now_ms(),
-            updated_at: 0,
+        let passphrase = if parsed.encrypted {
+            passphrase.map(Zeroizing::new)
+        } else {
+            None
         };
+        // OpenSSH text as imported (possibly passphrase-encrypted); the vault encrypts it again.
+        let key = new_key(name, &parsed, parsed.openssh_private.clone(), passphrase);
         let id = v.put(None, Item::Key(key))?;
-        let saved = v
-            .get(&id)
-            .and_then(Item::as_key)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("key"))?;
-        Ok(key_view(&id, &saved, v))
+        saved_view(v, &id)
     })
+}
+
+/// A key to save, of what `parsed` reads in it, with `private_key` as its OpenSSH text.
+pub(crate) fn new_key(
+    name: String,
+    parsed: &ParsedKey,
+    private_key: Zeroizing<String>,
+    passphrase: Option<Zeroizing<String>>,
+) -> SshKey {
+    SshKey {
+        name,
+        algorithm: core_algorithm(parsed.algorithm),
+        private_key,
+        passphrase,
+        public_key: parsed.public_openssh.clone(),
+        fingerprint: parsed.fingerprint.clone(),
+        comment: parsed.comment.clone(),
+        created_at: now_ms(),
+        updated_at: 0,
+    }
+}
+
+fn saved_view(v: &Vault, id: &str) -> AppResult<KeyView> {
+    let saved = v
+        .get(id)
+        .and_then(Item::as_key)
+        .ok_or_else(|| AppError::not_found("key"))?;
+    Ok(key_view(id, saved, v))
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
@@ -209,12 +227,7 @@ pub async fn key_rename(app: AppHandle, id: String, name: String) -> AppResult<K
                 .ok_or_else(|| AppError::not_found("key"))?;
             key.name = name.to_owned();
             v.put(Some(&id), Item::Key(key))?;
-            let saved = v
-                .get(&id)
-                .and_then(Item::as_key)
-                .cloned()
-                .ok_or_else(|| AppError::not_found("key"))?;
-            Ok(key_view(&id, &saved, v))
+            saved_view(v, &id)
         })?;
         sync::local_change(&app);
         Ok(view)
@@ -222,6 +235,8 @@ pub async fn key_rename(app: AppHandle, id: String, name: String) -> AppResult<K
     .await
 }
 
+// jscpd:ignore-start
+// Only the frame every vault command has, which group_delete ends with too, matches here.
 /// The UI lists the hosts using the key before calling this; they fall back to "ask".
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
@@ -237,6 +252,79 @@ pub async fn key_delete(app: AppHandle, id: String) -> AppResult<()> {
         })?;
         sync::local_change(&app);
         Ok(())
+    })
+    .await
+}
+// jscpd:ignore-end
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn known_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<KnownHostView>> {
+    state
+        .with_unlocked_blocking(|v| Ok(known_host_views(v)))
+        .await
+}
+
+/// Forgets every key saved for the address and port, as `ssh-keygen -R` does.
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn known_host_delete(app: AppHandle, host: String, port: u16) -> AppResult<()> {
+    blocking(move || {
+        crate::state::state(&app).with_unlocked(|v| {
+            let ids: Vec<String> = v
+                .items()
+                .filter(|(_, item)| {
+                    item.as_known_host()
+                        .is_some_and(|k| k.port == port && k.host.eq_ignore_ascii_case(&host))
+                })
+                .map(|(id, _)| id.to_owned())
+                .collect();
+            if ids.is_empty() {
+                return Err(AppError::not_found("known host"));
+            }
+            for id in &ids {
+                v.delete(id)?;
+            }
+            Ok(())
+        })?;
+        sync::local_change(&app);
+        Ok(())
+    })
+    .await
+}
+
+/// Reads `path`, or `~/.ssh/known_hosts` when it is `None`.
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn known_hosts_import_preview(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> AppResult<KnownHostsImportPreview> {
+    let (location, text) =
+        blocking(move || known_hosts::read(path.as_deref().map(Path::new))).await?;
+    state
+        .with_unlocked_blocking(move |v| Ok(known_hosts::preview(v, location, &text)))
+        .await
+}
+
+/// Reads the file again, and imports the keys among `ids` that its preview offered. Returns how
+/// many it imported.
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+#[cfg_attr(feature = "desktop-host", specta::specta)]
+pub async fn known_hosts_import(
+    app: AppHandle,
+    path: Option<String>,
+    ids: Vec<String>,
+) -> AppResult<u32> {
+    let ids: HashSet<String> = ids.into_iter().collect();
+    let (_, text) = blocking(move || known_hosts::read(path.as_deref().map(Path::new))).await?;
+    blocking(move || {
+        let imported =
+            crate::state::state(&app).with_unlocked(|v| known_hosts::import(v, &text, &ids))?;
+        if imported > 0 {
+            sync::local_change(&app);
+        }
+        Ok(imported)
     })
     .await
 }

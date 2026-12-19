@@ -49,6 +49,9 @@ pub struct SyncStatus {
     /// Worker mode: what the Worker's `/v1/health` last reported (§6.7, Upgrades). `None` until
     /// the Worker has answered.
     pub worker: Option<WorkerStatus>,
+    /// Worker mode with a self-hosted server, as its `/v1/health` last said: the app cannot deploy
+    /// an update to it.
+    pub self_hosted: bool,
     /// The items the last sync round could not upload because they are larger than sync accepts
     /// (§6.2). Empty while locked and until a round of this connection has finished.
     pub too_large: Vec<TooLargeItem>,
@@ -202,13 +205,14 @@ pub struct CloudflareAccount {
     pub name: String,
 }
 
-/// Step 1 passed. Later calls name the deployment by `handle`; the API token stays in Rust.
+/// Step 1 passed. Later calls name the deployment by `handle`; its token stays in Rust.
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct DeployStart {
     pub handle: String,
     /// The token belongs to the account given with it rather than to a user.
     pub account_owned: bool,
-    /// The accounts a user token reaches; empty when the user has to enter the account ID.
+    /// The accounts a user token or a sign-in reaches; empty when the user has to enter the
+    /// account ID.
     pub accounts: Vec<CloudflareAccount>,
     /// The default Worker and database names.
     pub worker_name: String,

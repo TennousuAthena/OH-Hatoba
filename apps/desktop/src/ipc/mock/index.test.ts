@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { commands } from "../bindings";
-import type { EventMap } from "../types";
+import type { EventMap, SignInLink, SignInPageInput } from "../types";
 import { createMockApi } from "./index";
+
+const SIGN_IN_PAGE: SignInPageInput = {
+  lang: "en",
+  dark: false,
+  finishing: { title: "Continue in Hatoba", text: "" },
+  cancelled: { title: "Sign-in cancelled", text: "" },
+  out_of_date: { title: "This sign-in page is out of date", text: "" },
+  failed: { title: "Sign-in failed", text: "" },
+};
 
 const snakeCase = (name: string) => name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 
@@ -312,4 +321,46 @@ describe("createMockApi", () => {
     await mock.deploy_setup(started.handle, "hatoba");
     expect((await mock.sync_status()).endpoint).toBe("hatoba-sync.kc.workers.dev");
   }, 15_000);
+
+  it("starts a deployment from a Cloudflare sign-in, unless the sign-in is cancelled", async () => {
+    const mock = createMockApi();
+    const links: SignInLink[] = [];
+    const cancelled = mock.deploy_sign_in(SIGN_IN_PAGE, (link) => links.push(link));
+    await mock.deploy_sign_in_cancel();
+    await expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+    expect(links[0]?.url).toMatch(/^https:\/\//);
+
+    const started = await mock.deploy_sign_in(SIGN_IN_PAGE, () => {});
+    const inspected = await mock.deploy_inspect(started.handle, {
+      account_id: started.accounts[0].id,
+      worker_name: started.worker_name,
+      database_name: started.database_name,
+      subdomain: null,
+    });
+    expect(inspected.worker).toBeDefined();
+  }, 10_000);
+
+  it("asks to trust a server whose key isn't in the known hosts, and saves the key there", async () => {
+    const mock = createMockApi();
+    const prompts: EventMap["ssh://hostkey-prompt"][] = [];
+    await mock.listen("ssh://hostkey-prompt", (p) => {
+      prompts.push(p);
+      void mock.hostkey_respond(p.request_id, true);
+    });
+    await mock.listen("ssh://auth-prompt", (p) => void mock.auth_prompt_respond(p.request_id, ["hatoba"]));
+    const target = { address: "10.0.8.21", port: 22, username: "root" };
+    const options = { cols: 80, rows: 24, password: null, passphrase: null };
+    const trusted = await mock.known_hosts_list();
+    const saved = trusted.find((k) => k.host === target.address)!;
+
+    await mock.ssh_connect_target(target, options, () => {});
+    expect(prompts).toEqual([]);
+
+    await mock.known_host_delete(saved.host, saved.port);
+    await mock.ssh_connect_target(target, options, () => {});
+    expect(prompts.map((p) => `${p.host}:${p.port}`)).toEqual(["10.0.8.21:22"]);
+    expect(prompts[0].fingerprint).toBe(saved.keys[0].fingerprint);
+    const added = (await mock.known_hosts_list()).find((k) => k.host === target.address);
+    expect(added?.keys.map((k) => k.fingerprint)).toEqual([prompts[0].fingerprint]);
+  }, 10_000);
 });

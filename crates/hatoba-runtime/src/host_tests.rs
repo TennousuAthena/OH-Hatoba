@@ -42,10 +42,24 @@ async fn generated_dispatch_uses_real_vault_commands_and_preserves_agent_configu
         "hosts_delete",
         "hosts_set_favorite",
         "sftp_stat",
+        "known_hosts_list",
+        "known_host_delete",
+        "known_hosts_import_preview",
+        "known_hosts_import",
+        "deploy_sign_in",
+        "deploy_sign_in_again",
+        "deploy_sign_in_cancel",
     ] {
         assert!(crate::SUPPORTED_COMMANDS.contains(&name), "{name}");
     }
-    for name in ["local_open", "sftp_download_into", "sftp_edit_open"] {
+    for name in [
+        "local_open",
+        "sftp_download_into",
+        "sftp_edit_open",
+        "app_menu_set",
+        "autostart_get",
+        "autostart_set",
+    ] {
         assert!(!crate::SUPPORTED_COMMANDS.contains(&name), "{name}");
     }
     assert_eq!(
@@ -78,6 +92,54 @@ async fn generated_dispatch_uses_real_vault_commands_and_preserves_agent_configu
     assert!(dispatch(&app, "local_open", json!({})).await.is_err());
     dispatch(&app, "vault_lock", json!({})).await.unwrap();
     assert!(dispatch(&app, "hosts_list", json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn known_hosts_dispatch_requires_a_selection_and_imports_only_previewed_keys() {
+    let app = app();
+    let preview = "known_hosts_import_preview";
+    assert!(
+        dispatch(&app, preview, json!({"path": null}))
+            .await
+            .is_err()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("known_hosts");
+    let public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMDrH13nfHYU2Tvc1Bl+Vy2Z0/zHm/ipfzRBhJDDBlE3";
+    std::fs::write(
+        &path,
+        format!("a.example.test {public}\nb.example.test {public}\n"),
+    )
+    .unwrap();
+    let input = dispatch(&app, preview, json!({"path": path}))
+        .await
+        .unwrap();
+    assert_eq!(input["candidates"].as_array().unwrap().len(), 2);
+    let id = input["candidates"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        dispatch(
+            &app,
+            "known_hosts_import",
+            json!({"path": path, "ids": [id]})
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    let keys = dispatch(&app, "known_hosts_list", json!({})).await.unwrap();
+    assert_eq!(keys.as_array().unwrap().len(), 1);
+    assert_eq!(keys[0]["host"], "a.example.test");
+    dispatch(
+        &app,
+        "known_host_delete",
+        json!({"host": "a.example.test", "port": 22}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        dispatch(&app, "known_hosts_list", json!({})).await.unwrap(),
+        json!([])
+    );
 }
 
 struct Frame(Vec<u8>);

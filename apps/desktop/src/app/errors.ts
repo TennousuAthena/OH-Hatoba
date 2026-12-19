@@ -1,5 +1,5 @@
 import type { MessageKey, Params } from "@/i18n";
-import { toAppError } from "@/ipc/api";
+import { isHarmonyOS, toAppError } from "@/ipc/api";
 import type { AppError } from "@/ipc/types";
 
 type T = (key: MessageKey, params?: Params) => string;
@@ -23,8 +23,12 @@ export function errorMessage(t: T, e: unknown, ctx: Context = {}): string {
       return t("err.cloudflare_permission", {
         permission: err.permission === "d1" ? "Account · D1 · Edit" : "Account · Workers Scripts · Edit",
       });
+    case "cloudflare_access":
+      return t(err.permission === "d1" ? "err.cloudflare_access.d1" : "err.cloudflare_access.workers_scripts");
     case "cloudflare":
       return err.cf_code ? t("err.cloudflare_code", { code: err.cf_code }) : t("err.cloudflare");
+    case "biometric_unavailable":
+      return isHarmonyOS() ? t("host.biometricUnavailable") : t("err.biometric_unavailable");
     case "biometric_stale":
       // Only the lock screen's biometric unlock returns this, and it passes the name.
       return t("err.biometric_stale", { name: ctx.biometric ?? "Touch ID" });

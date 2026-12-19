@@ -1,7 +1,7 @@
 import type { HatobaApi } from "../api";
-import type { GenerateAlgorithm, KeyView, ProxyView } from "../types";
+import type { GenerateAlgorithm, KeyView, KnownHostImportStatus, KnownHostView, ProxyView } from "../types";
 import * as D from "./data";
-import { delay, fail, type MockDeps } from "./shared";
+import { atAddress, delay, fail, type KnownHostRecord, type MockDeps } from "./shared";
 
 const GENERATED: Record<GenerateAlgorithm, { bits: number; publicPrefix: string; delayMs: number }> = {
   ed25519: { bits: 256, publicPrefix: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI", delayMs: 300 },
@@ -21,6 +21,10 @@ type KeysProxiesApi = Pick<
   | "key_delete"
   | "key_public"
   | "key_deploy"
+  | "known_hosts_list"
+  | "known_host_delete"
+  | "known_hosts_import_preview"
+  | "known_hosts_import"
 >;
 
 export function createKeysProxiesMock(ctx: MockDeps): KeysProxiesApi {
@@ -42,6 +46,40 @@ export function createKeysProxiesMock(ctx: MockDeps): KeysProxiesApi {
       ...k,
       used_by: state.hosts.filter((h) => h.auth_kind === "key" && h.key_id === k.id).map((h) => h.id),
     }));
+  }
+
+  function knownHostViews(): KnownHostView[] {
+    const groups = new Map<string, KnownHostRecord[]>();
+    for (const k of state.knownHosts) {
+      const at = `${k.host.toLowerCase()}:${k.port}`;
+      groups.set(at, [...(groups.get(at) ?? []), k]);
+    }
+    return [...groups.values()].map((records) => {
+      const keys = [...records].sort((a, b) => a.trusted_at - b.trusted_at || a.key_type.localeCompare(b.key_type));
+      const { host, port } = keys[0];
+      return {
+        host,
+        port,
+        keys: keys.map(({ key_type, public_key, fingerprint, trusted_at }) => ({
+          key_type,
+          public_key,
+          fingerprint,
+          trusted_at,
+        })),
+        used_by: state.hosts.filter((h) => atAddress(host, port)({ host: h.address, port: h.port })).map((h) => h.id),
+      };
+    });
+  }
+
+  const candidateId = (k: KnownHostRecord) => `${k.host.toLowerCase()} ${k.port} ${k.fingerprint}`;
+
+  /** As in Rust: a key in the file never replaces one trusted here. */
+  function importStatus(k: KnownHostRecord): KnownHostImportStatus {
+    const sameType = state.knownHosts.filter(
+      (x) => x.host.toLowerCase() === k.host.toLowerCase() && x.port === k.port && x.key_type === k.key_type,
+    );
+    if (sameType.some((x) => x.public_key === k.public_key)) return "trusted";
+    return sameType.length > 0 ? "differs" : "new";
   }
 
   return {
@@ -153,6 +191,43 @@ export function createKeysProxiesMock(ctx: MockDeps): KeysProxiesApi {
     key_public: async (kid) => state.keys.find((k) => k.id === kid)?.public_key ?? fail("not_found"),
     key_deploy: async () => {
       await delay(900);
+    },
+    known_hosts_list: async () => {
+      ctx.needUnlocked();
+      return knownHostViews();
+    },
+    known_host_delete: async (host, port) => {
+      const matches = atAddress(host, port);
+      if (!state.knownHosts.some(matches)) fail("not_found", "known host not found");
+      state.knownHosts = state.knownHosts.filter((k) => !matches(k));
+      ctx.touch();
+    },
+    known_hosts_import_preview: async (path) => {
+      ctx.needUnlocked();
+      await delay(200);
+      const candidates = D.KNOWN_HOSTS_FILE.map((k) => ({
+        id: candidateId(k),
+        host: k.host,
+        port: k.port,
+        key_type: k.key_type,
+        fingerprint: k.fingerprint,
+        status: importStatus(k),
+      })).sort(
+        (a, b) =>
+          a.host.toLowerCase().localeCompare(b.host.toLowerCase()) ||
+          a.port - b.port ||
+          a.key_type.localeCompare(b.key_type),
+      );
+      return { location: path ?? "~/.ssh/known_hosts", candidates, ...D.KNOWN_HOSTS_FILE_LEFT_OUT };
+    },
+    known_hosts_import: async (_path, ids) => {
+      ctx.needUnlocked();
+      await delay(300);
+      const chosen = D.KNOWN_HOSTS_FILE.filter((k) => ids.includes(candidateId(k)) && importStatus(k) === "new");
+      const now = Date.now();
+      state.knownHosts.push(...chosen.map((k) => ({ ...k, id: ctx.id("kh"), trusted_at: now })));
+      if (chosen.length > 0) ctx.touch();
+      return chosen.length;
     },
   };
 }

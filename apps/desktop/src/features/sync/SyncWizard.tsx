@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { api } from "@/ipc/api";
+import { api, toAppError } from "@/ipc/api";
 import type { DeployTarget, SyncConfigInput } from "@/ipc/types";
 import { D1Step } from "./D1Step";
 import { DeployStep } from "./DeployStep";
@@ -18,6 +18,7 @@ export function SyncWizard() {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [method, setMethod] = useState<Method>("deploy");
   const [worker, setWorker] = useState<WorkerForm>(EMPTY_WORKER);
+  const [server, setServer] = useState<WorkerForm>(EMPTY_WORKER);
   const [d1, setD1] = useState<D1Form>(EMPTY_D1);
   const [deploy, setDeploy] = useState(EMPTY_DEPLOY);
   const [remote, setRemote] = useState<Remote | null>(null);
@@ -46,7 +47,19 @@ export function SyncWizard() {
         case "deployed":
           return (pw: string) => api.deploy_setup(remote.handle, pw);
         case "existing":
-          return (pw: string) => api.deploy_join(remote.handle, remote.target, pw);
+          return async (pw: string) => {
+            try {
+              await api.deploy_join(remote.handle, remote.target, pw);
+            } catch (e) {
+              // Joining looks the Worker up again. The way to a new sign-in is at the check of
+              // the review, which a kept plan would skip.
+              if (toAppError(e).code === "cloudflare_signed_out") {
+                setDeploy((f) => ({ ...f, plan: null, planError: toAppError(e) }));
+                setStep(2);
+              }
+              throw e;
+            }
+          };
       }
     })();
     const join = remote.kind === "existing" || (remote.kind === "config" && remote.join);
@@ -74,6 +87,8 @@ export function SyncWizard() {
           }}
         />
       );
+    if (method === "server")
+      return <WorkerStep server form={server} update={patch(setServer)} onBack={() => setStep(1)} onNext={next} />;
     return <WorkerStep form={worker} update={patch(setWorker)} onBack={() => setStep(1)} onNext={next} />;
   }
   return <MethodStep method={method} onChange={setMethod} onNext={() => setStep(2)} />;

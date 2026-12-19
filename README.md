@@ -6,14 +6,14 @@
 
 **HarmonyOS 社区移植版** · [鸿蒙电脑与平板说明](README.ohos.md) · [下载未签名 HAP](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10)
 
-**Open-source desktop SSH client with an AI assistant and end-to-end encrypted sync through your own Cloudflare account**
+**Open-source desktop SSH client with an AI assistant and end-to-end encrypted sync through your own Cloudflare account or server**
 
 [Website](https://hatoba.fog.moe) | [Download](https://hatoba.fog.moe/download/) | [Documentation](https://hatoba.fog.moe/docs/)
 
 [![Release](https://img.shields.io/github/v/release/scarletkc/Hatoba?include_prereleases&sort=semver&label=release&logo=github)](https://github.com/scarletkc/Hatoba/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/scarletkc/Hatoba/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/scarletkc/Hatoba/actions/workflows/ci.yml)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
-[![Sync](https://img.shields.io/badge/sync-Cloudflare%20Workers%20%2B%20D1-F38020?logo=cloudflare&logoColor=white)](workers/sync/README.md)
+[![Sync](https://img.shields.io/badge/sync-Cloudflare%20%C2%B7%20Docker-F38020?logo=cloudflare&logoColor=white)](workers/sync/README.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Mentioned in Awesome Rust](https://img.shields.io/badge/mentioned%20in-Awesome%20Rust-FC60A8?logo=awesomelists&logoColor=white)](https://github.com/rust-unofficial/awesome-rust#applications)
 [![Mentioned in Awesome Cloudflare](https://img.shields.io/badge/mentioned%20in-Awesome%20Cloudflare-FC60A8?logo=awesomelists&logoColor=white)](https://github.com/zhuima/awesome-cloudflare#%E5%85%B6%E4%BB%96)
@@ -27,10 +27,10 @@ between your devices, and puts an AI assistant beside each terminal.
 
 - **AI in every terminal.** The assistant reads the screen, runs commands, and
   edits files on the host, and you choose what it may do without asking.
-- **No Hatoba server.** Sync runs entirely in your Cloudflare account, so
-  nobody else holds your data.
+- **No Hatoba server.** Sync runs in your own Cloudflare account or on your own
+  server, so nobody else holds your data.
 - **End-to-end encrypted.** Everything is encrypted on your device before it
-  leaves, so a leaked Worker, D1 database, or even the whole Cloudflare account
+  leaves, so a leaked database, server, or even the whole Cloudflare account
   exposes only ciphertext.
 - **Local first.** Everything works offline, and sync is optional.
 - **At home on every platform.** Windows gets Snap Layouts, Mica, and Windows
@@ -55,9 +55,9 @@ between your devices, and puts an AI assistant beside each terminal.
   Code, Codex, and DeepSeek Harness as a plugin.
 - **Resource usage**: the CPU, memory, disks, and network of every saved host,
   read over SSH with nothing to install on the servers.
-- **Terminal**: tabs, truecolor, CJK input methods, search, and clickable
-  links, with local shells such as PowerShell, WSL, or your login shell beside
-  the SSH tabs.
+- **Terminal**: a session list in the sidebar, truecolor, CJK input methods,
+  search, and clickable links, with local shells such as PowerShell, WSL, or
+  your login shell beside the SSH sessions.
 - **SFTP**: a file panel beside the terminal with drag-and-drop upload and
   download, and remote files edited in your own editor, uploaded on every save.
 - **Port forwarding**: local, remote, and SOCKS forwards that can start with
@@ -83,6 +83,8 @@ The [documentation](https://hatoba.fog.moe/docs/) covers each one in detail.
 The [download page](https://hatoba.fog.moe/download/) offers the newest
 release for your system, with its checksums and install steps, and
 [Releases](https://github.com/scarletkc/Hatoba/releases) has every version.
+On Windows, it is also in the
+[Microsoft Store](https://apps.microsoft.com/detail/xpdp4vzv2pqk0l).
 
 Package managers can install and update it too. On Windows, with
 [winget](https://learn.microsoft.com/windows/package-manager/winget/):
@@ -131,10 +133,11 @@ address.
 
 Sync is optional. It runs on a Worker and a D1 database that you deploy once to
 your Cloudflare account, and the free plan usually covers personal use. Hatoba
-can deploy them for you with a Cloudflare API token; otherwise deploy them with
-one click from the browser or with wrangler, then connect the first device with
-the Worker URL and a setup token you generate during deployment. Other devices
-need only the Worker URL and the master password.
+can deploy them for you once you sign in to Cloudflare; otherwise deploy them
+with one click from the browser or with wrangler, then connect the first device
+with the Worker URL and a setup token you generate during deployment. Other
+devices need only the Worker URL and the master password. To keep sync off
+Cloudflare, run the same server on your own machine with Docker instead.
 
 [Deploy the sync Worker](workers/sync/README.md) walks through each way and
 connecting Hatoba, and covers upgrades, resets, and backups.
@@ -142,7 +145,7 @@ connecting Hatoba, and covers upgrades, resets, and backups.
 ## Documentation
 
 - [User documentation](https://hatoba.fog.moe/docs/): hosts, the terminal, SFTP, keys and the vault, sync, the AI assistant, and troubleshooting
-- [Deploy the sync Worker](workers/sync/README.md): deployment, upgrades, resets, and backups
+- [Deploy the sync Worker](workers/sync/README.md): deployment, self-hosting with Docker, upgrades, resets, and backups
 - [Architecture and requirements](docs/hatoba-spec.md): core principles, security model, data formats, the sync protocol and Worker API, and scope
 - [AI assistant architecture and requirements](docs/ai-assistant.md): the assistant's security rules, permission modes, and stored formats
 - [Development guide](docs/development.md): building, running, and testing
