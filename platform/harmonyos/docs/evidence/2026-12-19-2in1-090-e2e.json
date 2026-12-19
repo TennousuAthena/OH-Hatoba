@@ -1,0 +1,259 @@
+{
+  "integrationCommit": "c175035799eceddca9b5e9e329bddbd70585dd6e",
+  "artifact": {
+    "unsignedReleaseSha256": "23e3e8f17f042be35f2f145ddcb7e2d94bf36ba05fbc2180c58b7edc0671a5d8",
+    "signedTestCopySha256": "c70aa581c5727a7585f279cde60bd63dd3001b6d6f183b7c85d0fe27ca00913f",
+    "identicalUnsignedEntries": 84,
+    "extraSignedEntries": [
+      ".pages.info"
+    ],
+    "bundleName": "moe.kiwi.ohhatoba",
+    "buildMode": "release",
+    "versionCode": 90000,
+    "versionName": "0.9.0",
+    "debug": false
+  },
+  "upgrade": {
+    "firstInstallTimePreserved": true,
+    "fromVersion": "0.8.10",
+    "toVersion": "0.9.0"
+  },
+  "packageManager": {
+    "bundleName": "moe.kiwi.ohhatoba",
+    "versionCode": 90000,
+    "versionName": "0.9.0",
+    "firstInstallTimePreserved": true
+  },
+  "network": {
+    "verifiedAt": "2026-12-19T07:23:03.548580+00:00",
+    "validationRun": "8bfd97097e3a4dda95cff65c70c12eb7",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "webReceivedAndRendered": true,
+    "sharedBusinessSmoke": true,
+    "native": {
+      "host_protocol": 1,
+      "upstream_version": "0.9.0",
+      "upstream_commit": "a812ce014f5e0159de6097d898d77f85f30e0766",
+      "architecture": "aarch64",
+      "target_os": "linux",
+      "target_env": "ohos"
+    },
+    "checks": [
+      {
+        "name": "random_aead_and_tamper_rejection",
+        "passed": true
+      },
+      {
+        "name": "sqlite_schema",
+        "passed": true
+      },
+      {
+        "name": "ssh_ed25519_roundtrip",
+        "passed": true
+      },
+      {
+        "name": "tokio_runtime",
+        "passed": true
+      },
+      {
+        "name": "ai_provider_url_validation",
+        "passed": true
+      }
+    ],
+    "scope": "Real OHOS native TLS trust/rejection, SSH authentication/host-key rejection/exec/PTY binary Unicode/resize, SFTP upload/download through descriptor grants with byte comparison and cancellation, local/remote/dynamic forwards, AI streaming and cancellation, HTTP MCP, OAuth PKCE/state callback and cancellation, known-host list/delete, descriptor-based config/skill imports, known_hosts document grant reuse, unsafe path rejection and grant revocation, Web SSH/Telnet each transfer 2304 KiB through xterm with consumption ACK/budget recovery/resize/close, typed-facade AI assistant send/Unicode stream/persistence/stop/cleanup, plus shared business IPC smoke including Telnet hosts and command history. Controlled generated-data fixtures; does not validate actual picker interaction, UI/IME, external account sign-in, or lifecycle recovery.",
+    "networkChecks": {
+      "aiHttpModels": true,
+      "aiStreamingUnicodeAndCancellation": true,
+      "documentConfigSkillZipFolderAndGrantRevocation": true,
+      "dynamicForward": true,
+      "localForward": true,
+      "mcpHttpInitializeListCallAndShutdown": true,
+      "oauthPkceStateCallbackAndCancellation": true,
+      "ptyBinaryUnicodeAndResize": true,
+      "remoteForward": true,
+      "sftpUploadDownloadDocumentGrantsAndCancel": true,
+      "sshExec": true,
+      "sshHandshakeAndAuthentication": true,
+      "sshHostKeyRejection": true,
+      "systemCaHttps": true,
+      "untrustedCertificateRejected": true
+    },
+    "webSshTerminalTransport": true,
+    "webTelnetTerminalTransport": true,
+    "webFlowControlBudgetRecovered": true,
+    "terminalBytesPerProtocol": 2359296,
+    "webAiAssistantLifecycle": true,
+    "installedArtifact": {
+      "name": "entry-default-signed.hap",
+      "sha256": "c70aa581c5727a7585f279cde60bd63dd3001b6d6f183b7c85d0fe27ca00913f",
+      "bytes": 24587823,
+      "bundleName": "moe.kiwi.ohhatoba"
+    }
+  },
+  "reopen": {
+    "verifiedAt": "2026-12-19T07:23:15.126920+00:00",
+    "validationRun": "fe23046e8ee34a89b3bf300a68a928dc",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "webReceivedAndRendered": true,
+    "sharedBusinessSmoke": true,
+    "native": {
+      "host_protocol": 1,
+      "upstream_version": "0.9.0",
+      "upstream_commit": "a812ce014f5e0159de6097d898d77f85f30e0766",
+      "architecture": "aarch64",
+      "target_os": "linux",
+      "target_env": "ohos"
+    },
+    "checks": [
+      {
+        "name": "random_aead_and_tamper_rejection",
+        "passed": true
+      },
+      {
+        "name": "sqlite_schema",
+        "passed": true
+      },
+      {
+        "name": "ssh_ed25519_roundtrip",
+        "passed": true
+      },
+      {
+        "name": "tokio_runtime",
+        "passed": true
+      },
+      {
+        "name": "ai_provider_url_validation",
+        "passed": true
+      }
+    ],
+    "scope": "Real OHOS native TLS trust/rejection, SSH authentication/host-key rejection/exec/PTY binary Unicode/resize, SFTP upload/download through descriptor grants with byte comparison and cancellation, local/remote/dynamic forwards, AI streaming and cancellation, HTTP MCP, OAuth PKCE/state callback and cancellation, known-host list/delete, descriptor-based config/skill imports, known_hosts document grant reuse, unsafe path rejection and grant revocation, Web SSH/Telnet each transfer 2304 KiB through xterm with consumption ACK/budget recovery/resize/close, typed-facade AI assistant send/Unicode stream/persistence/stop/cleanup, plus shared business IPC smoke including Telnet hosts and command history. Controlled generated-data fixtures; does not validate actual picker interaction, UI/IME, external account sign-in, or lifecycle recovery.",
+    "networkChecks": {
+      "aiHttpModels": true,
+      "aiStreamingUnicodeAndCancellation": true,
+      "documentConfigSkillZipFolderAndGrantRevocation": true,
+      "dynamicForward": true,
+      "localForward": true,
+      "mcpHttpInitializeListCallAndShutdown": true,
+      "oauthPkceStateCallbackAndCancellation": true,
+      "ptyBinaryUnicodeAndResize": true,
+      "remoteForward": true,
+      "sftpUploadDownloadDocumentGrantsAndCancel": true,
+      "sshExec": true,
+      "sshHandshakeAndAuthentication": true,
+      "sshHostKeyRejection": true,
+      "systemCaHttps": true,
+      "untrustedCertificateRejected": true
+    },
+    "webSshTerminalTransport": true,
+    "webTelnetTerminalTransport": true,
+    "webFlowControlBudgetRecovered": true,
+    "terminalBytesPerProtocol": 2359296,
+    "webAiAssistantLifecycle": true
+  },
+  "app": {
+    "verifiedAt": "2026-12-19T07:23:17.725334+00:00",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "validationRun": "dcd21a9b154b4ed4b7d90115c6025e2e",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "normalApplicationBoot": true,
+    "reactRendered": true,
+    "scope": "Normal application entry loads its real native runtime, host capabilities, vault status and React application. No projection or UI interaction; does not prove layout, IME, touch or biometric usability.",
+    "nativeWindowSurfaceSynchronized": true
+  },
+  "window": {
+    "scope": "System title bar controls on the locked Hatoba screen. At each size the heading, one field and three buttons fit inside the Web view. Bounds use physical pixels. Resume was via EntryAbility after minimizing. No credentials entered or vault unlocked.",
+    "steps": {
+      "initial": {
+        "web": [
+          515,
+          388,
+          2605,
+          1712
+        ],
+        "buttons": {
+          "EnhanceMaximizeBtn": [
+            2362,
+            327,
+            2415,
+            380
+          ],
+          "EnhanceMinimizeBtn": [
+            2438,
+            327,
+            2491,
+            380
+          ]
+        },
+        "locked": true,
+        "visible": 5,
+        "inside": true,
+        "fieldCount": 1,
+        "disabledButtons": 1
+      },
+      "maximized": {
+        "web": [
+          0,
+          145,
+          3120,
+          1955
+        ],
+        "buttons": {
+          "EnhanceMaximizeBtn": [
+            2877,
+            84,
+            2930,
+            137
+          ],
+          "EnhanceMinimizeBtn": [
+            2953,
+            84,
+            3006,
+            137
+          ]
+        },
+        "locked": true,
+        "visible": 5,
+        "inside": true,
+        "fieldCount": 1,
+        "disabledButtons": 1
+      },
+      "restored": {
+        "web": [
+          515,
+          388,
+          2605,
+          1712
+        ],
+        "buttons": {
+          "EnhanceMaximizeBtn": [
+            2362,
+            327,
+            2415,
+            380
+          ],
+          "EnhanceMinimizeBtn": [
+            2438,
+            327,
+            2491,
+            380
+          ]
+        },
+        "locked": true,
+        "visible": 5,
+        "inside": true,
+        "fieldCount": 1,
+        "disabledButtons": 1
+      }
+    },
+    "resume": {
+      "leftForeground": true,
+      "foregroundRestored": true,
+      "sameProcess": true,
+      "lockedScreenPreserved": true,
+      "originalBoundsPreserved": true
+    }
+  },
+  "limits": "Generated diagnostic vault and controlled services. No user data migration check, real system file picker, biometric authentication, external sign-in, hardware keyboard or IME, process eviction or live session recovery tested."
+}

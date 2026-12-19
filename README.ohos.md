@@ -7,7 +7,7 @@ Hatoba 的 HarmonyOS 社区移植版，适用于 ARM64 **鸿蒙电脑（2in1）�
 
 ## 下载与安装
 
-[下载 v0.8.10 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10) · [构建记录](platform/harmonyos/docs/evidence/2026-12-17-release-0810-export.json) · [平板复测](platform/harmonyos/docs/validation.md#matepad-090) · [电脑实测](platform/harmonyos/docs/validation.md#matebook-0810)
+[下载 v0.8.10 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10) · [构建记录](platform/harmonyos/docs/evidence/2026-12-17-release-0810-export.json) · [平板复测](platform/harmonyos/docs/validation.md#matepad-090) · [电脑实测](platform/harmonyos/docs/validation.md#matebook-090)
 
 公开的 v0.8.10 只提供 **未签名 release HAP**（`moe.kiwi.ohhatoba`，版本码 `81000`）。下载后先核对
 Release 页面列出的 SHA-256，再用匹配包名和目标设备的证书与 Profile 自行签名后安装。
@@ -26,10 +26,11 @@ Release 页面列出的 SHA-256，再用匹配包名和目标设备的证书与 
   上游 AEAD。生物识别保险库密钥使用独立的认证保护 Asset，认证结果不经过 Web。
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
 
-MatePad Pro 已从 v0.8.10 的本地签名副本覆盖升级到 v0.9.0，两版各通过两轮端到端诊断和普通入口测试。
-新版还验证了已知主机管理、触控选项、浮动键盘唤起与收起，以及切回应用时的页面状态。
-MateBook Pro 已验证 v0.8.10 调试包，新版仍待电脑复测。桌面 Rust 回归尚有 5 项失败。
-详见[实测记录与限制](platform/harmonyos/docs/validation.md#matepad-090)。
+MateBook Pro 和 MatePad Pro 均从 v0.8.10 覆盖升级到同一份本地签名的 v0.9.0 release 构建。
+两台设备各通过两轮端到端诊断和普通入口测试，覆盖已知主机管理、SSH、Telnet、SFTP 和端口转发。
+[电脑实测](platform/harmonyos/docs/validation.md#matebook-090)验证了窗口最大化、还原、最小化和切回前台。
+[平板实测](platform/harmonyos/docs/validation.md#matepad-090)验证了触控、浮动键盘唤起与收起、切回应用后的选项保留。
+桌面 Rust 回归尚有 5 项失败。
 
 本版不提供本地终端、stdio MCP、桌面 SSH Agent/CLI、外部程序编辑器、托盘和桌面自动更新。
 来自其他设备的这些配置会保留；本机能力控制执行和界面入口。
