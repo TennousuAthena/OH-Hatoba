@@ -1,0 +1,91 @@
+{
+  "device": "HUAWEI MateBook Pro (2in1)",
+  "system": "HarmonyOS 7.0.0.130 / API26",
+  "date": "2026-12-19",
+  "biometricTest": {
+    "isolatedSignedSha256": "0341c17b730c326dd6d0b8b603cac1990a0de648d4e29fcf7b0d7f133669c73d",
+    "scope": "Local instrumented build with generated test vault, separate file directory and device aliases, real HUKS and system fingerprint. Calls the shared API directly without opening the personal vault or operating the settings switch.",
+    "huksExtension": true,
+    "modality": "fingerprint",
+    "runs": [
+      {
+        "validationRun": "372a97892bed41fdae8784c6ea7a7ea4",
+        "outcome": "Enrollment confirmed by authenticated HUKS decryption. Test vault locked."
+      },
+      {
+        "validationRun": "cd30b38d8cb249f8a6a69ec9044f1515",
+        "outcome": "Reopen started. No successful authentication result."
+      },
+      {
+        "validationRun": "e034a7a9100840559a7470d3c6a80b63",
+        "outcome": "Fresh launch. Fingerprint and HUKS decryption succeeded. Vault unlocked. Binding removed. Subsequent biometric unlock rejected and master passphrase verified."
+      }
+    ]
+  },
+  "regularBuild": {
+    "isolatedDataRemoved": true,
+    "regularSignedSha256": "9f6af862db994a349b2b725e9796f88994d2e414ae3d1dac30c13f0e8c445d47",
+    "versionName": "0.9.0",
+    "versionCode": 90000,
+    "firstInstallTimePreserved": true,
+    "bundleName": "moe.kiwi.ohhatoba",
+    "unsignedReleaseSha256": "a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b",
+    "identicalEntries": 84
+  },
+  "diagnostics": {
+    "verifiedAt": "2026-12-19T08:04:16.545748+00:00",
+    "validationRun": "fba2cdcc845b4ff68f243600f66ff2cb",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "webReceivedAndRendered": true,
+    "sharedBusinessSmoke": true,
+    "native": {
+      "host_protocol": 1,
+      "upstream_version": "0.9.0",
+      "upstream_commit": "a812ce014f5e0159de6097d898d77f85f30e0766",
+      "architecture": "aarch64",
+      "target_os": "linux",
+      "target_env": "ohos"
+    },
+    "checks": [
+      {
+        "name": "random_aead_and_tamper_rejection",
+        "passed": true
+      },
+      {
+        "name": "sqlite_schema",
+        "passed": true
+      },
+      {
+        "name": "ssh_ed25519_roundtrip",
+        "passed": true
+      },
+      {
+        "name": "tokio_runtime",
+        "passed": true
+      },
+      {
+        "name": "ai_provider_url_validation",
+        "passed": true
+      }
+    ],
+    "scope": "Native dependencies plus real typed-facade vault create/reopen, SSH and Telnet host CRUD, agent configuration preservation, per-host command history isolation/removal/clear and leading-space exclusion, lock event, denied locked read and unlock. Does not validate SSH networking, TLS, IME or lifecycle recovery.",
+    "installedArtifact": {
+      "name": "entry-default-signed.hap",
+      "sha256": "9f6af862db994a349b2b725e9796f88994d2e414ae3d1dac30c13f0e8c445d47",
+      "bytes": 24606316,
+      "bundleName": "moe.kiwi.ohhatoba"
+    }
+  },
+  "application": {
+    "verifiedAt": "2026-12-19T08:04:18.388842+00:00",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "validationRun": "6c5ef770c41e43918128ea47e0888b56",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "normalApplicationBoot": true,
+    "reactRendered": true,
+    "scope": "Normal application entry loads its real native runtime, host capabilities, vault status and React application. No projection or UI interaction; does not prove layout, IME, touch or biometric usability.",
+    "nativeWindowSurfaceSynchronized": true
+  },
+  "limits": "The regular package was tested for boot and isolated diagnostics. Fingerprint verification was in a separate build. No real legacy Asset, personal data, face, tablet, biometric enrollment changes or API20 device tested."
+}

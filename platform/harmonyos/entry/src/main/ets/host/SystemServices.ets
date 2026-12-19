@@ -23,6 +23,7 @@ interface HostArgs {
   body?: string;
   interactive?: boolean;
   challenge?: number[];
+  mask?: number;
   purpose?: string;
   id?: string;
   active?: boolean;
@@ -51,17 +52,35 @@ export class SystemServices {
   private static zoomSteps: number[] = [67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
   private webview?: webview.WebviewController;
   private zoom: number = 100;
-  static authTypes(): userAuth.UserAuthType[] {
-    const supported: userAuth.UserAuthType[] = [];
-    for (const type of [userAuth.UserAuthType.FINGERPRINT, userAuth.UserAuthType.FACE]) {
-      try { userAuth.getAvailableStatus(type, userAuth.AuthTrustLevel.ATL2); supported.push(type); } catch (_) {}
-    }
-    return supported;
-  }
   private context: common.UIAbilityContext;
   private current: () => boolean;
   private pickerBusy: boolean = false;
-  constructor(context: common.UIAbilityContext, current: () => boolean) { this.context = context; this.current = current; }
+  private diagnostics: boolean;
+  private cancelPrompt?: () => void;
+
+  constructor(context: common.UIAbilityContext, current: () => boolean, diagnostics: boolean) {
+    this.context = context;
+    this.current = current;
+    this.diagnostics = diagnostics;
+  }
+
+  // Wire bits shared with the native HUKS key policy. UserAuthType uses different values.
+  static authMask(): number {
+    if (!canIUse('SystemCapability.UserIAM.UserAuth.Core') || !canIUse('SystemCapability.Security.Huks.Core') ||
+      !canIUse('SystemCapability.Security.Huks.Extension')) return 0;
+    let mask = 0;
+    try {
+      userAuth.getAvailableStatus(userAuth.UserAuthType.FINGERPRINT, userAuth.AuthTrustLevel.ATL2);
+      mask |= 1;
+    } catch (_) {}
+    try {
+      userAuth.getAvailableStatus(userAuth.UserAuthType.FACE, userAuth.AuthTrustLevel.ATL2);
+      mask |= 2;
+    } catch (_) {}
+    return mask;
+  }
+
+  cancelAuthentication(): void { this.cancelPrompt?.(); }
 
   setWebview(controller: webview.WebviewController): void { this.webview = controller; }
 
@@ -73,7 +92,11 @@ export class SystemServices {
       if (!this.current()) throw new Error('Native page changed');
       const result = await this.invoke(call.method, call.args);
       const reply: SystemReply = { id: id, ok: true, result: result };
-      return JSON.stringify(reply);
+      try {
+        return JSON.stringify(reply);
+      } finally {
+        if (call.method === 'biometric_auth') (result as number[]).fill(0);
+      }
     } catch (_) {
       const reply: SystemReply = { id: id, ok: false };
       return JSON.stringify(reply);
@@ -118,6 +141,7 @@ export class SystemServices {
         if (text.length > 1048576) throw new Error('Clipboard is too large');
         return text;
       }
+      case 'biometric_types': return this.diagnostics ? 0 : SystemServices.authMask();
       case 'biometric_auth': return this.authenticate(args);
       case 'notification_permission': await notificationManager.requestEnableNotification(this.context); return null;
       case 'notifications_ready': AppStorage.setOrCreate('OH_HATOBA_NOTIFICATIONS_READY', args.ready === true); return null;
@@ -168,19 +192,49 @@ export class SystemServices {
   }
 
   private async authenticate(args: HostArgs): Promise<number[]> {
-    if (!args.challenge || args.challenge.length !== 32 || !args.challenge.every((n: number) => Number.isInteger(n) && n >= 0 && n <= 255)) throw new Error('Invalid authentication challenge');
-    const types = SystemServices.authTypes();
+    if (this.diagnostics || this.cancelPrompt) throw new Error('Authentication unavailable');
+    if (!Array.isArray(args.challenge) || args.challenge.length !== 32 ||
+      !args.challenge.every((n: number) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      throw new Error('Invalid authentication challenge');
+    }
+    if (args.mask !== 1 && args.mask !== 2 && args.mask !== 3) throw new Error('Invalid biometric policy');
+    const mask = args.mask & SystemServices.authMask();
+    const types: userAuth.UserAuthType[] = [];
+    if (mask & 1) types.push(userAuth.UserAuthType.FINGERPRINT);
+    if (mask & 2) types.push(userAuth.UserAuthType.FACE);
     if (!types.length) throw new Error('Biometrics unavailable');
-    const auth = userAuth.getUserAuthInstance({ challenge: new Uint8Array(args.challenge), authType: types, authTrustLevel: userAuth.AuthTrustLevel.ATL2 }, { title: '解锁 Hatoba 保险库' });
+    // Use the system modal on both tablet and 2in1. With two biometrics the widget
+    // supports a custom return action (API 18+) instead of a device PIN fallback.
+    const widget: userAuth.WidgetParam = { title: '解锁 Hatoba 保险库' };
+    if (types.length === 2) widget.navigationButtonText = '返回 Hatoba';
+    const auth = userAuth.getUserAuthInstance({
+      challenge: new Uint8Array(args.challenge), authType: types, authTrustLevel: userAuth.AuthTrustLevel.ATL2
+    }, widget);
     return new Promise<number[]>((resolve, reject) => {
-      const timer = setTimeout(() => { try { auth.cancel(); } catch (_) {} reject(new Error('Authentication timed out')); }, 90000);
-      auth.on('result', { onResult: (result: userAuth.UserAuthResult) => {
+      let settled = false;
+      let timer = -1;
+      const finish = (result?: userAuth.UserAuthResult): void => {
+        const token = result?.token;
+        if (settled) { token?.fill(0); return; }
+        settled = true;
+        this.cancelPrompt = undefined;
         clearTimeout(timer);
-        if (this.current() && result.result === userAuth.UserAuthResultCode.SUCCESS && result.token) {
-          const token = Array.from(result.token); result.token.fill(0); resolve(token);
+        try { auth.off('result'); } catch (_) {}
+        if (!result) {
+          try { auth.cancel(); } catch (_) {}
+        }
+        if (this.current() && result && result.result === userAuth.UserAuthResultCode.SUCCESS &&
+          result.authType !== undefined && types.includes(result.authType) && token && token.length > 0 && token.length <= 1024) {
+          resolve(Array.from(token));
         } else { reject(new Error('Authentication cancelled or unavailable')); }
-      } });
-      try { auth.start(); } catch (_) { clearTimeout(timer); reject(new Error('Authentication unavailable')); }
+        token?.fill(0);
+      };
+      this.cancelPrompt = () => finish();
+      timer = setTimeout(() => finish(), 90000);
+      try {
+        auth.on('result', { onResult: (result: userAuth.UserAuthResult) => finish(result) });
+        auth.start();
+      } catch (_) { finish(); }
     });
   }
 

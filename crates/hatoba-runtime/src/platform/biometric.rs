@@ -1,5 +1,5 @@
-//! Protected vault keys use a separate, authentication-bound Asset alias.
-//! The device encryption key never substitutes for biometric authentication.
+//! HUKS binds this device's optional unlock copy. Password and recovery envelopes
+//! stay in the shared vault. A diagnostic WebView never receives a binding directory.
 use crate::{
     error::{AppError, AppResult, ErrorCode},
     host::AppHandle,
@@ -7,8 +7,13 @@ use crate::{
 use hatoba_core::{crypto::Key32, platform::SecretStore};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(any(test, target_env = "ohos"))]
+mod binding;
+#[cfg(target_env = "ohos")]
+mod native;
+
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
-pub fn configure(available: bool) {
+pub(crate) fn configure(available: bool) {
     AVAILABLE.store(available, Ordering::Relaxed);
 }
 pub fn available() -> bool {
@@ -17,119 +22,65 @@ pub fn available() -> bool {
 fn unavailable() -> AppError {
     AppError::new(
         ErrorCode::BiometricUnavailable,
-        "OS biometric authentication is unavailable or was cancelled",
+        "Biometric unlock unavailable or cancelled",
     )
 }
 
-#[cfg(target_env = "ohos")]
-unsafe extern "C" {
-    fn hatoba_biometric_exists() -> i32;
-    fn hatoba_biometric_remove() -> i32;
-    fn hatoba_biometric_store(key: *const u8) -> i32;
-    fn hatoba_biometric_prepare(out: *mut u8) -> i32;
-    fn hatoba_biometric_finish(challenge: *const u8) -> i32;
-    fn hatoba_biometric_read(
-        challenge: *const u8,
-        token: *const u8,
-        length: u32,
-        out: *mut u8,
-    ) -> i32;
-}
-pub fn enrolled(_: &AppHandle, _: &dyn SecretStore) -> bool {
-    #[cfg(target_env = "ohos")]
-    {
-        unsafe { hatoba_biometric_exists() == 0 }
-    }
-    #[cfg(not(target_env = "ohos"))]
-    {
-        false
-    }
-}
-pub fn remove(_: &AppHandle, _: &dyn SecretStore) -> AppResult<()> {
-    #[cfg(target_env = "ohos")]
-    {
-        if unsafe { hatoba_biometric_remove() } == 0 {
-            return Ok(());
-        }
-    }
-    Err(unavailable())
-}
-pub async fn enroll(app: &AppHandle, secrets: &dyn SecretStore, key: &Key32) -> AppResult<()> {
-    if !available() {
+async fn types(app: &AppHandle) -> AppResult<u8> {
+    if app.biometric_directory().is_none() {
         return Err(unavailable());
     }
-    #[cfg(target_env = "ohos")]
-    {
-        if unsafe { hatoba_biometric_store(key.as_ptr()) } != 0 {
-            return Err(unavailable());
-        }
-        // Verify this device can actually open the protected asset before advertising enrollment.
-        match unlock(app, secrets).await {
-            Ok(verified) if verified.as_slice() == key.as_slice() => return Ok(()),
-            _ => {
-                let _ = remove(app, secrets);
-            }
-        }
+    let mask = app
+        .service("biometric_types", serde_json::json!({}))
+        .await
+        .map_err(|_| unavailable())?;
+    match mask.as_u64() {
+        Some(n @ 1..=3) => Ok(n as u8),
+        _ => Err(unavailable()),
     }
-    #[cfg(not(target_env = "ohos"))]
-    let _ = (app, secrets, key);
+}
+
+/// Recheck on vault status reads, including return from system enrollment.
+/// Availability affects the UI only. HUKS independently authorizes every unwrap.
+pub async fn refresh(app: &AppHandle) {
+    if app.biometric_directory().is_some() {
+        configure(types(app).await.is_ok());
+    }
+}
+
+pub fn enrolled(app: &AppHandle, _: &dyn SecretStore) -> bool {
+    #[cfg(target_env = "ohos")]
+    if let Some(dir) = app.biometric_directory() {
+        return binding::enrolled(&native::Huks, dir);
+    }
+    let _ = app;
+    false
+}
+
+pub fn remove(app: &AppHandle, _: &dyn SecretStore) -> AppResult<()> {
+    #[cfg(target_env = "ohos")]
+    if let Some(dir) = app.biometric_directory() {
+        return binding::remove(&native::Huks, dir);
+    }
+    let _ = app;
     Err(unavailable())
 }
+
+pub async fn enroll(app: &AppHandle, _: &dyn SecretStore, key: &Key32) -> AppResult<()> {
+    #[cfg(target_env = "ohos")]
+    if let Some(dir) = app.biometric_directory() {
+        let mask = types(app).await?;
+        return binding::enroll(&native::Huks, dir, app, mask, key).await;
+    }
+    let _ = (app, key);
+    Err(unavailable())
+}
+
 pub async fn unlock(app: &AppHandle, _: &dyn SecretStore) -> AppResult<Key32> {
     #[cfg(target_env = "ohos")]
-    {
-        use zeroize::Zeroizing;
-        struct Challenge(Zeroizing<[u8; 32]>);
-        impl Drop for Challenge {
-            fn drop(&mut self) {
-                unsafe {
-                    hatoba_biometric_finish(self.0.as_ptr());
-                }
-            }
-        }
-        let mut challenge = Challenge(Zeroizing::new([0; 32]));
-        let status = unsafe { hatoba_biometric_prepare(challenge.0.as_mut_ptr()) };
-        if status == 24000002 {
-            return Err(AppError::new(
-                ErrorCode::BiometricStale,
-                "Biometric enrollment is no longer available",
-            ));
-        }
-        if status != 0 {
-            return Err(unavailable());
-        }
-        let mut result = app
-            .service(
-                "biometric_auth",
-                serde_json::json!({"challenge":challenge.0.as_slice()}),
-            )
-            .await
-            .map_err(|_| unavailable())?;
-        let token: Zeroizing<Vec<u8>> =
-            Zeroizing::new(serde_json::from_value(result.take()).map_err(|_| unavailable())?);
-        if token.is_empty() || token.len() > 1024 {
-            return Err(unavailable());
-        }
-        let mut key = hatoba_core::crypto::random_key()?;
-        let status = unsafe {
-            hatoba_biometric_read(
-                challenge.0.as_ptr(),
-                token.as_ptr(),
-                token.len() as u32,
-                key.as_mut_ptr(),
-            )
-        };
-        if status == 0 {
-            return Ok(key);
-        }
-        if status == 24000002 {
-            return Err(AppError::new(
-                ErrorCode::BiometricStale,
-                "Biometric enrollment changed",
-            ));
-        }
+    if let Some(dir) = app.biometric_directory() {
+        return binding::unlock(&native::Huks, dir, app).await;
     }
-    #[cfg(not(target_env = "ohos"))]
     let _ = app;
     Err(unavailable())
 }

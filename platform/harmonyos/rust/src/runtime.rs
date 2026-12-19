@@ -1,13 +1,13 @@
 //! Nonblocking C ABI for the shared application runtime. Rust tasks never occupy Node's
 //! worker pool while waiting for a host-key prompt, network operation or AI approval.
+mod device_secrets;
+
+use device_secrets::DeviceSecrets;
 use futures::FutureExt;
-#[cfg(target_env = "ohos")]
-use hatoba_core::crypto::random_key;
-use hatoba_core::{Vault, crypto::Key32};
+use hatoba_core::Vault;
 use hatoba_runtime::{
     error::{AppError, AppResult},
     host::{AppHandle, Message, Outbox, SystemServices},
-    secrets::EnvelopeSecretStore,
     state::AppState,
 };
 use serde::Deserialize;
@@ -228,7 +228,8 @@ impl Context {
         let app = self.app.clone();
         let pending = self.pending.clone();
         let files = self.services.files.clone();
-        let network_tests = self.diagnostics && self.network_tests;
+        let diagnostics = self.diagnostics;
+        let network_tests = diagnostics && self.network_tests;
         let cache = self.cache.clone();
         self.runtime.as_ref().ok_or_else(|| AppError::internal("Native runtime stopped"))?.spawn(async move {
             let operation = async {
@@ -255,6 +256,9 @@ impl Context {
                     "skill_import" | "hosts_import" | "known_hosts_import" | "vault_export_backup" | "skill_export" | "save_text_file" => args.get("path"),
                     _ => None,
                 }.and_then(Value::as_str).map(str::to_owned);
+                if command == "vault_status" && !diagnostics {
+                    hatoba_runtime::platform::biometric::refresh(&app).await;
+                }
                 let mut result = hatoba_runtime::dispatch(&app, &command, args).await?;
                 if let Some(args) = preview_args { files.review_import_preview(&args, &mut result)?; }
                 if let Some(path) = commit { files.commit(&path).await?; }
@@ -339,7 +343,6 @@ fn initialize(config: Config, epoch: u64) -> AppResult<()> {
         ));
     }
     hatoba_runtime::platform::system::configure(&config.device_name, &config.locale);
-    hatoba_runtime::platform::biometric::configure(config.biometric_available);
     #[cfg(target_env = "ohos")]
     {
         let path = config
@@ -352,10 +355,7 @@ fn initialize(config: Config, epoch: u64) -> AppResult<()> {
     let _ = &config.system_ca_path;
     let directory = config.files_dir.join("hatoba");
     std::fs::create_dir_all(&directory)?;
-    let secrets = Arc::new(EnvelopeSecretStore::new(
-        &directory.join("secrets"),
-        device_key()?,
-    )?);
+    let secrets = Arc::new(DeviceSecrets::new(&directory, config.diagnostics));
     let vault = Vault::open(&directory.join("vault.sqlite"))?;
     crate::files::Grants::cleanup_stale(&config.cache_dir)?;
     let services = Arc::new(Services {
@@ -373,6 +373,7 @@ fn initialize(config: Config, epoch: u64) -> AppResult<()> {
             AppState::with_secrets(vault, false, secrets),
             services.clone(),
         )
+        .with_biometrics(directory, config.biometric_available, config.diagnostics)
     };
     if epoch != PAGE_EPOCH.load(Ordering::Acquire) {
         return Err(AppError::internal(
@@ -395,28 +396,6 @@ fn initialize(config: Config, epoch: u64) -> AppResult<()> {
     }));
     Ok(())
 }
-fn device_key() -> AppResult<Key32> {
-    #[cfg(target_env = "ohos")]
-    {
-        unsafe extern "C" {
-            fn hatoba_device_key(out: *mut u8, candidate: *const u8) -> i32;
-        }
-        let candidate = random_key()?;
-        let mut key = random_key()?;
-        let status = unsafe { hatoba_device_key(key.as_mut_ptr(), candidate.as_ptr()) };
-        if status != 0 {
-            return Err(AppError::internal(
-                "Native secure key storage is unavailable",
-            ));
-        }
-        Ok(key)
-    }
-    #[cfg(not(target_env = "ohos"))]
-    {
-        Err(AppError::internal("HarmonyOS Asset Store is required"))
-    }
-}
-
 unsafe fn input<'a>(value: *const c_char) -> AppResult<&'a str> {
     if value.is_null() {
         return Err(AppError::invalid("message", "Missing native message"));
@@ -597,7 +576,7 @@ pub unsafe extern "C" fn hatoba_packet_free(packet: *mut NativePacket) {
 #[unsafe(no_mangle)]
 pub extern "C" fn hatoba_detach() {
     PAGE_EPOCH.fetch_add(1, Ordering::AcqRel);
-    // Initialization runs on a Node worker; do not block the UI on an Asset Store call.
+    // Initialization runs on a Node worker; do not block the UI on file or system calls.
     let (mutex, _) = holder();
     let Ok(mut held) = mutex.try_lock() else {
         return;

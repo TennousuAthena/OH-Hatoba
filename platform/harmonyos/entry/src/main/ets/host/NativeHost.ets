@@ -47,6 +47,8 @@ export class NativeHost {
     BackgroundLease.close(this.context);
     AppStorage.setOrCreate('OH_HATOBA_NOTIFICATIONS_READY', false);
     this.generation++;
+    this.services?.cancelAuthentication();
+    this.services = undefined;
     if (this.timer !== -1) { clearInterval(this.timer); this.timer = -1; }
     this.ports.forEach((port: webview.WebMessagePort) => { try { port.close(); } catch (_) {} });
     this.ports = [];
@@ -64,7 +66,7 @@ export class NativeHost {
         deviceName: deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS device',
         locale: i18n.System.getSystemLanguage(),
         systemCaPath: certificateManager.getCertificateStorePath({ certType: certificateManager.CertType.CA_CERT_SYSTEM }),
-        biometricAvailable: !diagnostics && SystemServices.authTypes().length > 0,
+        biometricAvailable: !diagnostics && SystemServices.authMask() !== 0,
         diagnostics: diagnostics,
         networkTests: diagnostics && (AppStorage.get<boolean>('OH_HATOBA_NETWORK_TESTS') ?? false)
       };
@@ -72,7 +74,7 @@ export class NativeHost {
       if (config.networkTests) hilog.info(0x0000, 'OH-Hatoba', 'Network diagnostics enabled');
       if (generation !== this.generation) return;
       if (!initialized.ok) throw new Error('Native initialization failed');
-      const services = new SystemServices(this.context, () => generation === this.generation);
+      const services = new SystemServices(this.context, () => generation === this.generation, diagnostics);
       services.setWebview(this.controller);
       this.services = services;
       this.ports = this.controller.createWebMessagePorts();

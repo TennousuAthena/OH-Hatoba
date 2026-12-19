@@ -87,6 +87,7 @@ struct Inner {
     services: Arc<dyn SystemServices>,
     channels: Mutex<HashMap<u32, Weak<ChannelInner>>>,
     package: PackageInfo,
+    biometric_directory: OnceLock<std::path::PathBuf>,
 }
 #[derive(Clone)]
 pub struct AppHandle(Arc<Inner>);
@@ -97,12 +98,29 @@ impl AppHandle {
             outbox: Arc::new(Outbox::default()),
             services,
             channels: Mutex::new(HashMap::new()),
+            biometric_directory: OnceLock::new(),
             package: PackageInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
         }));
         let _ = app.0.state.set(Arc::new(state));
         app
+    }
+    /// Only the regular application may use the device's biometric key aliases.
+    pub fn with_biometrics(
+        self,
+        directory: std::path::PathBuf,
+        available: bool,
+        diagnostics: bool,
+    ) -> Self {
+        if !diagnostics {
+            let _ = self.0.biometric_directory.set(directory);
+        }
+        crate::platform::biometric::configure(!diagnostics && available);
+        self
+    }
+    pub(crate) fn biometric_directory(&self) -> Option<&std::path::Path> {
+        self.0.biometric_directory.get().map(|p| p.as_path())
     }
     pub fn outbox(&self) -> Arc<Outbox> {
         self.0.outbox.clone()

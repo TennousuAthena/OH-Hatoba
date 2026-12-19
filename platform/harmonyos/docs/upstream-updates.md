@@ -33,7 +33,8 @@ v0.8.5 的 AI 与 IPC 拆包直接沿用上游 crate。`local-processes` feature
 
 保险库格式、SSH 算法、同步协议、AI 工具执行和 React 页面均直接复用原实现。
 `hatoba-net` 只隔离 HTTP 客户端的系统信任根来源。`platform/harmonyos` 承担 Node-API、
-Asset、文件 FD、生命周期和 ArkWeb。对上游的必要改动集中在 host 导入、命令条件属性和少量系统钩子。
+HUKS 生物识别解锁、Asset 本机凭据、文件 FD、生命周期和 ArkWeb。
+对上游的必要改动集中在 host 导入、命令条件属性和少量系统钩子。
 以后上游新增命令时，先审查生成差异和它依赖的系统服务，不能只以命令名进入列表作为验收。
 
 部分共享回归使用桌面 stdio 子进程 fixture，仅在桌面宿主运行；鸿蒙仍运行其余共享回归，
