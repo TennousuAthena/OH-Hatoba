@@ -30,7 +30,6 @@ import { api } from "@/ipc/api";
 import type { AppError, FileEntry } from "@/ipc/types";
 import { writeClipboard } from "@/lib/clipboard";
 import { cx } from "@/lib/cx";
-import { isHarmonyOS } from "@/ipc/api";
 import { hostCapabilities } from "@/lib/hostServices";
 import { boxDrag, focusListOnPress, useListPointer, type DragFor } from "@/lib/listPointer";
 import { PanelResizer, usePanelWidth } from "@/lib/PanelResizer";
@@ -40,7 +39,7 @@ import { editFile } from "@/session/edits";
 import { browseDirectory } from "./directory";
 import { EditList } from "./EditList";
 import { fileIcon } from "./fileIcon";
-import { pickDownloadFolder, pickSavePath, pickUploadFiles } from "./native";
+import { pickSavePath, pickUploadFiles, startDownloads } from "./native";
 import { FileDrag, type FileSite } from "./fileDrag";
 import { baseName, joinPath, parentPath } from "./paths";
 import { TransferList } from "./TransferList";
@@ -269,18 +268,7 @@ export function SftpPanel({ tabId, sessionId, hostName, active }: Props) {
     }
   };
 
-  const downloadInto = async (files: FileEntry[]) => {
-    if (isHarmonyOS()) {
-      // A document grant covers one file. Stop prompting when the user cancels.
-      for (const entry of files) {
-        if (!(await download(entry))) break;
-      }
-      return;
-    }
-    const dir = await pickDownloadFolder();
-    if (!dir) return;
-    failOnAny(await Promise.allSettled(files.map((f) => api.sftp_download_into(sessionId, f.path, dir))));
-  };
+  const downloadInto = (files: FileEntry[]) => startDownloads(sessionId, files).catch(fail);
 
   const open = (entry: FileEntry) => (entry.is_dir ? directory.current?.open(entry.path) : void download(entry));
 

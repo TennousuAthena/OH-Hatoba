@@ -27,10 +27,28 @@ use tokio_util::sync::CancellationToken;
 
 static SYSTEM_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static PAGE_EPOCH: AtomicU64 = AtomicU64::new(0);
+enum ServiceReply {
+    Value(Value),
+    Output(std::os::fd::OwnedFd),
+}
+
+type PendingReplies = Mutex<HashMap<u64, oneshot::Sender<AppResult<ServiceReply>>>>;
+
+struct PendingCall<'a>(&'a PendingReplies, u64);
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
 struct Services {
     queue: Arc<Outbox>,
-    pending: Mutex<HashMap<u64, oneshot::Sender<AppResult<Value>>>>,
+    pending: PendingReplies,
     files: Arc<crate::files::Grants>,
+    output_slots: tokio::sync::Semaphore,
 }
 #[async_trait::async_trait]
 impl SystemServices for Services {
@@ -51,7 +69,22 @@ impl SystemServices for Services {
             let path = args["path"]
                 .as_str()
                 .ok_or_else(|| AppError::invalid("path", "Invalid export"))?;
-            self.files.commit(path).await?;
+            if let Some(uri) = self.files.output_uri(path) {
+                // A burst of completions must leave room for other native requests.
+                let _slot = self
+                    .output_slots
+                    .acquire()
+                    .await
+                    .map_err(|_| AppError::internal("Document export was cancelled"))?;
+                let ServiceReply::Output(fd) =
+                    self.request("open_save_target", json!({"uri":uri})).await?
+                else {
+                    return Err(AppError::internal("Missing document descriptor"));
+                };
+                self.files.commit_to(path, fd).await?;
+            } else {
+                self.files.commit(path).await?;
+            }
             return Ok(Value::Null);
         }
         if method == "save_text_file" {
@@ -64,6 +97,14 @@ impl SystemServices for Services {
             self.files.write_text(path, contents).await?;
             return Ok(Value::Null);
         }
+        match self.request(method, args).await? {
+            ServiceReply::Value(value) => Ok(value),
+            ServiceReply::Output(_) => Err(AppError::internal("Unexpected document descriptor")),
+        }
+    }
+}
+impl Services {
+    async fn request(&self, method: &str, args: Value) -> AppResult<ServiceReply> {
         let id = SYSTEM_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let (send, receive) = oneshot::channel();
         {
@@ -73,26 +114,26 @@ impl SystemServices for Services {
             }
             pending.insert(id, send);
         }
+        let _pending = PendingCall(&self.pending, id);
         let queued = self
             .queue
             .json(json!({"v":1,"type":"system_call","id":id,"method":method,"args":args}));
-        let result = if queued.is_ok() {
-            match tokio::time::timeout(Duration::from_secs(120), receive).await {
+        if queued.is_ok() {
+            let timeout = if method == "pick_save_files" {
+                300
+            } else {
+                120
+            };
+            match tokio::time::timeout(Duration::from_secs(timeout), receive).await {
                 Ok(Ok(result)) => result,
                 _ => Err(AppError::internal("Native system service did not complete")),
             }
         } else {
             Err(AppError::internal("Native system service disconnected"))
-        };
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
-        result
+        }
     }
-}
-impl Services {
     fn close(&self) {
+        self.output_slots.close();
         self.files.close();
         self.queue.close();
         self.pending
@@ -104,17 +145,21 @@ impl Services {
         let id = reply["id"]
             .as_u64()
             .ok_or_else(|| AppError::invalid("id", "Invalid system reply"))?;
+        // Take the descriptor even for late replies. If cancellation won the
+        // race, dropping the undeliverable reply closes it immediately.
+        let value = if reply["ok"] != true {
+            Err(AppError::internal("Native system operation failed"))
+        } else if let Some(handle) = reply["result"]["openedSaveTarget"].as_str() {
+            self.files.take_output(handle).map(ServiceReply::Output)
+        } else {
+            Ok(ServiceReply::Value(reply["result"].clone()))
+        };
         if let Some(send) = self
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id)
         {
-            let value = if reply["ok"] == true {
-                Ok(reply["result"].clone())
-            } else {
-                Err(AppError::internal("Native system operation failed"))
-            };
             let _ = send.send(value);
         }
         Ok(())
@@ -243,12 +288,25 @@ impl Context {
                 }
                 if command == "host_service" {
                     let method = args["method"].as_str().ok_or_else(|| AppError::invalid("method", "Missing host service"))?;
+                    // Only grants may cross into the WebView. open_save_target is
+                    // deliberately not in the list of Web-callable services.
+                    if method == "pick_save_files" {
+                        let names = crate::files::Grants::save_names(&args)?;
+                        let selected = app.service(method, json!({"names":names})).await?;
+                        return files.save_targets(&names, selected);
+                    }
+                    if method == "release_save_files" {
+                        return files.discard_targets(&args);
+                    }
                     if !["capabilities", "window_surface", "window_zoom", "clipboard_write", "clipboard_read", "open_url", "pick_open_path", "pick_open_files", "pick_save_path", "window_focused", "notification_permission", "notifications_ready"].contains(&method) {
                         return Err(AppError::invalid("method", "Unavailable host service"));
                     }
                     return app.service(method, args.clone()).await;
                 }
                 let mut args = args;
+                let starting = if command == "sftp_download" {
+                    Some(files.start_download(&mut args)?)
+                } else { None };
                 let commit = files.prepare(&command, &mut args)?;
                 let preview_args = (command == "hosts_import_preview").then(|| args.clone());
                 let release_after = match command.as_str() {
@@ -260,6 +318,7 @@ impl Context {
                     hatoba_runtime::platform::biometric::refresh(&app).await;
                 }
                 let mut result = hatoba_runtime::dispatch(&app, &command, args).await?;
+                if let Some(download) = starting { download.queued(); }
                 if let Some(args) = preview_args { files.review_import_preview(&args, &mut result)?; }
                 if let Some(path) = commit { files.commit(&path).await?; }
                 files.public_value(&mut result);
@@ -362,6 +421,7 @@ fn initialize(config: Config, epoch: u64) -> AppResult<()> {
         queue: Arc::new(Outbox::default()),
         pending: Mutex::new(HashMap::new()),
         files: Arc::new(crate::files::Grants::new(&config.cache_dir)?),
+        output_slots: tokio::sync::Semaphore::new(8),
     });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -598,6 +658,38 @@ pub extern "C" fn hatoba_detach() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_removes_pending_call_and_consumes_late_output_grant() {
+        use std::os::fd::AsRawFd;
+        let files = Arc::new(crate::files::Grants::new(&std::env::temp_dir()).unwrap());
+        let services = Arc::new(Services {
+            queue: Arc::default(),
+            pending: Mutex::default(),
+            files: files.clone(),
+            output_slots: tokio::sync::Semaphore::new(1),
+        });
+        let task = tokio::spawn({
+            let services = services.clone();
+            async move { services.request("open_save_target", json!({})).await }
+        });
+        tokio::task::yield_now().await;
+        let Some(Message::Json(request)) = services.queue.pop() else {
+            panic!("missing request")
+        };
+        let request: Value = serde_json::from_str(&request).unwrap();
+        task.abort();
+        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+        assert!(services.pending.lock().unwrap().is_empty());
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let grant = unsafe { files.register(file.as_raw_fd(), "test.txt", true) }.unwrap();
+        services
+            .complete(json!({"id":request["id"],"ok":true,"result":{"openedSaveTarget":grant}}))
+            .unwrap();
+        assert!(files.resolve(&grant, true).is_err());
+    }
+
     #[test]
     fn initialization_queued_before_detach_cannot_attach_to_the_new_page() {
         let old_epoch = super::hatoba_page_epoch();

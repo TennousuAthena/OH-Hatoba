@@ -18,6 +18,8 @@ interface HostArgs {
   url?: string;
   directory?: boolean;
   defaultName?: string;
+  names?: string[];
+  uri?: string;
   extensions?: string[];
   title?: string;
   body?: string;
@@ -45,6 +47,74 @@ interface Capabilities {
   systemProxy: boolean;
 }
 interface ZoomResult { zoom: number; max: number; }
+interface OpenedSaveTarget { openedSaveTarget: string; }
+
+function checkSaveName(name: string): void {
+  // Match the UTF-8 byte limit used when registering the native descriptor.
+  if (typeof name !== 'string' || !name.trim() || name === '.' || name === '..' ||
+    /[\\/\x00-\x1f\x7f-\x9f]/.test(name) || name.length > 255 ||
+    encodeURIComponent(name).replace(/%[0-9A-F]{2}/g, 'x').length > 255) {
+    throw new Error('Invalid document name');
+  }
+}
+
+function checkSaveUri(uri?: string): string {
+  if (typeof uri !== 'string' || !uri.startsWith('file://') || uri.length <= 7 ||
+    /[\\\x00]|%00|%2f|%5c|\/(?:\.|%2e){1,2}(?:\/|$)/i.test(uri)) {
+    throw new Error('Invalid document URI');
+  }
+  return uri;
+}
+
+function orderedSaveTargets(names: string[], uris: string[]): string[] {
+  if (!Array.isArray(uris) || (uris.length && uris.length !== names.length)) {
+    throw new Error('Incomplete document selection');
+  }
+  if (!uris.length) return [];
+  // Picker order is not a contract. Map by basename, including unambiguous
+  // conflict suffixes, and never guess between multiple renamed files.
+  const requested = new Set<string>(names);
+  const selected = new Set<string>();
+  const targets = new Map<string, string>();
+  const returnedNames: string[] = [];
+  let renamed: string | undefined;
+  for (const uri of uris) {
+    const name = new fileUri.FileUri(checkSaveUri(uri)).name;
+    checkSaveName(name);
+    if (selected.has(name)) throw new Error('Duplicate document selection');
+    selected.add(name);
+    returnedNames.push(name);
+  }
+  for (let i = 0; i < uris.length; i++) {
+    const uri = uris[i];
+    const name = returnedNames[i];
+    const spaced = name.replace(/ \([1-9]\d*\)(\.[^.]*)?$/, '$1');
+    const compact = name.replace(/\([1-9]\d*\)(\.[^.]*)?$/, '$1');
+    let original = name;
+    if (requested.has(name)) {
+      // An exact match might itself be a renamed sibling whose original
+      // basename is missing, e.g. a.txt + a (1).txt -> a (1).txt + a (2).txt.
+      if ((requested.has(spaced) && !selected.has(spaced)) ||
+        (requested.has(compact) && !selected.has(compact))) throw new Error('Ambiguous document selection');
+    } else {
+      // "a (1).log" could originate from either "a.log" or "a .log".
+      if (requested.has(spaced) && requested.has(compact)) throw new Error('Ambiguous numbered name');
+      original = requested.has(spaced) ? spaced : compact;
+    }
+    if (requested.has(original)) {
+      if (targets.has(original)) throw new Error('Conflicting document names');
+      targets.set(original, uri);
+    } else {
+      if (renamed !== undefined) throw new Error('Ambiguous document selection');
+      renamed = uri;
+    }
+  }
+  return names.map((name: string) => {
+    const uri = targets.get(name) ?? renamed;
+    if (!uri) throw new Error('Missing document selection');
+    return uri;
+  });
+}
 
 /** Runs only in ArkTS. Native system requests use a separate queue from Web messages. */
 export class SystemServices {
@@ -172,6 +242,13 @@ export class SystemServices {
       }
       case 'pick_open_files': return this.open(args, true);
       case 'pick_save_path': return this.save(args);
+      // Only Rust sees the selected URIs. It requests a descriptor after the
+      // transfer finishes and can reclaim a late grant by its reply type.
+      case 'pick_save_files': return this.saveFiles(args.names);
+      case 'open_save_target': {
+        const target: OpenedSaveTarget = { openedSaveTarget: this.register(checkSaveUri(args.uri), true) };
+        return target;
+      }
       case 'app_quit': await this.context.terminateSelf(); return null;
       default: throw new Error('Unsupported native service');
     }
@@ -278,6 +355,22 @@ export class SystemServices {
     if (filters.length) options.fileSuffixFilters = filters;
     const uris = await new picker.DocumentViewPicker(this.context).select(options);
     return uris.map((uri: string) => this.register(uri, false));
+    } finally { this.pickerBusy = false; }
+  }
+
+  private async saveFiles(names?: string[]): Promise<string[]> {
+    if (this.pickerBusy) throw new Error('Document picker is already open');
+    if (!Array.isArray(names) || !names.length || names.length > 500 || new Set<string>(names).size !== names.length) {
+      throw new Error('Invalid document selection');
+    }
+    names.forEach(checkSaveName);
+    this.pickerBusy = true;
+    try {
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = names.slice();
+      const uris = await new picker.DocumentViewPicker(this.context).save(options);
+      if (!this.current()) throw new Error('Native page changed');
+      return orderedSaveTargets(names, uris);
     } finally { this.pickerBusy = false; }
   }
 

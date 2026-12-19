@@ -154,6 +154,21 @@ describe("HarmonyOS transport", () => {
     expect(port.messages.map((m) => m.bytes)).toEqual([2, 3]); bridge.close();
   });
 
+  it("waits for the batch picker without extending other host calls", async () => {
+    vi.useFakeTimers();
+    const port = new Port();
+    const bridge = new HostBridge(port as unknown as MessagePort);
+    const selection = bridge.invoke("host_service", { method: "pick_save_files", names: ["a", "b"] });
+    const normal = bridge.invoke("host_service", { method: "capabilities" });
+    const expired = expect(normal).rejects.toMatchObject({ detail: "HarmonyOS request timed out" });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await expired;
+    expect(port.messages.filter((m) => m.type === "cancel").map((m) => m.id)).toEqual([2]);
+    port.reply([], 1);
+    await expect(selection).resolves.toEqual([]);
+    bridge.close();
+  });
+
   it("does not confuse timed-out replies with later calls", async () => {
     vi.useFakeTimers();
     const port = new Port();

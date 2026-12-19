@@ -19,7 +19,13 @@ const backend = vi.hoisted(() => ({
   made: [] as string[],
   tauri: false,
   harmony: false,
+  hostService: vi.fn(),
   nativeDrop: null as NativeDrop | null,
+}));
+
+vi.mock("@/lib/hostServices", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/hostServices")>()),
+  hostService: backend.hostService,
 }));
 
 vi.mock("@/ipc/api", async (importActual) => {
@@ -126,6 +132,7 @@ beforeEach(() => {
   backend.stat.mockReset().mockResolvedValue({ is_dir: true, size: 0, modified: 1000 });
   backend.tauri = false;
   backend.harmony = false;
+  backend.hostService.mockReset();
   backend.nativeDrop = null;
   backend.uploads = [];
   backend.removed = [];
@@ -343,21 +350,29 @@ describe("SftpPanel multiple selection", () => {
     await vi.waitFor(() => expect(backend.removed).toEqual([`${home}/src`, `${home}/a.log`, `${home}/b.log`]));
   });
 
-  it("uses individual HarmonyOS grants and stops when the user cancels", async () => {
+  it("asks HarmonyOS once for the selection and uses each grant in order", async () => {
     backend.harmony = true;
-    const native = await import("./native");
-    const pick = vi.spyOn(native, "pickSavePath").mockResolvedValueOnce("grant-A").mockResolvedValueOnce(null);
-    try {
-      const host = await render();
-      await clickRow(host, 1);
-      await clickRow(host, 3, { shiftKey: true });
-      await rightClickRow(host, 2);
-      await act(async () => menuItem(t("sftp.menu.download"))!.click());
-      await vi.waitFor(() => expect(pick.mock.calls).toEqual([["a.log"], ["b.log"]]));
-      expect(backend.downloads).toEqual([`grant-A: ${home}/a.log`]);
-    } finally {
-      pick.mockRestore();
-    }
+    const names = ["a.log", "b.log", "c.log"];
+    const grants = names.map((name) => `grant://${crypto.randomUUID()}/${name}`);
+    backend.hostService.mockResolvedValueOnce(grants);
+    const host = await render();
+    await clickRow(host, 1);
+    await clickRow(host, 3, { shiftKey: true });
+    await rightClickRow(host, 2);
+    await act(async () => menuItem(t("sftp.menu.download"))!.click());
+    expect(backend.hostService.mock.calls).toEqual([["pick_save_files", { names }]]);
+    expect(backend.downloads).toEqual(names.map((name, i) => `${grants[i]}: ${home}/${name}`));
+  });
+
+  it("keeps the single-file save dialog on HarmonyOS", async () => {
+    backend.harmony = true;
+    const grant = `grant://${crypto.randomUUID()}/a.log`;
+    backend.hostService.mockResolvedValueOnce(grant);
+    const host = await render();
+    await rightClickRow(host, 1);
+    await act(async () => menuItem(t("sftp.menu.download"))!.click());
+    expect(backend.hostService.mock.calls).toEqual([["pick_save_path", { defaultName: "a.log" }]]);
+    expect(backend.downloads).toEqual([`${grant}: ${home}/a.log`]);
   });
 
   it("keeps several rows selected for their menu and downloads the files into one folder", async () => {

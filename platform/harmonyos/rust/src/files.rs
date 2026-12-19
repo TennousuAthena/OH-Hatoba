@@ -1,4 +1,6 @@
 //! Opaque grants from the native document picker. Web paths can never name sandbox files.
+mod downloads;
+
 use hatoba_runtime::error::{AppError, AppResult};
 use serde_json::Value;
 use std::{
@@ -22,6 +24,7 @@ struct Grant {
 pub struct Grants {
     directory: PathBuf,
     entries: Mutex<HashMap<String, Grant>>,
+    downloads: Mutex<downloads::Downloads>,
     closed: Arc<AtomicBool>,
 }
 impl Grants {
@@ -42,6 +45,9 @@ impl Grants {
         Ok(())
     }
     pub fn release(&self, path: &str) {
+        if self.release_download(path) {
+            return;
+        }
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let handle = entries
             .iter()
@@ -75,6 +81,7 @@ impl Grants {
         Ok(Self {
             directory,
             entries: Mutex::new(HashMap::new()),
+            downloads: Mutex::default(),
             closed: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -138,7 +145,6 @@ impl Grants {
         let (field, write, commit) = match command {
             "vault_export_backup" | "skill_export" => (Some("path"), true, true),
             "save_text_file" => (Some("path"), true, false),
-            "sftp_download" => (Some("localPath"), true, false),
             "sftp_upload" => (Some("localPath"), false, false),
             "skill_import"
             | "skill_import_preview"
@@ -263,7 +269,25 @@ impl Grants {
             .map_err(Into::into)
     }
     pub async fn commit(&self, path: &str) -> AppResult<()> {
-        let fd = self.ensure_output(path)?;
+        self.commit_to(path, self.ensure_output(path)?).await
+    }
+
+    /// Consume the descriptor returned by the host-only open_save_target call.
+    pub fn take_output(&self, handle: &str) -> AppResult<OwnedFd> {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(handle)
+            .filter(|g| g.write)
+            .ok_or_else(|| AppError::invalid("file", "Invalid save destination"))?;
+        if let Some(parent) = entry.path.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+        Ok(entry.descriptor)
+    }
+
+    pub async fn commit_to(&self, path: &str, fd: OwnedFd) -> AppResult<()> {
         let path = PathBuf::from(path);
         let closed = self.closed.clone();
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -271,6 +295,9 @@ impl Grants {
         tokio::task::spawn_blocking(move || -> AppResult<()> {
             let mut source = File::open(path)?;
             let mut target = File::from(fd);
+            if closed.load(Ordering::Acquire) || cancel.is_cancelled() {
+                return Err(AppError::internal("Document export was cancelled"));
+            }
             target.seek(SeekFrom::Start(0))?;
             target.set_len(0)?;
             let mut buffer = vec![0; 64 * 1024];

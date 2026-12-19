@@ -10,6 +10,8 @@ const MAX_JSON = 1024 * 1024;
 // Native Cloudflare and ChatGPT sign-in wait up to 15 minutes for a browser callback.
 // Leave the usual IPC budget for completing the exchange after the browser returns.
 const BROWSER_SIGN_IN_MS = 15 * 60_000;
+// Match the native multi-file picker deadline, plus the usual IPC budget.
+const BATCH_PICKER_MS = 5 * 60_000;
 
 const failure = (detail: string): AppError => appError("internal", detail);
 
@@ -38,13 +40,14 @@ export class HostBridge {
     if (this.pending.size >= MAX_PENDING) return Promise.reject(failure("HarmonyOS request queue is full"));
     const id = ++this.sequence;
     const browserSignIn = command === "deploy_sign_in" || command === "deploy_sign_in_again" || command === "ai_chatgpt_sign_in";
+    const batchPicker = command === "host_service" && args.method === "pick_save_files";
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         try { this.send({ v: HOST_PROTOCOL, type: "cancel", id }); }
         catch { this.close("HarmonyOS host disconnected"); }
         reject(failure("HarmonyOS request timed out"));
-      }, this.timeoutMs + (browserSignIn ? BROWSER_SIGN_IN_MS : 0));
+      }, this.timeoutMs + (browserSignIn ? BROWSER_SIGN_IN_MS : batchPicker ? BATCH_PICKER_MS : 0));
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.send({ v: HOST_PROTOCOL, type: "call", id, command, args });
