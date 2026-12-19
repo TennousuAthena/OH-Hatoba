@@ -1,17 +1,21 @@
 # OH-Hatoba
 
 Hatoba 的 HarmonyOS 社区移植版，适用于 ARM64 **鸿蒙电脑（2in1）和鸿蒙平板**，最低声明为 HarmonyOS 6 / API20。
-当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.9.0，尚未公开发布。
-[已验证基线](platform/harmonyos/upstream.json)仍为 v0.8.5。保留上游提交历史和 README。
+当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.9.0。桌面回归仍有待排查项，
+[已验证基线](platform/harmonyos/upstream.json)暂未推进。保留上游提交历史和 README。
 应用显示名称与图标沿用上游 Hatoba；Hvigor 构建时直接同步桌面产品名称和原始 PNG 图标。
 
 ## 下载与安装
 
-[下载 v0.8.10 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.8.10) · [构建记录](platform/harmonyos/docs/evidence/2026-12-17-release-0810-export.json) · [平板复测](platform/harmonyos/docs/validation.md#matepad-090) · [电脑实测](platform/harmonyos/docs/validation.md#matebook-090)
+[下载 v0.9.0 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.9.0) · [构建记录](platform/harmonyos/docs/evidence/2026-12-19-release-090-export.json) · [平板实测](platform/harmonyos/docs/validation.md#matepad-huks-090) · [电脑实测](platform/harmonyos/docs/validation.md#huks-090)
 
-公开的 v0.8.10 只提供 **未签名 release HAP**（`moe.kiwi.ohhatoba`，版本码 `81000`）。下载后先核对
-Release 页面列出的 SHA-256，再用匹配包名和目标设备的证书与 Profile 自行签名后安装。
-未签名的 HAP 无法直接安装。本版不提供鸿蒙电脑本地安装 APP，也未声明手机支持。
+本版只提供 **未签名 release HAP**（`moe.kiwi.ohhatoba`，版本码 `90000`）。
+下载后先核对 SHA-256，再用匹配包名和目标设备的证书与 Profile 自行签名安装。
+本版不含鸿蒙电脑本地安装 APP，支持范围为鸿蒙电脑和平板。
+
+```text
+a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b  Hatoba_0.9.0_harmonyos-arm64-release-unsigned.hap
+```
 
 ## 当前进度
 

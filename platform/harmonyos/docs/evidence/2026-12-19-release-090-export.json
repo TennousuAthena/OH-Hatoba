@@ -1,0 +1,41 @@
+{
+  "releaseTag": "ohos-v0.9.0",
+  "verifiedAt": "2026-12-19T08:29:26.810458+00:00",
+  "upstreamCommit": "a812ce014f5e0159de6097d898d77f85f30e0766",
+  "bundleName": "moe.kiwi.ohhatoba",
+  "version": "0.9.0",
+  "versionCode": 90000,
+  "build": {
+    "hvigorBuildMode": "release",
+    "packagedDebug": false,
+    "minimumApi": 20,
+    "targetApi": 26,
+    "architecture": "arm64-v8a",
+    "deviceTypes": [
+      "2in1",
+      "tablet"
+    ]
+  },
+  "artifact": {
+    "name": "Hatoba_0.9.0_harmonyos-arm64-release-unsigned.hap",
+    "bytes": 24391309,
+    "sha256": "a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b",
+    "signed": false
+  },
+  "checks": {
+    "unsignedZipWithoutSigningBlock": true,
+    "archiveCrc": true,
+    "localRustPathsRemapped": true,
+    "productionHuksAliases": true,
+    "identicalEntriesInSignedDeviceCopy": 84,
+    "deviceReports": [
+      "2026-12-19-2in1-090-huks.json",
+      "2026-12-19-tablet-090-huks.json"
+    ]
+  },
+  "limitations": [
+    "Installation requires local signing. The signed copy was used on two API26 devices for startup and isolated business checks.",
+    "Fingerprint enrollment and unlock used separate instrumented builds and isolated test vaults. Face authentication, legacy biometric migration and API20 hardware remain unverified.",
+    "Five desktop Rust regression tests remain open."
+  ]
+}

@@ -10,6 +10,21 @@
 不存在 mock 数据或桌面路径回退。保险库、SSH/SFTP、同步/部署、AI、Skills、HTTP MCP 和 OAuth
 复用上游源文件。系统能力实现与其人工验收状态分开记录。
 
+<a id="release-090"></a>
+
+## 2026-12-19 · v0.9.0 未签名预发布包
+
+[发布包检查记录](evidence/2026-12-19-release-090-export.json)对应 [`ohos-v0.9.0`](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.9.0) 的唯一附件
+`Hatoba_0.9.0_harmonyos-arm64-release-unsigned.hap`。包名 `moe.kiwi.ohhatoba`，版本 `0.9.0`（`90000`），
+ARM64，最低 API20，目标 API26，支持 `2in1` 和 `tablet`。
+
+已检查 ZIP 完整性、签名块、版本、图标、原生库、调试关闭和本地构建路径。
+包大小为 24,391,309 字节，SHA-256 为
+`a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b`。
+
+两台设备安装的本地签名副本与本附件的 84 个原始文件逐字节相同。签名副本通过普通启动和隔离业务自检。
+下方指纹验证另用专用测试包。网络和传输测试使用本版接入 HUKS 前的构建。
+
 <a id="matepad-huks-090"></a>
 
 ## 2026-12-19 · MatePad Pro 上的 HUKS 与指纹解锁
