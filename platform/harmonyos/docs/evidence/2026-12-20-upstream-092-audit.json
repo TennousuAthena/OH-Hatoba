@@ -1,0 +1,114 @@
+{
+  "candidate": "4e2359e72eee5f35b87b34865154f4971e6cb1b7",
+  "tag": "v0.9.2",
+  "previousTag": "v0.9.0",
+  "changes": {
+    "commands": {
+      "added": [
+        "appQuitConfirmed",
+        "updateDownload",
+        "updateTakeUpgrade",
+        "updateTakeFailed",
+        "serialPorts",
+        "serialHostsList",
+        "serialHostSave",
+        "serialHostSetPort",
+        "serialHostDelete",
+        "serialHostDuplicate",
+        "serialOpen",
+        "serialWrite",
+        "serialWriteBytes",
+        "serialSendBreak",
+        "serialClose",
+        "snippetSave",
+        "snippetDelete",
+        "aiSuggestMessage",
+        "aiSuggestStop"
+      ],
+      "removed": [
+        "sftpEditQuit"
+      ],
+      "changed": []
+    },
+    "events": {
+      "added": [
+        "app://quit"
+      ],
+      "removed": [
+        "sftp://quit"
+      ],
+      "changed": []
+    },
+    "dtos": {
+      "added": [
+        "AiDeviceLink",
+        "ImportEnvReason",
+        "ImportProblem",
+        "ImportProxyReason",
+        "ImportWarning",
+        "QuitEvent",
+        "SerialFlowControl",
+        "SerialHostInput",
+        "SerialHostView",
+        "SerialParity",
+        "SerialPortView",
+        "SnippetInput",
+        "SnippetView",
+        "UpgradeNotice"
+      ],
+      "removed": [
+        "RemoteEditQuitEvent"
+      ],
+      "changed": [
+        "AiTurnContext",
+        "AppInfo",
+        "AppMenuAction",
+        "ClosePromptEvent",
+        "ErrorCode",
+        "ImportResult",
+        "ItemType",
+        "KeyParseErrorKind",
+        "LocalPrefs",
+        "StandardMenuItem",
+        "WorkspaceSnapshot"
+      ]
+    }
+  },
+  "baselineAudit": {
+    "base": "951de88b40523b0b4a5cb0344c2bc26015899057",
+    "reviewFileCount": 1130,
+    "requiresReview": true
+  },
+  "integrationCommit": "997136893ba8812002e87efdebb8a57c173f4681",
+  "buildCommit": "8d69b09c9db918017828fd3267892b965020fcf2",
+  "generatedCommands": 260,
+  "arm64SharedHandlers": 222,
+  "pcTestedOnCandidate": true,
+  "tabletTestedOnCandidate": false,
+  "baselineAdvanced": false,
+  "localChecks": {
+    "webVitestPassed": 1877,
+    "desktopVitestPassed": 1777,
+    "uiVitestPassed": 100,
+    "runtimeAndOhosPassed": 235,
+    "noDefaultFeaturesPassed": 250,
+    "corePassed": 399,
+    "buildAndContractsPassed": 26,
+    "hapValidatorPassed": 6,
+    "deviceValidatorPassed": 5,
+    "desktopWorkspacePassed": 1801,
+    "desktopWorkspaceFailures": [
+      "platform::login_shell::tests::shell::what_the_shell_started_is_killed_with_it",
+      "stats::tests::the_script_reads_this_machine",
+      "tcp_probe_reports_reachability_only",
+      "blackholed_address_times_out",
+      "probes_go_through_the_proxy_and_wait_for_the_server"
+    ],
+    "failuresReproducedOnUpstreamTag": true,
+    "desktopCommandsAfterRefactorPassed": 108,
+    "duplicateGroupsAfterRefactor": 0,
+    "clippyWorkspacePassed": true,
+    "regeneratedBindingsUnchanged": true
+  },
+  "deviceEvidence": "2026-12-20-2in1-092-e2e.json"
+}

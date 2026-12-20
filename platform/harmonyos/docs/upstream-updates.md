@@ -24,7 +24,8 @@ SSH、保险库、同步、AI 或 React 页面实现。
 `crates/hatoba-runtime/build.rs` 读取实际命令函数的 Rust AST 和生成的 bindings 合约，
 生成参数反序列化、AppHandle/State 注入、channel 绑定及 async 调用。返回值和单位值由函数类型推导。
 命令不再维护第二份手写表。桌面命令宏使用 `desktop-host` 条件属性，原 Tauri 入口和测试保持可用。
-当前 212 个处理函数进入鸿蒙运行层；本地进程、CLI、外部编辑器等宿主专属命令明确不可用。
+v0.9.2 的 260 条命令中有 222 个处理函数进入鸿蒙运行层。本地进程、CLI、外部编辑器和物理串口等宿主专属命令不可用。
+串口主机配置沿用上游数据结构和同步流程。检查依赖时同时排除 `hatoba-serial`、`tokio-serial` 与 `serialport`。
 
 v0.8.5 的 AI 与 IPC 拆包直接沿用上游 crate。`local-processes` feature 在桌面开启，在鸿蒙关闭，
 不因提取共享模块而重新引入 `hatoba-local`。AI 的事件、通知与剪贴板通过上游 `AiEnv`/`EventSink`

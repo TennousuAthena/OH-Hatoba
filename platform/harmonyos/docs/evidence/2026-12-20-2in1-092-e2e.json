@@ -1,0 +1,178 @@
+{
+  "integrationCommit": "997136893ba8812002e87efdebb8a57c173f4681",
+  "buildCommit": "8d69b09c9db918017828fd3267892b965020fcf2",
+  "artifact": {
+    "unsignedReleaseSha256": "04232bd58840a144ca650de83129d9371c5f75fba8078d28d78066b4ac772cf2",
+    "signedTestCopySha256": "19e2d3efbf1753da9b155d8bc26e0658f88cb8202a432b612159c5819f083cde",
+    "identicalUnsignedEntries": 88,
+    "extraSignedEntries": [
+      ".pages.info"
+    ],
+    "bundleName": "moe.kiwi.ohhatoba",
+    "buildMode": "release",
+    "versionCode": 90200,
+    "versionName": "0.9.2",
+    "debug": false
+  },
+  "upgrade": {
+    "firstInstallTimePreserved": true,
+    "fromVersion": "0.9.0",
+    "toVersion": "0.9.2"
+  },
+  "packageManager": {
+    "bundleName": "moe.kiwi.ohhatoba",
+    "versionCode": 90200,
+    "versionName": "0.9.2",
+    "firstInstallTimePreserved": true
+  },
+  "network": {
+    "verifiedAt": "2026-12-20T11:56:10.905332+00:00",
+    "validationRun": "1373c3ff979e4993af8595ebb626dd1d",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "webReceivedAndRendered": true,
+    "sharedBusinessSmoke": true,
+    "native": {
+      "host_protocol": 1,
+      "upstream_version": "0.9.2",
+      "upstream_commit": "4e2359e72eee5f35b87b34865154f4971e6cb1b7",
+      "architecture": "aarch64",
+      "target_os": "linux",
+      "target_env": "ohos"
+    },
+    "checks": [
+      {
+        "name": "random_aead_and_tamper_rejection",
+        "passed": true
+      },
+      {
+        "name": "sqlite_schema",
+        "passed": true
+      },
+      {
+        "name": "ssh_ed25519_roundtrip",
+        "passed": true
+      },
+      {
+        "name": "tokio_runtime",
+        "passed": true
+      },
+      {
+        "name": "ai_provider_url_validation",
+        "passed": true
+      }
+    ],
+    "scope": "Real OHOS native TLS trust/rejection, SSH authentication/host-key rejection/exec/PTY binary Unicode/resize, SFTP upload/download through descriptor grants with byte comparison and cancellation, local/remote/dynamic forwards, AI streaming and cancellation, HTTP MCP, OAuth PKCE/state callback and cancellation, known-host list/delete, descriptor-based config/skill imports, known_hosts document grant reuse, unsafe path rejection and grant revocation, Web SSH/Telnet each transfer 2304 KiB through xterm with consumption ACK/budget recovery/resize/close, typed-facade AI assistant send/Unicode stream/persistence/stop/cleanup, plus shared business IPC smoke including Telnet hosts, command history, snippet and serial configuration save/read/delete, and a seven-part 1,261,568-byte UTF-8 log export via a document grant. Controlled generated-data fixtures. Does not validate actual picker interaction, UI/IME, external account sign-in, or lifecycle recovery.",
+    "networkChecks": {
+      "aiHttpModels": true,
+      "aiStreamingUnicodeAndCancellation": true,
+      "documentConfigSkillZipFolderAndGrantRevocation": true,
+      "dynamicForward": true,
+      "localForward": true,
+      "mcpHttpInitializeListCallAndShutdown": true,
+      "oauthPkceStateCallbackAndCancellation": true,
+      "ptyBinaryUnicodeAndResize": true,
+      "remoteForward": true,
+      "sftpUploadDownloadDocumentGrantsAndCancel": true,
+      "sshExec": true,
+      "sshHandshakeAndAuthentication": true,
+      "sshHostKeyRejection": true,
+      "systemCaHttps": true,
+      "untrustedCertificateRejected": true
+    },
+    "webSshTerminalTransport": true,
+    "webTelnetTerminalTransport": true,
+    "webFlowControlBudgetRecovered": true,
+    "terminalBytesPerProtocol": 2359296,
+    "webAiAssistantLifecycle": true,
+    "installedArtifact": {
+      "name": "entry-default-signed.hap",
+      "sha256": "19e2d3efbf1753da9b155d8bc26e0658f88cb8202a432b612159c5819f083cde",
+      "bytes": 24864626,
+      "bundleName": "moe.kiwi.ohhatoba"
+    }
+  },
+  "reopen": {
+    "verifiedAt": "2026-12-20T11:56:24.444357+00:00",
+    "validationRun": "92f6ae2b6e5a4662906938607251d8f0",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "webReceivedAndRendered": true,
+    "sharedBusinessSmoke": true,
+    "native": {
+      "host_protocol": 1,
+      "upstream_version": "0.9.2",
+      "upstream_commit": "4e2359e72eee5f35b87b34865154f4971e6cb1b7",
+      "architecture": "aarch64",
+      "target_os": "linux",
+      "target_env": "ohos"
+    },
+    "checks": [
+      {
+        "name": "random_aead_and_tamper_rejection",
+        "passed": true
+      },
+      {
+        "name": "sqlite_schema",
+        "passed": true
+      },
+      {
+        "name": "ssh_ed25519_roundtrip",
+        "passed": true
+      },
+      {
+        "name": "tokio_runtime",
+        "passed": true
+      },
+      {
+        "name": "ai_provider_url_validation",
+        "passed": true
+      }
+    ],
+    "scope": "Real OHOS native TLS trust/rejection, SSH authentication/host-key rejection/exec/PTY binary Unicode/resize, SFTP upload/download through descriptor grants with byte comparison and cancellation, local/remote/dynamic forwards, AI streaming and cancellation, HTTP MCP, OAuth PKCE/state callback and cancellation, known-host list/delete, descriptor-based config/skill imports, known_hosts document grant reuse, unsafe path rejection and grant revocation, Web SSH/Telnet each transfer 2304 KiB through xterm with consumption ACK/budget recovery/resize/close, typed-facade AI assistant send/Unicode stream/persistence/stop/cleanup, plus shared business IPC smoke including Telnet hosts, command history, snippet and serial configuration save/read/delete, and a seven-part 1,261,568-byte UTF-8 log export via a document grant. Controlled generated-data fixtures. Does not validate actual picker interaction, UI/IME, external account sign-in, or lifecycle recovery.",
+    "networkChecks": {
+      "aiHttpModels": true,
+      "aiStreamingUnicodeAndCancellation": true,
+      "documentConfigSkillZipFolderAndGrantRevocation": true,
+      "dynamicForward": true,
+      "localForward": true,
+      "mcpHttpInitializeListCallAndShutdown": true,
+      "oauthPkceStateCallbackAndCancellation": true,
+      "ptyBinaryUnicodeAndResize": true,
+      "remoteForward": true,
+      "sftpUploadDownloadDocumentGrantsAndCancel": true,
+      "sshExec": true,
+      "sshHandshakeAndAuthentication": true,
+      "sshHostKeyRejection": true,
+      "systemCaHttps": true,
+      "untrustedCertificateRejected": true
+    },
+    "webSshTerminalTransport": true,
+    "webTelnetTerminalTransport": true,
+    "webFlowControlBudgetRecovered": true,
+    "terminalBytesPerProtocol": 2359296,
+    "webAiAssistantLifecycle": true
+  },
+  "normalApplication": {
+    "verifiedAt": "2026-12-20T11:56:27.220089+00:00",
+    "device": "HUAWEI MateBook Pro (2in1)",
+    "validationRun": "5fc075550d5a414380049d07e707df95",
+    "system": "HarmonyOS 7.0.0.130 / API26",
+    "normalApplicationBoot": true,
+    "reactRendered": true,
+    "scope": "Normal application entry loads its real native runtime, host capabilities, vault status and React application. No projection or UI interaction. Does not prove layout, IME, touch or biometric usability.",
+    "nativeWindowSurfaceSynchronized": true
+  },
+  "cleanup": {
+    "idleCheckSeconds": 604,
+    "screenTimeoutRestored": true,
+    "originalTimeoutMs": 600000,
+    "screenOffTimeUnchanged": true,
+    "temporaryKeepAwakeRemoved": true,
+    "temporaryMappingsRemoved": true,
+    "originalEffectiveTagLevelRestored": true,
+    "globalLogLevelChanged": false,
+    "hdcDisconnected": true
+  },
+  "limits": "Generated vault and controlled services only. No personal vault migration, physical serial device, biometric authentication, interactive system picker, IME or tablet validation in this run."
+}

@@ -1,11 +1,11 @@
 # OH-Hatoba
 
 Hatoba 的 HarmonyOS 社区移植版，适用于 ARM64 **鸿蒙电脑（2in1）和鸿蒙平板**，最低声明为 HarmonyOS 6 / API20。
-当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 v0.9.0。桌面回归仍有待排查项，
+当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 [v0.9.2](https://github.com/scarletkc/Hatoba/releases/tag/v0.9.2)。桌面回归仍有待排查项，
 [已验证基线](platform/harmonyos/upstream.json)暂未推进。保留上游提交历史和 README。
 应用显示名称与图标沿用上游 Hatoba；Hvigor 构建时直接同步桌面产品名称和原始 PNG 图标。
 
-## 下载与安装
+## 下载与安装 · 已发布的 v0.9.0
 
 [下载 v0.9.0 预发布版](https://github.com/TennousuAthena/OH-Hatoba/releases/tag/ohos-v0.9.0) · [构建记录](platform/harmonyos/docs/evidence/2026-12-19-release-090-export.json) · [平板实测](platform/harmonyos/docs/validation.md#matepad-huks-090) · [电脑实测](platform/harmonyos/docs/validation.md#huks-090)
 
@@ -20,17 +20,22 @@ a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b  Hatoba_0.9.0_h
 ## 当前进度
 
 默认入口已经是完整的 Hatoba React 应用。鸿蒙宿主编译同一份 Rust 业务源文件，
-通过生成的分发器接入 212 个处理函数；前端仍共用上游的 242 命令 facade。
+通过生成的分发器接入 222 个处理函数。前端与上游共用包含 260 条命令的接口。
 
 - SSH、Telnet、命令历史与建议、PTY、SFTP、三类端口转发、保险库、同步/Worker 部署、远程 AI、Skills、HTTP MCP 和 OAuth
   使用上游实现，没有建立鸿蒙业务副本。
+- v0.9.2 支持代码片段、实验性的 AI 消息建议和终端文本导出。导出支持 `.txt` 和 `.log`，长文本分块写入。
+  可以创建、编辑和同步串口主机配置。鸿蒙端暂不支持扫描或打开物理串口。
 - ArkTS 提供系统文件选择、剪贴板粘贴按钮、外部浏览器、通知、生命周期与后台传输申请。
   文件通过用户授权的描述符和不透明句柄访问，Web 不能指定应用私有路径。
 - TLS 使用鸿蒙 Certificate Manager 的系统 CA；设备密钥使用 Asset Store，其他原生密文采用
   上游 AEAD。生物识别解锁使用 HUKS 保护本机副本，认证令牌和保险库密钥均不经过 Web。
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
 
-MateBook Pro 和 MatePad Pro 均从 v0.8.10 覆盖升级到同一份本地签名的 v0.9.0 release 构建。
+[v0.9.2 升级记录](platform/harmonyos/docs/validation.md#candidate-092)包含 MateBook Pro 的两轮端到端测试。
+MatePad Pro 尚未复测此版本。
+
+在 v0.9.0 验证中，MateBook Pro 和 MatePad Pro 均从 v0.8.10 覆盖升级到同一份本地签名的 v0.9.0 release 构建。
 两台设备各通过两轮端到端诊断和普通入口测试，覆盖已知主机管理、SSH、Telnet、SFTP 和端口转发。
 [电脑实测](platform/harmonyos/docs/validation.md#matebook-090)验证了窗口最大化、还原、最小化和切回前台。
 [平板实测](platform/harmonyos/docs/validation.md#matepad-090)验证了触控、浮动键盘唤起与收起、切回应用后的选项保留。
