@@ -84,7 +84,7 @@
   "generatedCommands": 260,
   "arm64SharedHandlers": 222,
   "pcTestedOnCandidate": true,
-  "tabletTestedOnCandidate": false,
+  "tabletTestedOnCandidate": true,
   "baselineAdvanced": false,
   "localChecks": {
     "webVitestPassed": 1877,
@@ -110,5 +110,6 @@
     "clippyWorkspacePassed": true,
     "regeneratedBindingsUnchanged": true
   },
-  "deviceEvidence": "2026-12-20-2in1-092-e2e.json"
+  "deviceEvidence": "2026-12-20-2in1-092-e2e.json",
+  "tabletDeviceEvidence": "2026-12-20-tablet-092-e2e.json"
 }

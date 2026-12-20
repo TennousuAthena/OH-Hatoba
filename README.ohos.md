@@ -32,8 +32,9 @@ a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b  Hatoba_0.9.0_h
   上游 AEAD。生物识别解锁使用 HUKS 保护本机副本，认证令牌和保险库密钥均不经过 Web。
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
 
-[v0.9.2 升级记录](platform/harmonyos/docs/validation.md#candidate-092)包含 MateBook Pro 的两轮端到端测试。
-MatePad Pro 尚未复测此版本。
+[v0.9.2 升级记录](platform/harmonyos/docs/validation.md#candidate-092)覆盖 MateBook Pro 和 MatePad Pro。
+两台设备都从 v0.9.0 升级到同一份构建，各通过两轮端到端测试和普通启动验证。
+平板还验证了触控、软键盘唤起与收起，以及切回应用后的选项保留。
 
 在 v0.9.0 验证中，MateBook Pro 和 MatePad Pro 均从 v0.8.10 覆盖升级到同一份本地签名的 v0.9.0 release 构建。
 两台设备各通过两轮端到端诊断和普通入口测试，覆盖已知主机管理、SSH、Telnet、SFTP 和端口转发。
