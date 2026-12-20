@@ -29,7 +29,7 @@ Other labels: **Connect to Host**, **Close Session**, **Show AI Panel**, **Hide 
 | Open a link in the output | Ctrl+click | ⌘+click |
 | Take the dimmed command suggestion | → or End | → or End |
 | Take the suggestion's next word | Ctrl+→ | ⌥→ |
-| List the commands you ran | Ctrl+Shift+Space | ⌘⇧Space |
+| List the snippets and the commands you ran | Ctrl+Shift+Space | ⌘⇧Space |
 
 In the find bar, Enter goes to the next match, Shift+Enter to the previous one, and Esc closes the bar. Right-click either copies or pastes, or opens a menu, depending on **Right-Click in Terminal** (see `references/terminal.md`).
 
@@ -67,7 +67,7 @@ On Windows and Linux, **Menu** (≡, at the left of the title row) opens Hatoba'
 | **Edit** | **Undo**, **Redo**, **Cut**, **Copy**, **Paste**, **Select All**, for the text field or terminal that had focus, or text selected on a page |
 | **View** | **Show Sidebar** or **Hide Sidebar**, **Show AI Panel** or **Hide AI Panel**, **Zoom In**, **Zoom Out**, **Actual Size** (as the zoom keys); on macOS also **Enter Full Screen** |
 | **Go** | **Back**, **Forward**; on Windows and Linux also **Next Session** and **Previous Session** |
-| **Help** | **Check for Updates** (**Update to vX.Y.Z** once a newer release is found, except in a copy installed with Scoop or from the AUR), **Report a Problem**, **About Hatoba**; on macOS only **Report a Problem** |
+| **Help** | **Check for Updates** (**Update to vX.Y.Z**, or **Restart and Update to vX.Y.Z**, once a newer release is found), **Report a Problem**, **About Hatoba**; on macOS only **Report a Problem** |
 
 On macOS the menu named Hatoba has **About Hatoba**, **Settings**, **Check for Updates**, **Lock** and **Quit Hatoba**, and **Window** has **Minimize**, **Zoom**, **Previous Session** and **Next Session**.
 

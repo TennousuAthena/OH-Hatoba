@@ -196,9 +196,7 @@ impl Context {
                         hatoba_runtime::dto::LockReason::Manual,
                     )
                     .await;
-                    for session in hatoba_runtime::state::state(&self.app).telnet.take_all() {
-                        session.close();
-                    }
+                    hatoba_runtime::state::state(&self.app).close_device_tabs();
                     let sessions = hatoba_runtime::state::state(&self.app).ssh.take_all();
                     for (_, session) in sessions {
                         session.close().await;
@@ -308,17 +306,27 @@ impl Context {
                     Some(files.start_download(&mut args)?)
                 } else { None };
                 let commit = files.prepare(&command, &mut args)?;
+                if command == "save_text_file" {
+                    let path = args["path"].as_str().ok_or_else(|| AppError::invalid("path", "Missing export path"))?;
+                    let export = files.pending_output(path);
+                    if args.get("offset").is_some() {
+                        files.write_text_chunk(path, &args).await?;
+                        if args["last"] == false { export.handoff(); }
+                        return Ok(Value::Null);
+                    }
+                    return hatoba_runtime::dispatch(&app, &command, args).await;
+                }
                 let preview_args = (command == "hosts_import_preview").then(|| args.clone());
                 let release_after = match command.as_str() {
                     "key_import" => args.pointer("/input/path"),
-                    "skill_import" | "hosts_import" | "known_hosts_import" | "vault_export_backup" | "skill_export" | "save_text_file" => args.get("path"),
+                    "skill_import" | "hosts_import" | "known_hosts_import" | "vault_export_backup" | "skill_export" => args.get("path"),
                     _ => None,
                 }.and_then(Value::as_str).map(str::to_owned);
                 if command == "vault_status" && !diagnostics {
                     hatoba_runtime::platform::biometric::refresh(&app).await;
                 }
                 let mut result = hatoba_runtime::dispatch(&app, &command, args).await?;
-                if let Some(download) = starting { download.queued(); }
+                if let Some(download) = starting { download.handoff(); }
                 if let Some(args) = preview_args { files.review_import_preview(&args, &mut result)?; }
                 if let Some(path) = commit { files.commit(&path).await?; }
                 files.public_value(&mut result);

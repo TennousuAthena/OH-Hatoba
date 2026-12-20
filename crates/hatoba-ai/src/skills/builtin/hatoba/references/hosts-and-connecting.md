@@ -2,12 +2,12 @@
 
 ## The hosts page
 
-**Hosts** in the sidebar opens it. A host is one saved SSH or Telnet destination, in at most one group (groups have one level), with any number of free-text tags.
+**Hosts** in the sidebar opens it. A host is one saved SSH, Telnet or serial destination, in at most one group (one level), with free-text tags.
 
-- The header has a search box (fuzzy match on name, address, username and tags; Ctrl+Shift+K or ⌘⇧K), **Import**, and **New Host**, with **New Group** under the arrow beside it.
+- The header has a search box (fuzzy match on name, address, username and tags; Ctrl+Shift+K or ⌘⇧K), **Import**, and **New Host**, with **New Group** under the arrow beside it (also in the host editor).
 - Under it: **Favorites**, **Tags** (hosts with every tag picked; × removes a tag), the sort order, **Resource Usage** (`references/resource-usage.md`) and **List** or **Cards**, which this device keeps.
 - Group buttons above the hosts open a group; **Hosts** before its name goes back. Its **…** (or a right-click on its button) has **Rename Group** and **Delete Group**, which keeps the hosts.
-- A row or card shows the name, `user@address:port` (`telnet address:port` for Telnet), tags, and the last connection; a row also the jump host. The dot is green when the host is connected or answers a TCP probe, grey otherwise; **Failed** (red): the last attempt this launch failed.
+- A row or card shows the name, `user@address:port` (`telnet address:port` for Telnet, port and settings for serial), tags, and the last connection; a row also the jump host. The dot is green when connected or answering a TCP probe, else grey; **Failed** (red): the last attempt this launch failed.
 - To connect: double-click, select and press Enter, or click **Connect**. Arrow keys move the selection; typing searches. A host can be open in several sessions. Right-click for its menu.
 - Ctrl+click (⌘-click on macOS), Shift+click or a box dragged from beside the hosts selects several; a click beside the rows selects none. The right-click menu of several has **Connect** (a session each), **Add to Favorites** or **Remove from Favorites**, and **Delete**, for all of them.
 - Dragging hosts, or Alt+↑/↓ (⌥↑/↓), moves them and sorts the page by **Custom**, which syncs.
@@ -44,18 +44,20 @@ Other labels: **Not saved**, **Remove from Recent**, **Username**.
 What comes along:
 
 - Name, address, port and user, and the session's description as the note. A folder becomes a group named after its path, such as `Prod / DB`; a group with that name is reused.
-- Jump hosts. A ProxyJump, or a Tabby, PuTTY or SecureCRT session that goes through another session (in SecureCRT, a session chosen as its firewall), is kept when that host exists in Hatoba or is imported with it (otherwise the import warns). A MobaXterm SSH gateway or a PuTTY SSH proxy given by address uses the saved host with that address, port and user, or adds one that signs in with the SSH agent, as a jump host can't ask for a password.
-- SOCKS5 and HTTP proxies become saved proxies; one with the same address, port, user and password is reused. Other proxy settings (ProxyCommand, SOCKS4, Telnet, a local command, Xshell's proxies, which Xshell keeps itself, and the firewalls set in SecureCRT's Global Options) are not imported: the entry shows **ProxyCommand not imported** or **Proxy not imported**, the import warns, and the host connects without it until a proxy or jump host is set.
-- SetEnv becomes the host's environment variables: the first SetEnv line that applies counts, as in OpenSSH, and a variable Hatoba can't use (see Environment variables below) is left out with a warning. SendEnv is not imported.
+- Jump hosts. A ProxyJump, or a Tabby, PuTTY or SecureCRT session that goes through another session (in SecureCRT, a session chosen as its firewall), is kept when that host exists in Hatoba or is imported with it. A MobaXterm SSH gateway or a PuTTY SSH proxy given by address uses the saved host with that address, port and user, or adds one that signs in with the SSH agent, as a jump host can't ask for a password.
+- SOCKS5 and HTTP proxies become saved proxies; one with the same address, port, user and password is reused. Other proxy settings (ProxyCommand, SOCKS4, Telnet, a local command, Xshell's proxies, which Xshell keeps itself, and the firewalls set in SecureCRT's Global Options) are not imported: the entry shows **ProxyCommand not imported** or **Proxy not imported**, and the host connects without it until a proxy or jump host is set.
+- SetEnv becomes the host's environment variables: the first SetEnv line that applies counts, as in OpenSSH, and a variable Hatoba can't use (see Environment variables below) is left out. SendEnv is not imported.
 - Saved passwords are not imported.
 
-Entries show their private key file (struck through if missing). Only the checkbox under the list (off by default), which lists the files, imports private keys into the encrypted vault, PuTTY `.ppk` files included; passphrase-protected ones are skipped. A SecureCRT session brings its own key file, or the one set for all sessions in SecureCRT's Global Options when it uses the global setting; an export from **Tools → Export Settings** holds those key files, so they import from it on another computer too. Otherwise hosts use **Ask Each Time**, or the SSH agent for a Tabby profile set to it. Keys that Xshell or FinalShell keep themselves, or that are in Tabby's vault, are not imported: the entry shows **Key stays in Xshell** (or the client's name), and the key can be exported from that client and imported on the Keys page.
+After the import, the dialog lists by host what was left out.
+
+Entries show their private key file (struck through if missing). Only the checkbox under the list (off by default), which lists the files, imports private keys into the vault, PuTTY `.ppk` files included; passphrase-protected ones are skipped, and a host whose key is on a hardware security key uses **SSH Agent**. A SecureCRT session brings its own key file, or the one in SecureCRT's Global Options when it uses the global setting; an export from **Tools → Export Settings** holds those files, so they import on another computer too. Otherwise hosts use **Ask Each Time**, or the SSH agent for a Tabby profile set to it. Keys that Xshell or FinalShell keep themselves, or that are in Tabby's vault, are not imported: the entry shows **Key stays in Xshell** (or the client's name). Export the key from that client and import it on the Keys page.
 
 Other labels: **Select All**, **Select None**.
 
 ## The host editor
 
-**New Host**, **Edit** in the row menu, or **Edit Host** (a session's **More Actions**, or the connection-failed card) opens the editor. **Save** (or Ctrl+S, or Enter in a text field) saves, **Cancel** or the back arrow leaves, and Esc leaves an untouched form. The star in the header toggles the favorite. The address is required (it is the default name), and the port must be 1 to 65535. A Telnet host's editor: `references/terminal.md`.
+**New Host**, **Edit** in the row menu, or **Edit Host** (a session's **More Actions**, or the connection-failed card) opens the editor. **Save** (or Ctrl+S, or Enter in a text field) saves, **Cancel** or the back arrow leaves, and Esc leaves an untouched form. The star in the header toggles the favorite. The address is required (it is the default name), and the port must be 1 to 65535. Telnet and serial hosts: `references/terminal.md`.
 
 Other labels: **Username**, **Organization & Network**.
 

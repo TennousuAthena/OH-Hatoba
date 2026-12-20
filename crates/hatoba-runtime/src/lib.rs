@@ -15,6 +15,8 @@ pub mod convert;
 pub mod dashboard;
 #[path = "../../../apps/desktop/src-tauri/src/deploy.rs"]
 pub mod deploy;
+#[path = "../../../apps/desktop/src-tauri/src/device.rs"]
+pub mod device;
 pub use hatoba_assistant::dropped;
 #[path = "../../../apps/desktop/src-tauri/src/dto/mod.rs"]
 pub mod dto;
@@ -41,8 +43,6 @@ pub mod ssh;
 pub mod state;
 #[path = "../../../apps/desktop/src-tauri/src/sync.rs"]
 pub mod sync;
-#[path = "../../../apps/desktop/src-tauri/src/telnet.rs"]
-pub mod telnet;
 
 pub mod ssh_agent {
     // Synced agent settings remain intact; this host cannot access a desktop SSH agent.

@@ -9,13 +9,22 @@ use crate::{
 use hatoba_core::{KdfParams, Vault, platform::MemorySecretStore};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Services;
+#[derive(Default)]
+struct Services {
+    quits: AtomicUsize,
+}
+
 #[async_trait::async_trait]
 impl SystemServices for Services {
     async fn call(&self, method: &str, _: Value) -> crate::error::AppResult<Value> {
         if method == "window_zoom" {
             return Ok(json!({"zoom": 125, "max": 200}));
+        }
+        if method == "app_quit" {
+            self.quits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Value::Null);
         }
         Err(crate::error::AppError::internal(
             "No OS services in this test",
@@ -23,13 +32,17 @@ impl SystemServices for Services {
     }
 }
 fn app() -> AppHandle {
+    app_with_services(Arc::default())
+}
+
+fn app_with_services(services: Arc<Services>) -> AppHandle {
     let mut vault = Vault::open_in_memory().unwrap();
     vault
         .create_with_params("generated portable test only", KdfParams::for_tests())
         .unwrap();
     AppHandle::new(
         AppState::with_secrets(vault, false, Arc::new(MemorySecretStore::new())),
-        Arc::new(Services),
+        services,
     )
 }
 #[tokio::test]
@@ -49,6 +62,10 @@ async fn generated_dispatch_uses_real_vault_commands_and_preserves_agent_configu
         "deploy_sign_in",
         "deploy_sign_in_again",
         "deploy_sign_in_cancel",
+        "ai_suggest_message",
+        "ai_suggest_stop",
+        "star_prompt_get",
+        "star_prompt_done",
     ] {
         assert!(crate::SUPPORTED_COMMANDS.contains(&name), "{name}");
     }
@@ -59,13 +76,16 @@ async fn generated_dispatch_uses_real_vault_commands_and_preserves_agent_configu
         "app_menu_set",
         "autostart_get",
         "autostart_set",
+        "update_download",
+        "update_install",
+        "update_take_upgrade",
+        "update_take_failed",
     ] {
         assert!(!crate::SUPPORTED_COMMANDS.contains(&name), "{name}");
     }
-    assert_eq!(
-        dispatch(&app, "app_info", json!({})).await.unwrap()["platform"],
-        "harmonyos"
-    );
+    let info = dispatch(&app, "app_info", json!({})).await.unwrap();
+    assert_eq!(info["platform"], "harmonyos");
+    assert_eq!(info["installs_on_quit"], false);
     assert_eq!(
         dispatch(&app, "window_zoom", json!({"percent": 127}))
             .await
@@ -92,6 +112,112 @@ async fn generated_dispatch_uses_real_vault_commands_and_preserves_agent_configu
     assert!(dispatch(&app, "local_open", json!({})).await.is_err());
     dispatch(&app, "vault_lock", json!({})).await.unwrap();
     assert!(dispatch(&app, "hosts_list", json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn quit_prompts_for_unfinished_work_and_only_exits_after_confirmation_or_when_idle() {
+    let services = Arc::new(Services::default());
+    let app = app_with_services(services.clone());
+    crate::commands::app::request_quit(app.clone(), vec!["ongoing".into()])
+        .await
+        .unwrap();
+    assert_eq!(services.quits.load(Ordering::Relaxed), 0);
+    let Some(Message::Json(event)) = app.outbox().pop() else {
+        panic!("missing quit prompt")
+    };
+    let prompt: Value = serde_json::from_str(&event).unwrap();
+    assert_eq!(prompt["event"], "app://quit");
+    assert_eq!(prompt["payload"]["conversations"], json!(["ongoing"]));
+    dispatch(&app, "app_quit_confirmed", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(services.quits.load(Ordering::Relaxed), 1);
+    dispatch(&app, "app_quit", json!({})).await.unwrap();
+    assert_eq!(services.quits.load(Ordering::Relaxed), 2);
+    assert!(app.outbox().pop().is_none());
+}
+
+#[tokio::test]
+async fn serial_hosts_are_manageable_without_enumerating_or_opening_a_device() {
+    let app = app();
+    for command in [
+        "serial_ports",
+        "serial_open",
+        "serial_write",
+        "serial_write_bytes",
+        "serial_send_break",
+        "serial_close",
+    ] {
+        assert!(!crate::SUPPORTED_COMMANDS.contains(&command));
+        assert!(dispatch(&app, command, json!({})).await.is_err());
+    }
+    let saved = dispatch(
+        &app,
+        "serial_host_save",
+        json!({"input":{
+            "name":"rack", "baud_rate":115200, "data_bits":8, "parity":"even", "stop_bits":1,
+            "flow_control":"none", "tags":["test"], "favorite":false, "note":"", "ai_notes":""
+        }}),
+    )
+    .await
+    .unwrap();
+    assert!(saved["serial_port"].is_null());
+    let id = saved["id"].as_str().unwrap();
+    let edited = dispatch(
+        &app,
+        "serial_host_set_port",
+        json!({"id":id,"serialPort":"fixture"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited["serial_port"], "fixture");
+    let duplicate = dispatch(&app, "serial_host_duplicate", json!({"id":id}))
+        .await
+        .unwrap();
+    assert_ne!(duplicate["id"], id);
+    dispatch(&app, "serial_host_delete", json!({"id":duplicate["id"]}))
+        .await
+        .unwrap();
+    let list = dispatch(&app, "serial_hosts_list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list, json!([edited]));
+    let snapshot = dispatch(&app, "workspace_snapshot", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["serial_hosts"], list);
+    dispatch(&app, "vault_lock", json!({})).await.unwrap();
+    assert!(
+        dispatch(&app, "serial_hosts_list", json!({}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn snippets_round_trip_through_the_workspace_without_terminal_control_characters() {
+    let app = app();
+    let snippet = dispatch(
+        &app,
+        "snippet_save",
+        json!({"input":{
+            "name":"check", "command":"df\u{1b} -h\r\n", "tags":["disk"]
+        }}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(snippet["command"], "df -h");
+    let snapshot = dispatch(&app, "workspace_snapshot", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["snippets"], json!([snippet]));
+    dispatch(&app, "snippet_delete", json!({"id":snippet["id"]}))
+        .await
+        .unwrap();
+    let snapshot = dispatch(&app, "workspace_snapshot", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["snippets"], json!([]));
 }
 
 #[tokio::test]

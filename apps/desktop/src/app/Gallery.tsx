@@ -4,15 +4,18 @@ import {
   Button,
   Callout,
   Card,
+  ContextMenu,
   Checkbox,
   Chip,
+  ComboField,
   ConfirmHost,
   Dialog,
+  DialogList,
   DisclosureCaret,
   EmptyState,
   ErrorText,
-  FooterSpacer,
   FormRow,
+  FormSheet,
   Group,
   HintText,
   Icon,
@@ -20,6 +23,8 @@ import {
   LinkButton,
   ListRow,
   Menu,
+  OptionCard,
+  OptionCards,
   PageHeader,
   PopupSelect,
   Row,
@@ -28,6 +33,7 @@ import {
   Section,
   Segmented,
   Sheet,
+  SheetActions,
   SheetHeader,
   Spinner,
   StatusDot,
@@ -40,6 +46,7 @@ import {
   TextArea,
   TextField,
   ToastHost,
+  WarningText,
   Tooltip,
   confirm,
   toast,
@@ -221,6 +228,7 @@ function Fields() {
       </Line>
       <Line label="Field messages" column>
         <HintText>Up to 64 characters. Letters, digits and dashes.</HintText>
+        <WarningText>This key has no passphrase.</WarningText>
         <ErrorText>The two passphrases don't match.</ErrorText>
       </Line>
     </Block>
@@ -232,7 +240,9 @@ function Choices() {
   const [on, setOn] = useState(true);
   const [checked, setChecked] = useState(true);
   const [pick, setPick] = useState("ed25519");
+  const [rate, setRate] = useState("9600");
   const [size, setSize] = useState(13);
+  const [option, setOption] = useState("deploy");
   return (
     <Block title="Choices">
       <Line label="Segmented">
@@ -270,11 +280,49 @@ function Choices() {
           onChange={setPick}
           icon="key"
           options={[
-            { value: "ed25519", label: "deploy-ed25519", hint: "ED25519" },
-            { value: "rsa", label: "bastion-rsa", hint: "RSA 4096" },
+            { value: "ed25519", label: "deploy-ed25519", hint: "ED25519", monoHint: true },
+            { value: "rsa", label: "bastion-rsa", hint: "RSA 4096", monoHint: true },
           ]}
         />
         <PopupSelect value="a" onChange={() => {}} disabled options={[{ value: "a", label: "Disabled" }]} />
+      </Line>
+      <Line label="ComboField">
+        <ComboField
+          value={rate}
+          onChange={setRate}
+          aria-label="Baud Rate"
+          listLabel="Common Rates"
+          options={["9600", "115200"].map((value) => ({ value, label: value }))}
+        />
+        <ComboField
+          mono
+          value=""
+          onChange={() => {}}
+          aria-label="Serial Port"
+          placeholder="COM3"
+          listLabel="Choose Port"
+          emptyLabel="No serial ports found"
+          options={[]}
+        />
+      </Line>
+      <Line label="OptionCards" column>
+        <OptionCards label="Sync method">
+          <OptionCard
+            selected={option === "deploy"}
+            icon="cloud-arrow-up"
+            title="Set it up for me"
+            badge={<Chip tone="accent">Recommended</Chip>}
+            body="Signs in to Cloudflare and creates the database and the Worker."
+            onSelect={() => setOption("deploy")}
+          />
+          <OptionCard
+            selected={option === "token"}
+            icon="key"
+            title="Use an API token"
+            body="Connects to a D1 database you already have."
+            onSelect={() => setOption("token")}
+          />
+        </OptionCards>
       </Line>
       <Line label="DisclosureCaret">
         <DisclosureCaret open={false} />
@@ -293,17 +341,19 @@ function Indicators() {
         <StatusDot color="var(--red)" />
         <StatusDot color="var(--fg3)" />
       </Line>
-      <Line label="Spinner">
+      <Line label="Spinner · spin">
         <Spinner />
         <Spinner size={12} />
+        <IconButton icon="arrows-clockwise" label="Refresh" spin />
       </Line>
       <Line label="Badge · Tag">
-        <Badge>ED25519</Badge>
+        <Badge>Default</Badge>
         <Tag name="production" />
         <Tag name="staging" />
       </Line>
       <Line label="StatusTile">
         <StatusTile icon="cloud-check" color="var(--green)" />
+        <StatusTile icon="arrows-clockwise" color="var(--accent)" spin />
         <StatusTile icon="warning" color="var(--orange)" />
         <StatusTile icon="x-circle" color="var(--red)" />
       </Line>
@@ -341,9 +391,7 @@ function Layout() {
         <div className={g.framed}>
           <PageHeader title="All Hosts" count="11 hosts">
             <Button>Import</Button>
-            <Button variant="primary" icon="plus">
-              New Host
-            </Button>
+            <Button icon="plus">New Host</Button>
           </PageHeader>
         </div>
       </Line>
@@ -381,11 +429,11 @@ function Layout() {
       </Line>
       <Line label="FormRow" column>
         <Group>
-          <FormRow label="Name">
-            <TextField defaultValue="prod-api-tokyo" />
+          <FormRow label="Name" htmlFor="gallery-name">
+            <TextField id="gallery-name" defaultValue="prod-api-tokyo" />
           </FormRow>
-          <FormRow label="Port" error="Enter a port from 1 to 65535.">
-            <TextField invalid defaultValue="70000" />
+          <FormRow label="Port" htmlFor="gallery-port" error="Enter a port from 1 to 65535.">
+            <TextField id="gallery-port" invalid defaultValue="70000" />
           </FormRow>
         </Group>
       </Line>
@@ -484,7 +532,8 @@ function Patterns() {
 
 function Overlays() {
   const menu = useMenu();
-  const [open, setOpen] = useState<"sheet" | "dialog" | null>(null);
+  const rowMenu = useMenu();
+  const [open, setOpen] = useState<"sheet" | "form" | "dialog" | null>(null);
   return (
     <Block title="Overlays">
       <Line label="Menu">
@@ -497,17 +546,37 @@ function Overlays() {
             onClose={menu.close}
             entries={[
               { kind: "header", label: "Host" },
-              { label: "Connect", icon: "terminal-window", hint: "Enter", onSelect: () => {} },
+              { label: "Connect", icon: "terminal-window", shortcut: "Enter", onSelect: () => {} },
               { label: "Favorite", icon: "star", checked: true, onSelect: () => {} },
-              { label: "Unavailable", icon: "prohibit", disabled: true, onSelect: () => {} },
+              { label: "Import", icon: "download-simple", hint: "~/.ssh/config", monoHint: true, onSelect: () => {} },
+              { label: "Unavailable", icon: "prohibit", shortcut: "Ctrl+U", disabled: true, onSelect: () => {} },
+              { label: "Auto", icon: "lightning", hint: "Needs a judge", disabled: true, onSelect: () => {} },
               { kind: "separator" },
               { label: "Delete…", icon: "trash", danger: true, onSelect: () => {} },
             ]}
           />
         )}
       </Line>
-      <Line label="Sheet · Dialog · confirm">
+      <Line label="ContextMenu">
+        <Button
+          onContextMenu={(e) => {
+            e.preventDefault();
+            rowMenu.openAt({ x: e.clientX, y: e.clientY });
+          }}
+        >
+          Right-click me
+        </Button>
+        <ContextMenu
+          menu={rowMenu}
+          entries={[
+            { label: "Rename", icon: "pencil-simple", onSelect: () => {} },
+            { label: "Duplicate", icon: "copy", onSelect: () => {} },
+          ]}
+        />
+      </Line>
+      <Line label="Sheet · FormSheet · Dialog · DialogList · confirm">
         <Button onClick={() => setOpen("sheet")}>Open sheet</Button>
+        <Button onClick={() => setOpen("form")}>Open form sheet</Button>
         <Button onClick={() => setOpen("dialog")}>Open dialog</Button>
         <Button
           variant="danger"
@@ -544,32 +613,42 @@ function Overlays() {
           footer={
             <>
               <Button>Back</Button>
-              <FooterSpacer />
-              <Button onClick={() => setOpen(null)}>Cancel</Button>
-              <Button variant="primary" onClick={() => setOpen(null)}>
-                Continue
-              </Button>
+              <SheetActions label="Continue" onAction={() => setOpen(null)} onCancel={() => setOpen(null)} />
             </>
           }
         >
           <SheetHeader title="Set up sync" subtitle="Keep your vault on your own Cloudflare account." />
         </Sheet>
       )}
+      {open === "form" && (
+        <FormSheet title="Rename host" submitLabel="Save" onSubmit={() => setOpen(null)} onClose={() => setOpen(null)}>
+          <FormRow label="Rename to" htmlFor="gallery-rename">
+            <TextField id="gallery-rename" defaultValue="prod-api-tokyo" />
+          </FormRow>
+        </FormSheet>
+      )}
       {open === "dialog" && (
         <Dialog
-          title="Verify your password"
-          body="Enter the vault password to show the recovery code."
-          icon="lock"
+          title="Upload the changes to 2 files?"
+          body="The latest saves aren’t on the server yet."
+          icon="cloud-arrow-up"
           onClose={() => setOpen(null)}
           actions={
             <>
               <Button onClick={() => setOpen(null)}>Cancel</Button>
               <Button variant="primary" onClick={() => setOpen(null)}>
-                Verify
+                Upload
               </Button>
             </>
           }
-        />
+        >
+          <DialogList
+            items={[
+              { id: "1", name: "nginx.conf", tooltip: "/etc/nginx/nginx.conf" },
+              { id: "2", name: "sshd_config", tooltip: "/etc/ssh/sshd_config" },
+            ]}
+          />
+        </Dialog>
       )}
     </Block>
   );

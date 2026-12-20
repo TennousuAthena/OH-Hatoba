@@ -1,7 +1,8 @@
-import { act, StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
+import { act, Fragment, StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ComboField,
   confirm,
   ConfirmHost,
   Dialog,
@@ -60,6 +61,29 @@ describe("Modal", () => {
     expect(document.activeElement?.textContent).toBe("Upload");
   });
 
+  it("starts on the default of a dialog that takes another's place", () => {
+    let swap = () => {};
+    function Page() {
+      const [second, setSecond] = useState(false);
+      swap = () => setSecond(true);
+      return (
+        <Modal key={second ? "second" : "first"}>
+          <button type="button">Discard</button>
+          <button type="button" autoFocus>
+            {second ? "Second" : "First"}
+          </button>
+        </Modal>
+      );
+    }
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    render(<Page />);
+    act(() => swap());
+    expect(document.activeElement?.textContent).toBe("Second");
+    opener.remove();
+  });
+
   it("honors autoFocus in development mode too, where its effects run twice", () => {
     const moved: Node[] = [];
     const observer = new MutationObserver((records) => {
@@ -82,6 +106,177 @@ describe("Modal", () => {
     expect(document.activeElement?.textContent).toBe("Upload");
   });
 
+  it.each([
+    ["", Fragment],
+    [" in development mode", StrictMode],
+  ])("honors autoFocus when the lock screen, which appears with it, takes the focus%s", (_, Mode) => {
+    function LockScreen() {
+      const field = useRef<HTMLInputElement>(null);
+      useEffect(() => field.current?.focus(), []);
+      return <input ref={field} />;
+    }
+    let lock = () => {};
+    function App() {
+      const [locked, setLocked] = useState(false);
+      lock = () => setLocked(true);
+      return (
+        <>
+          {locked && <LockScreen />}
+          {locked && (
+            <Modal whileLocked>
+              <button type="button">Discard</button>
+              <button type="button" autoFocus>
+                Cancel
+              </button>
+            </Modal>
+          )}
+        </>
+      );
+    }
+    render(
+      <Mode>
+        <App />
+      </Mode>,
+    );
+    act(lock);
+    expect(document.activeElement?.textContent).toBe("Cancel");
+  });
+
+  /** The page opens a lower modal, which opens an upper one. */
+  function openTwo() {
+    let set: (open: { lower: boolean; upper: boolean }) => void = () => {};
+    function App() {
+      const [open, setOpen] = useState({ lower: false, upper: false });
+      set = (next) => act(() => setOpen(next));
+      return (
+        <>
+          <button type="button" id="page">
+            Page
+          </button>
+          {open.lower && (
+            <Modal>
+              <button type="button">Lower</button>
+            </Modal>
+          )}
+          {open.upper && (
+            <Modal>
+              <button type="button">Upper</button>
+            </Modal>
+          )}
+        </>
+      );
+    }
+    render(<App />);
+    // Without a focus, the active element is the body, whose text is the page's.
+    const focused = () => document.activeElement?.closest("button")?.textContent;
+    document.getElementById("page")!.focus();
+    set({ lower: true, upper: false });
+    set({ lower: true, upper: true });
+    expect(focused()).toBe("Upper");
+    return { set, focused };
+  }
+
+  it("leaves the focus with a dialog above it, which then gives it back to the page", () => {
+    const { set, focused } = openTwo();
+    set({ lower: false, upper: true });
+    expect(focused()).toBe("Upper");
+    set({ lower: false, upper: false });
+    expect(focused()).toBe("Page");
+  });
+
+  it("gives the focus back to the page as it closes together with a dialog above it", () => {
+    const { set, focused } = openTwo();
+    set({ lower: false, upper: false });
+    expect(focused()).toBe("Page");
+  });
+
+  it("gives the focus back to the page through a dialog above it, also when it closes as the app locks", () => {
+    const { set, focused } = openTwo();
+    act(() => setOverlaysLocked(true));
+    set({ lower: false, upper: true });
+    act(() => setOverlaysLocked(false));
+    set({ lower: false, upper: false });
+    expect(focused()).toBe("Page");
+  });
+
+  it("keeps the focus from the page while it is open, also after the lock screen hid it", () => {
+    const { set, focused } = openTwo();
+    act(() => setOverlaysLocked(true));
+    act(() => setOverlaysLocked(false));
+    set({ lower: true, upper: false });
+    expect(focused()).not.toBe("Page");
+  });
+
+  it("goes around at its ends when Tab leaves it, and to its start when the focus comes from behind it", () => {
+    render(
+      <>
+        <button type="button">Behind</button>
+        <Modal>
+          <button type="button">First</button>
+          <button type="button">Middle</button>
+          <button type="button">Last</button>
+          <button type="button" disabled>
+            Disabled
+          </button>
+        </Modal>
+      </>,
+    );
+    const focused = () => document.activeElement?.textContent;
+    const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text)!;
+    const [start, end] = document.querySelectorAll<HTMLElement>(`.${overlayStyles.focusGuard}`);
+    // The browser gives Tab to the neighbouring guard; jsdom has no tab order of its own.
+    act(() => start.focus());
+    expect(focused()).toBe("Last");
+    act(() => end.focus());
+    expect(focused()).toBe("First");
+    act(() => button("Behind").focus());
+    act(() => start.focus());
+    expect(focused()).toBe("First");
+  });
+
+  it("holds the focus itself while all its controls are disabled", () => {
+    render(
+      <Modal>
+        <button type="button" disabled>
+          Upgrade
+        </button>
+      </Modal>,
+    );
+    const backdrop = document.querySelector(`.${overlayStyles.backdrop}`);
+    const guards = document.querySelectorAll<HTMLElement>(`.${overlayStyles.focusGuard}`);
+    for (const guard of guards) {
+      act(() => guard.focus());
+      expect(document.activeElement).toBe(backdrop);
+    }
+  });
+
+  it("no longer counts as an open dialog while its copy fades out", async () => {
+    const fading = { effect: { getComputedTiming: () => ({ endTime: 140 }) }, finished: new Promise(() => {}) };
+    Object.defineProperty(HTMLElement.prototype, "getAnimations", { value: () => [fading], configurable: true });
+    try {
+      const dialog = <Dialog title="Delete host" actions={<button type="button">Delete</button>} />;
+      function Page({ open }: { open: boolean }) {
+        return open ? dialog : null;
+      }
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      unmount = () => {
+        root.unmount();
+        host.remove();
+      };
+      act(() => root.render(<Page open />));
+      expect(document.querySelector("[aria-modal]")).not.toBeNull();
+      await act(async () => root.render(<Page open={false} />));
+      expect(document.querySelector("[data-closing]")?.textContent).toContain("Delete host");
+      expect(document.querySelector("[aria-modal], [role='alertdialog']")).toBeNull();
+    } finally {
+      delete (HTMLElement.prototype as { getAnimations?: unknown }).getAnimations;
+      // Removes the copy, whose animation never ends here.
+      act(() => setOverlaysLocked(true));
+    }
+  });
+
   it("skips the unselected tabs of a tablist", () => {
     render(
       <Modal>
@@ -101,6 +296,12 @@ describe("Modal", () => {
 });
 
 describe("Dialog", () => {
+  it("is named by its title", () => {
+    render(<Dialog title="Delete 2 items?" actions={null} />);
+    const id = document.querySelector("[role='alertdialog']")!.getAttribute("aria-labelledby")!;
+    expect(document.getElementById(id)?.textContent).toBe("Delete 2 items?");
+  });
+
   it("offers a line break only between CJK words, and keeps the text whole", () => {
     const title = "永久删除所选项目？";
     const body = "这些项目及所选文件夹中的所有内容会从服务器上永久删除，无法撤销。";
@@ -897,6 +1098,48 @@ describe("stacked modals, confirm displacement, and menu listeners", () => {
     expect(document.body.textContent).toContain("Second?");
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     await expect(second).resolves.toBe(false);
+  });
+
+  it("fills a ComboField from its menu, reads the options when it opens, and says when there are none", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const onChange = vi.fn();
+    let ports: string[] = [];
+    function Field() {
+      const [options, setOptions] = useState<string[]>([]);
+      return (
+        <ComboField
+          value="COM3"
+          onChange={onChange}
+          listLabel="Choose Port"
+          emptyLabel="No ports"
+          options={options.map((value) => ({ value, label: value }))}
+          onOpen={async () => setOptions(ports)}
+        />
+      );
+    }
+    const items = () => [...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")];
+    const press = () =>
+      act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Choose Port"]')!.click());
+    try {
+      render(<Field />);
+      await press();
+      expect(items().map((b) => b.textContent)).toEqual(["No ports"]);
+      expect(items()[0].disabled).toBe(true);
+      act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      expect(document.activeElement).toBe(document.querySelector("input"));
+
+      ports = ["COM3", "COM5"];
+      await act(async () => {
+        document
+          .querySelector("input")!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      expect(items().map((b) => b.textContent)).toEqual(["COM3", "COM5"]);
+      act(() => items()[1].click());
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("COM5");
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
   });
 
   it("keeps Menu window listeners registered across highlight re-renders", () => {

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const tree = execFileSync("cargo", ["tree", "--locked", "--offline", "-p", "hatoba-ohos", "--target", "aarch64-unknown-linux-ohos", "--edges", "normal", "--prefix", "none", "--format", "{p} features=[{f}]"], { cwd: root, encoding: "utf8" });
-const forbidden = new Set(["tauri", "tauri-runtime", "tauri-runtime-wry", "wry", "tao", "gtk", "gdk", "zbus", "keyring", "hatoba-local", "hatoba-cli"]);
+const forbidden = new Set(["tauri", "tauri-runtime", "tauri-runtime-wry", "wry", "tao", "gtk", "gdk", "zbus", "keyring", "hatoba-local", "hatoba-cli", "hatoba-serial", "tokio-serial", "serialport"]);
 const found = [...new Set(tree.split("\n").map((line) => line.split(" ")[0]).filter((name) => forbidden.has(name)))];
 if (found.length) throw new Error(`Desktop dependencies entered the OHOS host: ${found.join(", ")}`);
 if (tree.split("\n").some((line) => line.startsWith("hatoba-core ") && /features=\[[^\]]*\btest-util\b/.test(line))) throw new Error("Production native host must not enable hatoba-core/test-util");

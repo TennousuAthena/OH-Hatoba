@@ -18,6 +18,8 @@ export const commands = {
 	windowFloating: () => __TAURI_INVOKE<boolean>("window_floating"),
 	windowHideToTray: () => __TAURI_INVOKE<void>("window_hide_to_tray"),
 	appQuit: () => __TAURI_INVOKE<void>("app_quit"),
+	/**  The user has answered what a `QuitEvent` asks about. */
+	appQuitConfirmed: () => __TAURI_INVOKE<void>("app_quit_confirmed"),
 	appMenuSet: (menu: AppMenuInput) => __TAURI_INVOKE<void>("app_menu_set", { menu }),
 	traySetMenu: (menu: TrayMenuInput) => __TAURI_INVOKE<void>("tray_set_menu", { menu }),
 	/**  The WebView sends one only while the window is not focused. */
@@ -26,10 +28,30 @@ export const commands = {
 	activityPing: () => __TAURI_INVOKE<void>("activity_ping"),
 	updateCheck: () => __TAURI_INVOKE<UpdateCheck>("update_check"),
 	/**
+	 *  Keeps the download for `update_install`, and for when the user quits, which installs it while
+	 *  `auto_update_install` is on. Returns at once when the update is downloaded already. Refused when
+	 *  a package manager installed Hatoba.
+	 */
+	updateDownload: (progress: Channel<UpdateProgress>) => __TAURI_INVOKE<null>("update_download", { progress }),
+	/**
 	 *  Hatoba closes, which ends every SSH session, and the installer starts the new version. Refused
 	 *  when a package manager installed Hatoba.
 	 */
 	updateInstall: (progress: Channel<UpdateProgress>) => __TAURI_INVOKE<null>("update_install", { progress }),
+	/**
+	 *  The version this launch upgraded to, once: later calls, and later launches of the same version,
+	 *  get `None`. A fresh install or a downgrade gets `None` too.
+	 */
+	updateTakeUpgrade: () => __TAURI_INVOKE<{
+	version: string,
+	/**  The GitHub release of `version`, even when a newer one is out. */
+	release_url: string,
+} | null>("update_take_upgrade"),
+	/**
+	 *  The version that was to install after Hatoba last closed, while an older one still runs. Once
+	 *  per try: later calls get `None` until Hatoba tries again.
+	 */
+	updateTakeFailed: () => __TAURI_INVOKE<string | null>("update_take_failed"),
 	/**
 	 *  Each is taken once, and only while the vault is unlocked: a launch during a lock waits for the
 	 *  unlock.
@@ -91,9 +113,9 @@ export const commands = {
 	hostDuplicate: (id: string) => __TAURI_INVOKE<HostView>("host_duplicate", { id }),
 	/**  Writes only the hosts whose places change; ids that name no host are skipped. */
 	hostsArrange: (order: string[]) => __TAURI_INVOKE<null>("hosts_arrange", { order }),
-	/**  Favorites or unfavorites SSH and Telnet hosts alike. */
+	/**  Favorites or unfavorites hosts of any kind. */
 	hostsSetFavorite: (ids: string[], favorite: boolean) => __TAURI_INVOKE<null>("hosts_set_favorite", { ids, favorite }),
-	/**  Deletes SSH and Telnet hosts alike, and stops the forwards of the SSH hosts it deleted. */
+	/**  Deletes hosts of any kind, and stops the forwards of the SSH hosts it deleted. */
 	hostsDelete: (ids: string[]) => __TAURI_INVOKE<null>("hosts_delete", { ids }),
 	hostSetShowStats: (id: string, on: boolean) => __TAURI_INVOKE<null>("host_set_show_stats", { id, on }),
 	dashboardSetShown: (id: string, shown: boolean) => __TAURI_INVOKE<null>("dashboard_set_shown", { id, shown }),
@@ -117,8 +139,9 @@ export const commands = {
 	/**
 	 *  It imports as keys only the unencrypted key files in `key_files`, the ones the preview listed
 	 *  and the user confirmed. A host whose key file is not among them (the sessions or the files
-	 *  changed after the preview) asks how to sign in, with a warning. With no `key_files`, no private
-	 *  key file is read.
+	 *  changed after the preview) asks how to sign in, with a warning. A host whose key is on a
+	 *  hardware security key signs in with the SSH agent, with a warning too. With no `key_files`, no
+	 *  private key file is read.
 	 */
 	hostsImport: (source: ImportSource, path: string | null, ids: string[], keyFiles: string[]) => __TAURI_INVOKE<ImportResult>("hosts_import", { source, path, ids, keyFiles }),
 	proxiesList: () => __TAURI_INVOKE<ProxyView[]>("proxies_list"),
@@ -201,6 +224,20 @@ export const commands = {
 	telnetWriteBytes: (sessionId: string, data: number[]) => __TAURI_INVOKE<null>("telnet_write_bytes", { sessionId, data }),
 	telnetResize: (sessionId: string, cols: number, rows: number) => __TAURI_INVOKE<null>("telnet_resize", { sessionId, cols, rows }),
 	telnetClose: (sessionId: string) => __TAURI_INVOKE<null>("telnet_close", { sessionId }),
+	/**  The ports this computer has now. */
+	serialPorts: () => __TAURI_INVOKE<SerialPortView[]>("serial_ports"),
+	serialHostsList: () => __TAURI_INVOKE<SerialHostView[]>("serial_hosts_list"),
+	serialHostSave: (input: SerialHostInput) => __TAURI_INVOKE<SerialHostView>("serial_host_save", { input }),
+	/**  Changes only what this device keeps of the host, so nothing syncs. */
+	serialHostSetPort: (id: string, serialPort: string | null) => __TAURI_INVOKE<SerialHostView>("serial_host_set_port", { id, serialPort }),
+	serialHostDelete: (id: string) => __TAURI_INVOKE<null>("serial_host_delete", { id }),
+	serialHostDuplicate: (id: string) => __TAURI_INVOKE<SerialHostView>("serial_host_duplicate", { id }),
+	serialOpen: (hostId: string, channel: Channel<TermFrame>) => __TAURI_INVOKE<string>("serial_open", { hostId, channel }),
+	serialWrite: (sessionId: string, data: string) => __TAURI_INVOKE<null>("serial_write", { sessionId, data }),
+	/**  Writes bytes as they are, for xterm's binary mouse reports (see `ssh_write_bytes`). */
+	serialWriteBytes: (sessionId: string, data: number[]) => __TAURI_INVOKE<null>("serial_write_bytes", { sessionId, data }),
+	serialSendBreak: (sessionId: string) => __TAURI_INVOKE<null>("serial_send_break", { sessionId }),
+	serialClose: (sessionId: string) => __TAURI_INVOKE<null>("serial_close", { sessionId }),
 	terminalAck: (sessionId: string, bytes: number) => __TAURI_INVOKE<void>("terminal_ack", { sessionId, bytes }),
 	hostkeyRespond: (requestId: string, accept: boolean) => __TAURI_INVOKE<void>("hostkey_respond", { requestId, accept }),
 	authPromptRespond: (requestId: string, answers: string[] | null) => __TAURI_INVOKE<void>("auth_prompt_respond", { requestId, answers }),
@@ -214,6 +251,8 @@ export const commands = {
 	forwardStart: (hostId: string, forwardId: string, options: ForwardOptions) => __TAURI_INVOKE<number>("forward_start", { hostId, forwardId, options }),
 	forwardStop: (hostId: string, forwardId: string) => __TAURI_INVOKE<void>("forward_stop", { hostId, forwardId }),
 	connectionsList: () => __TAURI_INVOKE<ConnectionsEvent>("connections_list"),
+	snippetSave: (input: SnippetInput) => __TAURI_INVOKE<SnippetView>("snippet_save", { input }),
+	snippetDelete: (id: string) => __TAURI_INVOKE<null>("snippet_delete", { id }),
 	sftpHome: (sessionId: string) => __TAURI_INVOKE<string>("sftp_home", { sessionId }),
 	sftpList: (sessionId: string, path: string) => __TAURI_INVOKE<DirectoryListing>("sftp_list", { sessionId, path }),
 	sftpStat: (sessionId: string, path: string) => __TAURI_INVOKE<{
@@ -248,7 +287,6 @@ export const commands = {
 	/**  Whether an edited file's copy holds a save the server does not have, also one not noticed yet. */
 	sftpEditChanged: (editId: string) => __TAURI_INVOKE<boolean>("sftp_edit_changed", { editId }),
 	sftpEditList: () => __TAURI_INVOKE<RemoteEditView[]>("sftp_edit_list"),
-	sftpEditQuit: () => __TAURI_INVOKE<void>("sftp_edit_quit"),
 	syncStatus: () => __TAURI_INVOKE<SyncStatus>("sync_status"),
 	syncTest: (config: SyncConfigInput) => __TAURI_INVOKE<SyncTestResult>("sync_test", { config }),
 	syncConfigure: (config: SyncConfigInput, password: string) => __TAURI_INVOKE<null>("sync_configure", { config, password }),
@@ -318,7 +356,7 @@ export const commands = {
 	/**  The first read records when this device started waiting. */
 	starPromptGet: () => __TAURI_INVOKE<StarPrompt>("star_prompt_get"),
 	starPromptDone: () => __TAURI_INVOKE<null>("star_prompt_done"),
-	/**  `owner` is the host's id (SSH or Telnet), or `local:` and the shell's id (`LocalShellView.id`). */
+	/**  `owner` is the host's id, or `local:` and the shell's id (`LocalShellView.id`). */
 	commandHistoryList: (owner: string) => __TAURI_INVOKE<string[]>("command_history_list", { owner }),
 	/**
 	 *  A command already there moves up, and past 1,000 commands the oldest goes. Nothing is kept for a
@@ -411,6 +449,12 @@ export const commands = {
 	aiSideQuestion: (input: AiSideQuestionInput, channel: Channel<AiSideEvent>) => __TAURI_INVOKE<AiSideAnswer>("ai_side_question", { input, channel }),
 	/**  Its turn goes on, and so does a newer side question. */
 	aiSideStop: (conversationId: string, questionId: number) => __TAURI_INVOKE<null>("ai_side_stop", { conversationId, questionId }),
+	/**
+	 *  The message the user might send next, after the reply `reply_id`, asked with the context of
+	 *  the turn that wrote it; `null` when there is none. Nothing is stored.
+	 */
+	aiSuggestMessage: (conversationId: string, replyId: string, context: AiTurnContext) => __TAURI_INVOKE<string | null>("ai_suggest_message", { conversationId, replyId, context }),
+	aiSuggestStop: (conversationId: string) => __TAURI_INVOKE<null>("ai_suggest_stop", { conversationId }),
 	aiSearch: (query: string) => __TAURI_INVOKE<AiSearchHit[]>("ai_search", { query }),
 	aiEditResend: (conversationId: string, entryId: string, text: string, context: AiTurnContext, channel: Channel<AiTurnEvent>) => __TAURI_INVOKE<AiSendStarted>("ai_edit_resend", { conversationId, entryId, text, context, channel }),
 	/**
@@ -491,9 +535,9 @@ export const events = {
 	appMenuAction: makeEvent<AppMenuEvent>("app-menu://action"),
 	appLaunch: makeEvent<LaunchEvent>("app://launch"),
 	appNotificationClick: makeEvent<NotificationTarget>("app://notification-click"),
+	appQuit: makeEvent<QuitEvent>("app://quit"),
 	cliActivity: makeEvent<CliActivityEvent>("cli://activity"),
 	sftpEdit: makeEvent<RemoteEditEvent>("sftp://edit"),
-	sftpQuit: makeEvent<RemoteEditQuitEvent>("sftp://quit"),
 	sshAuthBanner: makeEvent<AuthBanner>("ssh://auth-banner"),
 	sshAuthPrompt: makeEvent<AuthPrompt>("ssh://auth-prompt"),
 	sshAuthPromptClosed: makeEvent<AuthPromptClosed>("ssh://auth-prompt-closed"),
@@ -631,6 +675,9 @@ export type AiConversationView = {
 	/**  The newest entry or conversation change, for sorting history. */
 	last_activity: number,
 };
+
+/**  How the tab reaches a device that has no shell for the tools to run in. */
+export type AiDeviceLink = "telnet" | "serial";
 
 /**  Lowest first. Where one is optional, `None` is Default. */
 export type AiEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -1082,10 +1129,10 @@ export type AiTurnContext = {
 	/**  A connected terminal tab is attached; `false` offers no terminal tools. */
 	tab: boolean,
 	/**
-	 *  `host_id` names a Telnet host, and the tab is its Telnet session: the terminal tools are
-	 *  only `read_terminal` and `send_input`.
+	 *  Set on a Telnet or serial tab: the terminal tools are only `read_terminal` and
+	 *  `send_input`.
 	 */
-	telnet?: boolean,
+	device?: AiDeviceLink | null,
 	/**
 	 *  The tab's SSH session while it is connected, whose server's identification string the
 	 *  system prompt states.
@@ -1175,14 +1222,19 @@ export type AppInfo = {
 	device_name: string,
 	/**  Its presence turns the in-app update off; `None` for the installers from the GitHub release. */
 	package_manager: PackageManager | null,
+	/**
+	 *  Whether an update can install when the user quits. Not a deb package, which asks for an
+	 *  administrator's password.
+	 */
+	installs_on_quit: boolean,
 	/**  The zoom already applied to the main window, so startup does not apply it a second time. */
 	zoom: ZoomView | null,
 };
 
-export type AppMenuAction = "about" | "check_updates" | "update" | "settings" | "lock" | "new_tab" | "new_local" | "close_tab" | "close_window" | "sidebar" | "ai_panel" | "zoom_in" | "zoom_out" | "zoom_reset" | "back" | "forward" | "next_tab" | "prev_tab" | "report";
+export type AppMenuAction = "about" | "check_updates" | "update" | "settings" | "lock" | "new_tab" | "new_local" | "close_tab" | "close_window" | "sidebar" | "ai_panel" | "zoom_in" | "zoom_out" | "zoom_reset" | "back" | "forward" | "next_tab" | "prev_tab" | "report" | "quit";
 
 export type AppMenuEntry = 
-/**  One of Hatoba's own, which the frontend carries out on an [`AppMenuEvent`]. */
+/**  One of Hatoba's own. The frontend carries out most of them, on an [`AppMenuEvent`]. */
 { kind: "action"; action: AppMenuAction; label: string; enabled: boolean } | 
 /**  One that macOS carries out itself, with its own shortcut. */
 { kind: "standard"; item: StandardMenuItem; label: string } | { kind: "separator" };
@@ -1347,7 +1399,10 @@ export type CliCommandView = {
 export type CloseAction = "ask" | "tray" | "quit";
 
 /**  The close button asks whether to hide the window to the tray or quit. */
-export type ClosePromptEvent = null;
+export type ClosePromptEvent = {
+	/**  The conversations with unfinished work, which quitting would interrupt. */
+	conversations: string[],
+};
 
 export type CloudflareAccount = {
 	id: string,
@@ -1558,7 +1613,15 @@ export type ErrorCode = "locked" | "not_initialized" | "already_initialized" | "
  *  The saved biometric unlock no longer opens on this device (fingerprints changed, the
  *  record is damaged or came from another Mac). `vault_unlock_biometric` removes it.
  */
-"biometric_stale" | "not_found" | "invalid_input" | "key_parse" | "ssh" | "sftp" | "sync" | "sync_auth" | "sync_offline" | "remote_initialized" | "remote_not_initialized" | 
+"biometric_stale" | "not_found" | "invalid_input" | "key_parse" | "ssh" | "sftp" | "serial_not_found" | 
+/**  Another program, or another tab, has the serial port open. */
+"serial_busy" | 
+/**  This user may not open the serial port. */
+"serial_denied" | 
+/**  The serial port went away during a session. */
+"serial_gone" | 
+/**  Any other serial port failure, such as a setting the adapter does not take. */
+"serial" | "sync" | "sync_auth" | "sync_offline" | "remote_initialized" | "remote_not_initialized" | 
 /**  Another sync setup (flow A or C, §6.6) is still running. */
 "sync_setup_busy" | 
 /**  Sync is already set up on this device, so it cannot join a cloud vault (flow C). */
@@ -1768,7 +1831,10 @@ export type HostView = {
 	group_id: string | null,
 	tags: string[],
 	favorite: boolean,
-	/**  Shared with Telnet hosts: lower comes first, and 0 (no place yet) after every place. */
+	/**
+	 *  Shared by the hosts of every kind: lower comes first, and 0 (no place yet) after every
+	 *  place.
+	 */
 	sort: number,
 	jump_host_id: string | null,
 	/**  With a jump host, the jump host's choice applies instead. */
@@ -1835,6 +1901,8 @@ export type ImportCandidate = {
 	exists: boolean,
 };
 
+export type ImportEnvReason = "name" | "name_too_long" | "value" | "value_too_long" | "too_many" | "too_large";
+
 export type ImportPreview = {
 	/**
 	 *  The file, folder or registry key the hosts were read from; `None` when nothing was found
@@ -1846,15 +1914,38 @@ export type ImportPreview = {
 	candidates: ImportCandidate[],
 };
 
+export type ImportProblem = 
+/**  Not one of the files the user agreed to have read, as when it appeared after the preview. */
+{ kind: "key_unlisted"; path: string } | { kind: "key_unreadable"; path: string } | { kind: "key_passphrase"; path: string } | 
+/**  The host signs in with the SSH agent, which has to hold the key. */
+{ kind: "key_on_security_key"; path: string } | { kind: "key_rejected"; path: string; reason: KeyParseErrorKind } | 
+/**  See [`ImportCandidate::kept_key`]. */
+{ kind: "key_kept"; key: string } | 
+/**  See [`ImportCandidate::skipped_proxy`]. */
+{ kind: "proxy_skipped"; proxy: string } | { kind: "proxy_rejected"; proxy: string; reason: ImportProxyReason } | { kind: "jump_missing"; jump: string } | 
+/**  Never holds the value, which can be a secret. */
+{ kind: "env_rejected"; name: string; reason: ImportEnvReason } | { kind: "note_too_long" } | 
+/**  The host was not imported. */
+{ kind: "host_too_large" };
+
+export type ImportProxyReason = "address" | "username" | "username_colon" | "too_long";
+
 export type ImportResult = {
 	hosts_created: number,
 	keys_imported: number,
-	warnings: string[],
+	warnings: ImportWarning[],
 };
 
 export type ImportSource = "ssh_config" | "xshell" | "finalshell" | "mobaxterm" | "putty" | "securecrt" | "tabby";
 
-export type ItemType = "host" | "telnet_host" | "group" | "key" | "known_host" | "forward" | "snippet" | "proxy" | "ai_provider" | "search_provider" | "ai_conversation" | "ai_message" | "skill" | "skill_file" | "mcp_server" | "ai_memory" | "settings";
+/**  What an import left out of one host, or why it left out the host itself. */
+export type ImportWarning = {
+	/**  Its [`ImportCandidate::id`], because two hosts can have the same name. */
+	id: string,
+	problems: ImportProblem[],
+};
+
+export type ItemType = "host" | "telnet_host" | "serial_host" | "group" | "key" | "known_host" | "forward" | "snippet" | "proxy" | "ai_provider" | "search_provider" | "ai_conversation" | "ai_message" | "skill" | "skill_file" | "mcp_server" | "ai_memory" | "settings";
 
 export type KeyAlgorithm = "ed25519" | "ecdsa" | "rsa" | "mldsa44_ed25519" | "mldsa87_p384";
 
@@ -1874,7 +1965,7 @@ export type KeyImportInput = {
 	passphrase: string | null,
 };
 
-export type KeyParseErrorKind = "unsupported_format" | "passphrase_required" | "wrong_passphrase" | "unsupported_algorithm" | "invalid";
+export type KeyParseErrorKind = "unsupported_format" | "passphrase_required" | "wrong_passphrase" | "unsupported_algorithm" | "security_key" | "invalid";
 
 export type KeyView = {
 	id: string,
@@ -1975,6 +2066,11 @@ export type LocalPrefs = {
 	 *  On by default; the request carries no identifier.
 	 */
 	auto_update_check: boolean,
+	/**
+	 *  Download the release a check finds and install it when the user quits. Counts only while
+	 *  `auto_update_check` is on.
+	 */
+	auto_update_install: boolean,
 	/**  The permission mode new conversations start in on this device. */
 	ai_permission_mode: AiPermissionMode,
 	/**  The user confirmed the first switch to bypass on this device. */
@@ -1984,6 +2080,11 @@ export type LocalPrefs = {
 	 *  while the window is not focused.
 	 */
 	ai_notifications: boolean,
+	/**
+	 *  After a reply, the conversation's model suggests the user's next message in the empty
+	 *  input box. Off by default: each suggestion is one more request to the provider.
+	 */
+	ai_prompt_suggestions: boolean,
 	ai_panel_open: boolean,
 	/**  The AI panel's width in CSS pixels. */
 	ai_panel_width: number,
@@ -2275,6 +2376,15 @@ export type QuickTarget = {
 	username: string,
 };
 
+/**
+ *  Hatoba was asked to quit and stays open: the WebView asks about the assistant's unfinished work
+ *  and about edited files whose saves did not upload, then quits with `app_quit_confirmed`.
+ */
+export type QuitEvent = {
+	/**  The conversations with unfinished work. Empty when only edited files keep Hatoba open. */
+	conversations: string[],
+};
+
 export type ReduceMotion = "system" | "on" | "off";
 
 /**  `edit` is `None` once editing has ended and the copy is gone. */
@@ -2282,12 +2392,6 @@ export type RemoteEditEvent = {
 	edit_id: string,
 	edit: RemoteEditView | null,
 };
-
-/**
- *  Hatoba is quitting with files being edited: the WebView asks about saves that did not upload,
- *  then quits with `sftp_edit_quit`.
- */
-export type RemoteEditQuitEvent = null;
 
 export type RemoteEditState = 
 /**  The server has the copy's content. */
@@ -2358,6 +2462,64 @@ export type SearchProviderView = {
 	base_url: string | null,
 	has_api_key: boolean,
 	updated_at: number,
+};
+
+export type SerialFlowControl = "none" | 
+/**  RTS/CTS. */
+"hardware" | 
+/**  XON/XOFF. */
+"software";
+
+export type SerialHostInput = {
+	id: string | null,
+	/**  Empty to name the host after its port. */
+	name: string,
+	baud_rate: number,
+	data_bits: number,
+	parity: SerialParity,
+	stop_bits: number,
+	flow_control: SerialFlowControl,
+	/**  Kept on this device only. */
+	serial_port: string | null,
+	group_id: string | null,
+	tags: string[],
+	favorite: boolean,
+	note: string,
+	/**  At most 16 KB of UTF-8. */
+	ai_notes: string,
+};
+
+export type SerialHostView = {
+	id: string,
+	name: string,
+	baud_rate: number,
+	data_bits: number,
+	parity: SerialParity,
+	stop_bits: number,
+	flow_control: SerialFlowControl,
+	/**
+	 *  The port it is on at this device, such as `COM3`, or `None` until one is chosen here.
+	 *  Device-local, like `last_connected_at`.
+	 */
+	serial_port: string | null,
+	group_id: string | null,
+	tags: string[],
+	favorite: boolean,
+	/**  The place in the hosts page's custom order, as for SSH hosts. */
+	sort: number,
+	note: string,
+	ai_notes: string,
+	updated_at: number,
+	/**  Device-local, as for SSH hosts. */
+	last_connected_at: number | null,
+};
+
+export type SerialParity = "none" | "odd" | "even";
+
+export type SerialPortView = {
+	path: string,
+	/**  What the adapter calls itself, for a USB port. */
+	name: string | null,
 };
 
 /**  Sizes are in bytes and rates in bytes per second; what the server did not report is `None`. */
@@ -2512,6 +2674,22 @@ export type SkillView = {
 	updated_at: number,
 };
 
+export type SnippetInput = {
+	/**  `None` creates a new snippet. */
+	id: string | null,
+	name: string,
+	command: string,
+	tags: string[],
+};
+
+export type SnippetView = {
+	id: string,
+	name: string,
+	/**  It can have several lines. */
+	command: string,
+	tags: string[],
+};
+
 export type SshErrorKind = "dns" | "refused" | "timeout" | "unreachable" | "auth_failed" | "host_key_rejected" | "key_parse" | "disconnected" | "protocol" | "io" | "channel" | "sftp" | "cancelled" | "proxy_unreachable" | 
 /**  The proxy wants a username and password, or did not accept them. */
 "proxy_auth" | 
@@ -2520,7 +2698,7 @@ export type SshErrorKind = "dns" | "refused" | "timeout" | "unreachable" | "auth
 /**  The host or the device default names a proxy that was deleted. */
 "proxy_missing" | "other";
 
-export type StandardMenuItem = "services" | "hide" | "hide_others" | "show_all" | "quit" | "undo" | "redo" | "cut" | "copy" | "paste" | "select_all" | "fullscreen" | "minimize" | "maximize";
+export type StandardMenuItem = "services" | "hide" | "hide_others" | "show_all" | "undo" | "redo" | "cut" | "copy" | "paste" | "select_all" | "fullscreen" | "minimize" | "maximize";
 
 /**  Device-local state of the home tab's GitHub star prompt, never synced. */
 export type StarPrompt = {
@@ -2725,10 +2903,7 @@ export type TrayMenuInput = {
 	lock: string,
 	quit: string,
 	can_lock: boolean,
-	/**
-	 *  **Update to vX.Y.Z** while a check has found a newer release; without it the menu has no
-	 *  such item.
-	 */
+	/**  Installs the newer release that a check found; without a label the menu has no such item. */
 	update: string | null,
 	can_update: boolean,
 	forwards: string,
@@ -2767,6 +2942,13 @@ export type UpgradeDefaults = {
 	 *  button, whose next push from the user's repository replaces the upgrade.
 	 */
 	deployed_by_app: boolean,
+};
+
+/**  The version this launch upgraded to, the first time it runs. */
+export type UpgradeNotice = {
+	version: string,
+	/**  The GitHub release of `version`, even when a newer one is out. */
+	release_url: string,
 };
 
 /**  What step 2 of an upgrade found, shown before anything is written. */
@@ -2861,10 +3043,12 @@ export type WorkerUpdateKind =
 export type WorkspaceSnapshot = {
 	hosts: HostView[],
 	telnet_hosts: TelnetHostView[],
+	serial_hosts: SerialHostView[],
 	groups: GroupView[],
 	tags: TagCount[],
 	keys: KeyView[],
 	proxies: ProxyView[],
+	snippets: SnippetView[],
 };
 
 /**  Also sent as `window://zoom` when the window moves to a screen that changes it. */

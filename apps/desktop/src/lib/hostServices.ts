@@ -2,6 +2,7 @@ import { isHarmonyOS } from "@/ipc/api";
 
 export interface HostCapabilities {
   localTerminal: boolean;
+  serialPort: boolean;
   sshAgent: boolean;
   stdioMcp: boolean;
   desktopCli: boolean;
@@ -13,6 +14,7 @@ export interface HostCapabilities {
 }
 const desktop: HostCapabilities = {
   localTerminal: true,
+  serialPort: true,
   sshAgent: true,
   stdioMcp: true,
   desktopCli: true,
@@ -24,6 +26,7 @@ const desktop: HostCapabilities = {
 };
 const restricted: HostCapabilities = {
   localTerminal: false,
+  serialPort: false,
   sshAgent: false,
   stdioMcp: false,
   desktopCli: false,

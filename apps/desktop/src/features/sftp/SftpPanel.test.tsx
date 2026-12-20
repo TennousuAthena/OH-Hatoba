@@ -1160,7 +1160,8 @@ async function renderPanel(initialActive = true) {
 }
 
 function isSpinning(button: Element | null): boolean {
-  return !!button && [...button.classList].some((name) => name.includes("spin"));
+  const icon = button?.querySelector("i");
+  return !!icon && [...icon.classList].some((name) => name.includes("spin"));
 }
 
 describe("SftpPanel automatic refresh", () => {

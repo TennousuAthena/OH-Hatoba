@@ -40,7 +40,7 @@ Installed apps trust only the public key they were built with.
 2. Add a federated credential to the app with the issuer `https://token.actions.githubusercontent.com`, the audience `api://AzureADTokenExchange`, and the subject `repo:scarletkc@50803289/Hatoba@1409494183:environment:release-signing`. Azure accepts only this exact subject. GitHub writes the owner's and the repository's IDs into it: `gh api repos/scarletkc/Hatoba/actions/oidc/customization/sub` shows the part before `:environment:`.
 3. In the `release-signing` environment, add the secrets `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` with the app's client ID and tenant ID. Add the variables `ARTIFACT_SIGNING_ENDPOINT` with the endpoint of the Artifact Signing account's region, such as `https://eus.codesigning.azure.net`, `ARTIFACT_SIGNING_ACCOUNT` with the account's name, and `ARTIFACT_SIGNING_PROFILE` with the certificate profile's name.
 
-The job stops before compiling while any of the five is missing, and fails when the installer it built isn't signed. CI builds installers without code signing.
+The job stops before compiling while any of the five is missing, and fails when an installer it built, or the uninstaller in it, isn't signed. CI builds installers without code signing.
 
 Each signature carries a timestamp, so it stays valid after its certificate expires: Artifact Signing issues certificates that last three days. To sign with another Artifact Signing account, set it up as above and replace the five settings. Installed apps check an update only against the update signing key, so another code signing certificate doesn't affect updates.
 
@@ -90,7 +90,7 @@ Publishing writes `SHA256SUMS.txt` with the checksum of each installer and `late
 
 Last, the **Site** job runs the [Site workflow](../.github/workflows/site.yml), which rebuilds the website: its download page offers the newest stable release, or the newest prerelease while there is no stable one, and its docs and the demo on its home page become the built-in skill and the frontend as of that release. The workflow opens the demo before it deploys and stops if the demo doesn't reach its first approval card. `INSTALL_STEPS` in [`scripts/release/notes.mjs`](../scripts/release/notes.mjs) holds the install steps that both the release notes and the download page give; the website's translations of them are in [`apps/site/src/i18n/install.ts`](../apps/site/src/i18n/install.ts), whose test fails until they follow a change to the English.
 
-For a stable release, the **winget**, **AUR**, and **npm** jobs then update Hatoba's packages, as [Package managers](#package-managers) describes.
+For a stable release, the **winget**, **AUR**, and **npm** jobs then update Hatoba's packages, as [Package managers](#package-managers) describes, and the **Microsoft Store** job gives the Store the release, as [Microsoft Store](#microsoft-store) describes.
 
 ## Release notes
 
@@ -159,18 +159,38 @@ Do this once. Until `AUR_PUBLISH` and `NPM_PUBLISH` are set, the AUR and npm job
 
 ## Microsoft Store
 
-In Partner Center, Hatoba is an EXE app, product ID `XPDP4VZV2PQK0L`, whose package is the release's `Hatoba_X.Y.Z_windows-x64-store-setup.exe`. **Build (Windows)** bundles it with [`tauri.microsoftstore.conf.json`](../apps/desktop/src-tauri/tauri.microsoftstore.conf.json), so it differs from the other installer in three ways:
+In Partner Center, Hatoba is an EXE app, Store ID `XPDP4VZV2PQK0L`, whose package is the release's `Hatoba_X.Y.Z_windows-x64-store-setup.exe`. **Build (Windows)** bundles it with [`tauri.microsoftstore.conf.json`](../apps/desktop/src-tauri/tauri.microsoftstore.conf.json), so it differs from the other installer in three ways:
 
 - It carries the WebView2 Runtime, because a Store installer may not download anything while it runs.
 - It has no updater signature. Copies installed from the Store update themselves from the other installer, as winget's do.
 - Run silently, it leaves an installed Hatoba of the same or a newer version as it is and exits with 0. The Store offers Install even where Hatoba was installed another way or has updated itself past the Store's version, and would otherwise put the older version back.
 
-Partner Center refuses a package URL that redirects, as the downloads of a GitHub release do, so the Store's package URL is a copy of the installer in the R2 bucket `hatoba-downloads`. The Store doesn't get every release, since a copy installed from it updates itself. To give the Store a release:
+Partner Center refuses a package URL that redirects, as the downloads of a GitHub release do, so the Store's package URL is a copy of the installer in the R2 bucket `hatoba-downloads`.
 
-1. Run the [Store installer workflow](../.github/workflows/store-installer.yml) with the release's tag: choose `main` in **Actions → Store installer → Run workflow**. It copies the installer to the bucket and checks that `https://dl.hatoba.fog.moe/vX.Y.Z/Hatoba_X.Y.Z_windows-x64-store-setup.exe` serves it.
-2. Open Hatoba in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), enter that URL from the run summary as the package URL, and submit the update for certification.
+While the repository variable `MSSTORE_PUBLISH` is `true`, the **Microsoft Store** job of a stable release runs the [Microsoft Store workflow](../.github/workflows/microsoft-store.yml) in its `submit` mode:
 
-The Store installs Hatoba from the file at its package URL, so that file must not change, and a version must stay in the bucket while the Store offers it. Each version takes about 300 MB: delete only the versions older than the one the Store offers.
+1. It copies the release's Store installer to the bucket and checks that `https://dl.hatoba.fog.moe/vX.Y.Z/Hatoba_X.Y.Z_windows-x64-store-setup.exe` serves it.
+2. [`submit.py`](../packaging/microsoft-store/submit.py) compares the product's draft submission in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview) with that URL and with the text and images in [`packaging/microsoft-store`](../packaging/microsoft-store/README.md), writes what differs to the draft, and reads the draft back.
+3. It submits the draft for certification, which can take three business days. The run summary lists what changed.
+4. It deletes from the bucket the installers that the Store has moved past.
+
+The workflow decides the package URL and, in each language, the listing's text and images. The rest of the submission stays as Partner Center has it and is edited there: the properties, with the support contact and the notes for certification, the availability, the installer parameters, and which languages the listing has.
+
+In the package's details in Partner Center, leave the last table empty, the one for return codes of other installation failures. A package that the workflow writes loses a return code entered there, and the run then stops because the draft doesn't read back as written. The URL for all other return codes covers them.
+
+The Store takes no change while a submission is in certification. A run in that time leaves the draft as it is and says so in its summary, so the Store misses that release: the next release brings it up to date, or a run by hand once the certification is over.
+
+To run the workflow by hand, choose `main` in **Actions → Microsoft Store → Run workflow**, enter a release's tag, and choose a mode:
+
+- `check` lists what differs between the draft and the release and which installers a run would delete, and changes nothing.
+- `draft` also copies the installer and writes the differences to the draft, where Partner Center shows them.
+- `submit` also submits the draft, whether or not this run changed it.
+
+The job of a release takes the listing from the release commit. A run by hand takes it from `main`, so it also brings a change to the listing's text or images to the Store between releases: run it with the tag of the release that the Store offers.
+
+When the job of a release fails, fix the cause on `main` and run the workflow by hand in `submit` mode with the release's tag, because a rerun of the job uses the release commit and cannot pick up the fix. A run writes only what still differs, commits a package again when Partner Center refused the last one, and submits a draft that an earlier run wrote and could not submit. It stops before it submits when the draft doesn't read back as written. After that stop, correct in Partner Center what the message names before the next run, which submits the draft as it finds it.
+
+The Store installs Hatoba from the file at its package URL, so that file must not change, and a version must stay in the bucket while the Store offers it. Each version takes about 300 MB. A run asks the Store's public catalog which package it offers and deletes the Store installers of older versions, except the newest of them. That one is usually the package the Store offered before, which a Store client that read the catalog a moment earlier may still download. After a release that the Store skipped or refused, it is that release's installer instead. When the catalog can't be read, or names a package that is not in the bucket, the run deletes nothing and warns.
 
 ### Set up the Microsoft Store
 
@@ -178,9 +198,11 @@ Do this once, with a Partner Center account whose publisher display name is `Sca
 
 1. Under **Apps and games**, choose **New product**, then **EXE or MSI app**, and reserve the name Hatoba. A name that gets no submission within three months is released.
 2. In the Cloudflare account that holds `fog.moe`, create an R2 bucket named `hatoba-downloads`. In the bucket's **Settings**, under **Custom Domains**, connect `dl.hatoba.fog.moe`, and leave the public development URL off. Under **R2 → Manage API tokens**, create an account API token with **Object Read & Write** for that bucket only. In the `packages` environment of [Set up the package managers](#set-up-the-package-managers), add the token's access key ID, secret access key, and S3 endpoint (`https://<account ID>.r2.cloudflarestorage.com`) as the secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_ENDPOINT`, and `https://dl.hatoba.fog.moe` as the variable `R2_PUBLIC_URL`.
-3. Make the first submission. Run the Store installer workflow with the latest stable release's tag. Under **Packages**, enter the package URL from the run summary, the architecture x64, the app type EXE, the installer parameters `/S`, and the app's languages. Each later update changes only the package URL.
+3. Make the first submission by hand, because the submission API updates only a product that has one. Copy the latest stable release's Store installer to the bucket as `vX.Y.Z/Hatoba_X.Y.Z_windows-x64-store-setup.exe`. Under **Packages**, enter its URL at `https://dl.hatoba.fog.moe`, the architecture x64, the app type EXE, the installer parameters `/S`, and the app's languages.
 4. Under **Properties**, give the privacy policy, [`PRIVACY.md`](../PRIVACY.md) on GitHub. Say in the submission that Hatoba shows replies from generative AI, as Store policy 11.16 requires.
-5. Import the Store listings of the four languages from the folder that [`packaging/microsoft-store`](../packaging/microsoft-store/README.md#import-into-partner-center) builds, with their text, the box art and poster art, and the screenshots. Their descriptions already say what policy 11.16 asks.
+5. Fill in the Store listings of the four languages from [`packaging/microsoft-store`](../packaging/microsoft-store/README.md): their text, the box art and poster art, and the screenshots. Their descriptions already say what policy 11.16 asks. The workflow writes them from the next submission on.
+6. Give the workflow the submission API. Microsoft's [submission API page](https://learn.microsoft.com/en-us/windows/apps/publish/store-submission-api) describes, under its prerequisites, how to associate a Microsoft Entra application with the Partner Center account, with the **Manager** role, and how to create a client secret for it. To the `packages` environment, add that application's tenant ID, client ID, and client secret as the secrets `MSSTORE_TENANT_ID`, `MSSTORE_CLIENT_ID`, and `MSSTORE_CLIENT_SECRET`. Add the seller ID from **Account settings → Legal info** as `MSSTORE_SELLER_ID`, and the Partner Center ID from the product's **Product identity** page, which is not the Store ID, as `MSSTORE_PRODUCT_ID`. A client secret lasts two years at most: create a new one before it expires, and replace `MSSTORE_CLIENT_SECRET`.
+7. Run the Microsoft Store workflow by hand in `check` mode. Once it lists the differences, add the repository variable `MSSTORE_PUBLISH` with the value `true`, as for `AUR_PUBLISH`.
 
 ## Retry a failed release
 
@@ -189,5 +211,19 @@ On the page of the failed run, choose **Re-run failed jobs**. The rerun uses the
 - `vX.Y.Z` already points to another commit. Bump to a new version instead of moving the tag.
 - A draft release uses the tag. Review the draft on GitHub, delete or publish it, and rerun the job.
 - The release's pre-release mark does not match the version. Correct it on GitHub and rerun the job.
+- GitHub refuses the job's token: `gh release create` answers `HTTP 403: Resource not accessible by integration`. It did so for v0.9.0 although the token had `contents: write`, and again after the tag was pushed by hand. Why is not known. Publish the release from your computer instead, with a `gh` login that has the `repo` and `workflow` scopes. Run the script in a checkout of the release commit, because it releases the commit it runs on, and give it the files that the run built:
+
+  ```sh
+  git fetch origin
+  git worktree add --detach ../hatoba-release <release commit>
+  cd ../hatoba-release
+  gh run download <run ID> --name release-notes --dir release-notes
+  gh run download <run ID> --name hatoba-windows --dir dist
+  gh run download <run ID> --name hatoba-linux --dir dist
+  gh run download <run ID> --name hatoba-macos --dir dist
+  GH_TOKEN="$(gh auth token)" node scripts/release/release.mjs publish --notes release-notes/release-notes.md --dist dist
+  ```
+
+  The job's error names the release commit, and the run ID is the number after `/runs/` in the address of the run's page. Then choose **Re-run failed jobs**: **Publish** leaves the finished release as it is, and the jobs after it run.
 
 When the release commit itself needs a fix, for example because a build fails on it, merge the fix and prepare the next version: the workflow releases only the commit that set the version.

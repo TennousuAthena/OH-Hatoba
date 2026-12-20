@@ -400,7 +400,12 @@ export function DeployKeyDialog({
                 setHostId(id);
                 setError(null);
               }}
-              options={sorted.map((h) => ({ value: h.id, label: h.name, hint: `${h.username}@${h.address}` }))}
+              options={sorted.map((h) => ({
+                value: h.id,
+                label: h.name,
+                hint: `${h.username}@${h.address}`,
+                monoHint: true,
+              }))}
             />
           </Field>
         )}

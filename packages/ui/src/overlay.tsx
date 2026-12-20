@@ -11,12 +11,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
-import { Button, Icon, controlStyles } from "./controls";
+import { Button, Icon, TextField, controlStyles, type TextFieldProps } from "./controls";
 import { cx } from "./cx";
+import { isImeEvent } from "./ime";
 import { useExitAnimation, useLockStore, useOverlaysLocked, windowSurface } from "./layer";
 import { WordBreaks } from "./layout";
 import o from "./overlay.module.css";
 import { useUiStrings } from "./strings";
+import { Tooltip } from "./tooltip";
 
 export { o as overlayStyles };
 export { useExitAnimation, useOverlaysLocked, windowSurface };
@@ -35,8 +37,15 @@ type MenuItem = {
   kind?: "item";
   label: string;
   icon?: string;
+  /** The color of a dot before the label, such as a tag's. */
+  dot?: string;
   checked?: boolean;
+  /** What goes with the label, such as a count or why the item is disabled. Keys go in `shortcut`. */
   hint?: string;
+  /** Shows the hint in the code font, for an address, a path, an ID or the like. */
+  monoHint?: boolean;
+  /** The keys that do the same. */
+  shortcut?: string;
   danger?: boolean;
   disabled?: boolean;
   keepOpen?: boolean;
@@ -58,8 +67,6 @@ export type MenuSubmenu = {
   kind: "submenu";
   label: string;
   icon?: string;
-  /** A dot that points to something new inside, as the button that opens the menu may have. */
-  badge?: boolean;
   entries: MenuRow[];
 };
 
@@ -535,7 +542,6 @@ export function Menu({
                 {hasCheck && <span className={o.menuCheck} />}
                 {e.icon && <Icon name={e.icon} className={o.menuIcon} />}
                 <span className={o.menuLabel}>{e.label}</span>
-                {e.badge && <span className={o.menuBadge} />}
                 <Icon name="caret-right" className={o.menuCaret} />
               </button>
             );
@@ -593,8 +599,14 @@ function MenuRowView({
     >
       {hasCheck && <span className={o.menuCheck}>{e.checked && <Icon name="check" />}</span>}
       {e.icon && <Icon name={e.icon} className={o.menuIcon} />}
+      {e.dot && (
+        <span className={o.menuDot} aria-hidden="true">
+          <span className={controlStyles.tagDot} style={{ background: e.dot }} />
+        </span>
+      )}
       <span className={o.menuLabel}>{e.label}</span>
-      {e.hint && <span className={o.menuHint}>{e.hint}</span>}
+      {e.hint && <span className={cx(o.menuHint, e.monoHint && o.menuHintMono)}>{e.hint}</span>}
+      {e.shortcut && <kbd className={o.menuShortcut}>{e.shortcut}</kbd>}
     </button>
   );
 }
@@ -627,6 +639,8 @@ export interface SelectOption<V> {
   value: V;
   label: string;
   hint?: string;
+  /** Shows the hint in the code font, as in a menu. */
+  monoHint?: boolean;
   icon?: string;
 }
 
@@ -672,7 +686,11 @@ export function PopupSelect<V>({
         <span className={controlStyles.popupLabel} style={selected ? undefined : { color: "var(--fg2)" }}>
           {selected?.label ?? placeholder}
         </span>
-        {showHint && selected?.hint && <span className={controlStyles.popupHint}>{selected.hint}</span>}
+        {showHint && selected?.hint && (
+          <span className={cx(controlStyles.popupHint, selected.monoHint && controlStyles.popupHintMono)}>
+            {selected.hint}
+          </span>
+        )}
         <Icon name="caret-up-down" className={controlStyles.popupCaret} />
       </button>
       {menu.anchor && (
@@ -683,9 +701,96 @@ export function PopupSelect<V>({
           entries={options.map((opt) => ({
             label: opt.label,
             hint: opt.hint,
+            monoHint: opt.monoHint,
             checked: Object.is(opt.value, value),
             onSelect: () => onChange(opt.value),
           }))}
+        />
+      )}
+    </>
+  );
+}
+
+export interface ComboFieldProps extends Omit<TextFieldProps, "value" | "onChange" | "trailing" | "secret"> {
+  value: string;
+  options: SelectOption<string>[];
+  onChange: (value: string) => void;
+  /** Names the button that lists the options. */
+  listLabel: string;
+  /** What the menu says when there are no options. */
+  emptyLabel?: string;
+  /** Runs before the menu opens, to read options that change. */
+  onOpen?: () => Promise<void>;
+}
+
+/** A field to type in, whose button lists the usual values. */
+export function ComboField({
+  value,
+  options,
+  onChange,
+  listLabel,
+  emptyLabel,
+  onOpen,
+  disabled,
+  ...field
+}: ComboFieldProps) {
+  const menu = useMenu();
+  const input = useRef<HTMLInputElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const toggle = async () => {
+    if (menu.anchor) return menu.close();
+    await onOpen?.();
+    const box = input.current?.parentElement?.getBoundingClientRect();
+    if (!box || !button.current) return;
+    // The menu gives the focus back here, so Enter after a choice sends the form and not the button.
+    input.current?.focus();
+    menu.openAt({ x: box.left, y: box.bottom + 4, above: box.top - 4, trigger: button.current });
+  };
+  const entries: MenuEntry[] = options.map((opt) => ({
+    label: opt.label,
+    hint: opt.hint,
+    monoHint: opt.monoHint,
+    checked: opt.value === value.trim(),
+    onSelect: () => onChange(opt.value),
+  }));
+  return (
+    <>
+      <TextField
+        {...field}
+        ref={input}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" || isImeEvent(e)) return;
+          e.preventDefault();
+          void toggle();
+        }}
+        trailing={
+          <Tooltip label={listLabel}>
+            <button
+              ref={button}
+              type="button"
+              aria-label={listLabel}
+              aria-haspopup="menu"
+              aria-expanded={!!menu.anchor}
+              disabled={disabled}
+              className={controlStyles.fieldAdornmentButton}
+              onClick={() => void toggle()}
+            >
+              <Icon name="caret-down" />
+            </button>
+          </Tooltip>
+        }
+      />
+      {menu.anchor && (
+        <Menu
+          anchor={menu.anchor}
+          onClose={menu.close}
+          minWidth={input.current?.parentElement?.offsetWidth}
+          entries={
+            entries.length > 0 || !emptyLabel ? entries : [{ label: emptyLabel, disabled: true, onSelect: () => {} }]
+          }
         />
       )}
     </>
@@ -696,10 +801,15 @@ export function PopupSelect<V>({
 let modalSeq = 0;
 /** Visible modal sequence numbers sorted ascending; the last entry is the topmost modal for Escape. */
 const modalStack: number[] = [];
+/** What gets the focus back when a modal closes, and the portal container of the modal it is in. */
+interface Opener {
+  el: HTMLElement | null;
+  modal: HTMLDivElement | undefined;
+}
 /** Mounted modal portal containers sorted ascending by `seq`, preserving DOM stacking across lock/unlock. */
-const modalPortals: { seq: number; el: HTMLDivElement }[] = [];
+const modalPortals: { seq: number; el: HTMLDivElement; opener: Opener }[] = [];
 
-function mountModalPortal(seq: number, el: HTMLDivElement) {
+function mountModalPortal(seq: number, el: HTMLDivElement, opener: Opener) {
   const existing = modalPortals.findIndex((entry) => entry.el === el);
   if (existing >= 0) {
     if (el.isConnected) return;
@@ -707,10 +817,41 @@ function mountModalPortal(seq: number, el: HTMLDivElement) {
   }
   const insertAt = modalPortals.findIndex((entry) => entry.seq > seq);
   const above = insertAt < 0 ? null : modalPortals[insertAt].el;
-  modalPortals.splice(insertAt < 0 ? modalPortals.length : insertAt, 0, { seq, el });
+  modalPortals.splice(insertAt < 0 ? modalPortals.length : insertAt, 0, { seq, el, opener });
   // Development mode runs the layout effect again on a container still in its place: moving it would
   // take the focus from the control autoFocus gave it to.
   if (!el.isConnected) document.body.insertBefore(el, above);
+}
+
+/**
+ * A tab stop before and after a modal's content, so that Tab past either end goes to the other one and not into the
+ * page behind it. In between the browser moves the focus: it knows stops of its own, such as a scrolling message.
+ */
+function FocusGuard({ end, modal }: { end: "start" | "end"; modal: RefObject<HTMLElement | null> }) {
+  return (
+    <div
+      tabIndex={0}
+      aria-hidden
+      className={o.focusGuard}
+      onFocus={(e) => {
+        const node = modal.current;
+        const stops = [
+          ...(node?.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary, [tabindex]") ??
+            []),
+        ].filter(
+          (el) =>
+            el.tabIndex >= 0 &&
+            !el.matches(":disabled") &&
+            (el.checkVisibility?.({ visibilityProperty: true }) ?? true),
+        );
+        const backwards = end === "start" && node?.contains(e.relatedTarget);
+        const stop = stops.at(backwards ? -1 : 0);
+        // While a running task disables every control, the modal itself holds the focus.
+        if (!stop) node?.setAttribute("tabindex", "-1");
+        (stop ?? node)?.focus();
+      }}
+    />
+  );
 }
 
 export function Modal({
@@ -731,22 +872,34 @@ export function Modal({
   const seqRef = useRef<number | null>(null);
   seqRef.current ??= ++modalSeq;
   const [portalEl] = useState(() => document.createElement("div"));
-  // Connect before commit so React's autoFocus on portal children targets a connected element.
-  mountModalPortal(seqRef.current, portalEl);
-  const locked = useOverlaysLocked() && !whileLocked;
   // Captured while rendering: before the effect runs, React has already focused a control with
   // autoFocus inside the dialog.
-  const [opener] = useState(() => focusOwner(document.activeElement) as HTMLElement | null);
+  const [opener] = useState<Opener>(() => {
+    const el = focusOwner(document.activeElement) as HTMLElement | null;
+    return { el, modal: modalPortals.find((modal) => modal.el.contains(el))?.el };
+  });
+  // Connect before commit so React's autoFocus on portal children targets a connected element.
+  mountModalPortal(seqRef.current, portalEl, opener);
+  const locked = useOverlaysLocked() && !whileLocked;
   // Callers often pass a new function on every render. Reading it through a ref keeps the effect
   // from running again and pulling focus back to the first control.
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useExitAnimation(ref, !locked);
+  // The control autoFocus chose. The lock screen, which can appear with the modal, takes the focus for
+  // its password field before the effect below runs.
+  const chosen = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    mountModalPortal(seqRef.current!, portalEl);
+    const focused = document.activeElement;
+    if (ref.current?.contains(focused)) chosen.current = focused as HTMLElement;
+  }, [locked]);
+  useLayoutEffect(() => {
+    mountModalPortal(seqRef.current!, portalEl, opener);
     return () => {
       const idx = modalPortals.findIndex((entry) => entry.el === portalEl);
       if (idx >= 0) modalPortals.splice(idx, 1);
+      // A dialog opened from this one gives the focus back to what opened this one.
+      for (const { opener: next } of modalPortals) if (next.modal === portalEl) Object.assign(next, opener);
       // Defer removal by a microtask so useExitAnimation can clone into a connected parent first.
       queueMicrotask(() => {
         if (modalPortals.some((entry) => entry.el === portalEl)) return;
@@ -763,7 +916,7 @@ export function Modal({
         observer.observe(portalEl, { childList: true });
       });
     };
-  }, [portalEl]);
+  }, [portalEl, opener]);
   useEffect(() => {
     if (locked) return;
     const seq = seqRef.current!;
@@ -778,7 +931,7 @@ export function Modal({
           .map((sel) => `${sel}:not([tabindex="-1"])`)
           .join(", "),
       );
-      first?.focus();
+      (chosen.current?.isConnected ? chosen.current : first)?.focus();
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -791,22 +944,28 @@ export function Modal({
       const idx = modalStack.indexOf(seq);
       if (idx >= 0) modalStack.splice(idx, 1);
       window.removeEventListener("keydown", onKey);
+      // A dialog that opened over this one and stays keeps the focus.
+      if (modalPortals.some((above) => above.seq > seq && above.el.contains(document.activeElement))) return;
       // Development mode also runs this while the dialog stays open, to run the effect twice.
-      if (!node?.isConnected && (whileLocked || !useLockStore.getState().locked)) opener?.focus?.();
+      if (!node?.isConnected && (whileLocked || !useLockStore.getState().locked)) opener.el?.focus?.();
     };
   }, [opener, locked, whileLocked]);
   // Kept mounted, so the dialog comes back as it was after unlocking with the same stacking order.
   return createPortal(
     locked ? null : (
-      <div
-        ref={ref}
-        className={cx(o.backdrop, center && o.backdropCenter)}
-        onMouseDown={(e) => {
-          if (closeOnBackdrop && e.target === e.currentTarget) onClose?.();
-        }}
-      >
-        {children}
-      </div>
+      <>
+        <FocusGuard end="start" modal={ref} />
+        <div
+          ref={ref}
+          className={cx(o.backdrop, center && o.backdropCenter)}
+          onMouseDown={(e) => {
+            if (closeOnBackdrop && e.target === e.currentTarget) onClose?.();
+          }}
+        >
+          {children}
+        </div>
+        <FocusGuard end="end" modal={ref} />
+      </>
     ),
     portalEl,
   );
@@ -956,6 +1115,7 @@ export function Dialog({
   onClose,
   children,
   width,
+  closeOnBackdrop,
   whileLocked,
 }: {
   title: string;
@@ -966,15 +1126,23 @@ export function Dialog({
   onClose?: () => void;
   children?: ReactNode;
   width?: number;
+  closeOnBackdrop?: boolean;
   /** Also shows over the lock screen: only for a dialog that shows nothing the lock protects. */
   whileLocked?: boolean;
 }) {
+  const titleId = useId();
   return (
-    <Modal onClose={onClose} center whileLocked={whileLocked}>
-      <div role="alertdialog" aria-modal className={o.dialog} style={width ? { width } : undefined}>
+    <Modal onClose={onClose} center closeOnBackdrop={closeOnBackdrop} whileLocked={whileLocked}>
+      <div
+        role="alertdialog"
+        aria-modal
+        aria-labelledby={titleId}
+        className={o.dialog}
+        style={width ? { width } : undefined}
+      >
         <div className={o.dialogHead}>
           {icon && <Icon name={icon} size={20} color={iconColor ?? "var(--accent)"} />}
-          <div className={cx(o.dialogTitle, o.dialogText)}>
+          <div id={titleId} className={cx(o.dialogTitle, o.dialogText)}>
             <WordBreaks>{title}</WordBreaks>
           </div>
         </div>
@@ -989,6 +1157,26 @@ export function Dialog({
         <div className={o.dialogActions}>{actions}</div>
       </div>
     </Modal>
+  );
+}
+
+/** The names a dialog is about, such as files or conversations, below its text. */
+export function DialogList({
+  items,
+  plain,
+}: {
+  items: { id: string; name: string; tooltip?: string }[];
+  /** Without a box of its own, inside a `Callout`. */
+  plain?: boolean;
+}) {
+  return (
+    <ul className={cx(o.dialogList, plain && o.dialogListPlain)}>
+      {items.map(({ id, name, tooltip }) => (
+        <li key={id} className={o.dialogListItem} title={tooltip ?? name}>
+          {name}
+        </li>
+      ))}
+    </ul>
   );
 }
 

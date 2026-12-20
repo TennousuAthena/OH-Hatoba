@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -9,10 +10,10 @@ import {
   type MouseEvent,
 } from "react";
 import { Button, EmptyState, LinkButton, Menu, PageHeader, confirm, layoutStyles, toast, useMenu } from "@hatoba/ui";
-import { useVaultData } from "@/app/data";
+import { listHosts, useAllHosts, useVaultData } from "@/app/data";
 import { errorMessage } from "@/app/errors";
 import { useApp } from "@/app/store";
-import { useTabs, type TabStatus } from "@/app/tabs";
+import { tabHostId, useTabs, type TabStatus } from "@/app/tabs";
 import { HostDetail } from "@/features/dashboard/HostDetail";
 import { DASHBOARD_COLUMNS, leftOutBy, shownOnDashboard, sortForDashboard } from "@/features/dashboard/logic";
 import { useDashboardWatch, useReadoutMap } from "@/features/dashboard/readings";
@@ -31,13 +32,14 @@ import { durationLabel } from "@/features/settings/durations";
 import { usePrefs } from "@/features/settings/shared";
 import { formatRelative, useT } from "@/i18n";
 import { api } from "@/ipc/api";
-import { isTelnetHost, type AnyHostView, type GroupView, type ImportSource } from "@/ipc/types";
+import { isSshHost, type AnyHostView, type GroupView, type ImportSource } from "@/ipc/types";
 import { cx } from "@/lib/cx";
 import { writeClipboard } from "@/lib/clipboard";
 import { focusListOnPress } from "@/lib/listPointer";
 import { isMac } from "@/lib/platform";
 import { ALONE, nextSelection, type PickKeys } from "@/lib/selection";
-import { connectHost, connectTarget, connectTelnetTarget } from "@/session/connect";
+import { connectTarget, connectTelnetTarget } from "@/session/connect";
+import { canConnectHost } from "@/session/serial";
 import {
   formatTarget,
   parseQuickConnect,
@@ -90,7 +92,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
   const [prefs, savePrefs] = usePrefs();
   const hosts = useVaultData((st) => st.hosts);
   const telnetHosts = useVaultData((st) => st.telnetHosts);
-  const allHosts = useMemo<AnyHostView[]>(() => [...hosts, ...telnetHosts], [hosts, telnetHosts]);
+  const allHosts = useAllHosts();
   const groups = useVaultData((st) => st.groups);
   const tagList = useVaultData((st) => st.tags);
   const tabs = useTabs((st) => st.tabs);
@@ -209,7 +211,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
   const tabStatus = useMemo(() => {
     const m = new Map<string, TabStatus>();
     for (const tab of tabs) {
-      const id = tab.hostId ?? tab.telnet?.hostId;
+      const id = tabHostId(tab);
       if (id) m.set(id, tab.status);
     }
     return m;
@@ -218,7 +220,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
   // The listed hosts are read while resource usage shows; the search does not change which.
   const interval = prefs.dashboard_interval_secs;
   const watched = useMemo(
-    () => filtered.filter((h) => !isTelnetHost(h) && shownOnDashboard(h, groupMap)).map((h) => h.id),
+    () => filtered.filter((h) => isSshHost(h) && shownOnDashboard(h, groupMap)).map((h) => h.id),
     [filtered, groupMap],
   );
   useDashboardWatch(watched, interval, stats);
@@ -356,12 +358,11 @@ export function HostsPage({ group: requested }: { group: string | null }) {
       }
       anchor.current = id;
       select([id]);
-      const { hosts: sshList, telnetHosts: telnetList } = useVaultData.getState();
-      const target = telnetList.find((h) => h.id === id) ?? sshList.find((h) => h.id === id);
+      const target = listHosts().find((h) => h.id === id);
       if (target) void hostApi(target).connect();
-      else void connectHost(id);
+      else toast(t("terminal.hostMissing"), "error");
     },
-    [select],
+    [select, t],
   );
 
   /**
@@ -369,7 +370,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
    * host key and sign-in questions asked while connecting wait in line on their own.
    */
   const connectAll = async (list: AnyHostView[]) => {
-    for (const host of list) await hostApi(host).connect();
+    for (const host of list) if (canConnectHost(host)) await hostApi(host).connect();
   };
 
   const onContext = useCallback(
@@ -392,7 +393,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
   // again only the hosts whose text changed.
   const agoOf = (h: AnyHostView) => (h.last_connected_at ? formatRelative(t.locale, h.last_connected_at, now) : null);
   const readAtOf = (h: AnyHostView, leftOut: "host" | "group" | null) =>
-    leftOut || isTelnetHost(h) ? null : staleReadAt(t, readouts[h.id], now, interval);
+    leftOut || !isSshHost(h) ? null : staleReadAt(t, readouts[h.id], now, interval);
   const cardList = (h: AnyHostView): ListState => {
     const status = tabStatus.get(h.id);
     const failed = status === "failed";
@@ -515,8 +516,10 @@ export function HostsPage({ group: requested }: { group: string | null }) {
   };
 
   const copyAddress = async (host: AnyHostView) => {
+    const address = hostApi(host).addressText?.();
+    if (!address) return;
     try {
-      await writeClipboard(hostApi(host).addressText());
+      await writeClipboard(address);
       toast(t("hosts.copied"), "success");
     } catch {
       toast(t("clipboard.unavailable"), "error");
@@ -526,7 +529,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
   // The backend copies the saved password and clears the clipboard after this device's delay.
   const copyPassword = async (host: AnyHostView) => {
     try {
-      await hostApi(host).copyPassword();
+      await hostApi(host).copyPassword?.();
       const secs = useApp.getState().prefs.clipboard_clear_secs;
       toast(
         secs ? t("hosts.passwordCopied", { time: durationLabel(t, secs) }) : t("hosts.passwordCopiedKept"),
@@ -577,8 +580,9 @@ export function HostsPage({ group: requested }: { group: string | null }) {
 
   const newControls = <NewHostSplitButton onNewHost={newHost} onNewGroup={() => setEditingGroup("new")} />;
   const importControls = <ImportHostsButton onImport={setImporting} />;
+  // The key keeps an open dialog as it is when the first hosts replace the empty page.
   const dialogs = (
-    <>
+    <Fragment key="dialogs">
       {importing && <ImportDialog source={importing} onClose={() => setImporting(null)} />}
       {editingGroup && (
         <GroupDialog
@@ -602,7 +606,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
           })}
         />
       )}
-    </>
+    </Fragment>
   );
 
   const searchField = (
@@ -765,7 +769,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
             {quickList}
             {visible.map((h) => {
               if (stats) {
-                const leftOut = isTelnetHost(h) ? null : leftOutBy(h, groupMap);
+                const leftOut = isSshHost(h) ? leftOutBy(h, groupMap) : null;
                 return (
                   <StatsRow
                     key={h.id}
@@ -784,14 +788,14 @@ export function HostsPage({ group: requested }: { group: string | null }) {
                   key={h.id}
                   host={h}
                   selected={selectedSet.has(h.id)}
-                  jumpName={!isTelnetHost(h) && h.jump_host_id ? (hostById.get(h.jump_host_id)?.name ?? null) : null}
+                  jumpName={isSshHost(h) && h.jump_host_id ? (hostById.get(h.jump_host_id)?.name ?? null) : null}
                   status={tabStatus.get(h.id)}
                   online={probe[h.id]}
                   ago={agoOf(h)}
                   connectLabel={t("hosts.connect")}
                   failedLabel={t("hosts.failed")}
                   viaTitle={
-                    !isTelnetHost(h) && h.jump_host_id
+                    isSshHost(h) && h.jump_host_id
                       ? t("hosts.viaTitle", { name: hostById.get(h.jump_host_id)?.name ?? "" })
                       : ""
                   }
@@ -807,7 +811,7 @@ export function HostsPage({ group: requested }: { group: string | null }) {
             {(hasQuick || notice) && <div className={s.rows}>{quickList}</div>}
             <div ref={cardsRef} className={s.cards}>
               {visible.map((h) => {
-                const leftOut = stats && !isTelnetHost(h) ? leftOutBy(h, groupMap) : null;
+                const leftOut = stats && isSshHost(h) ? leftOutBy(h, groupMap) : null;
                 return (
                   <HostCard
                     key={h.id}

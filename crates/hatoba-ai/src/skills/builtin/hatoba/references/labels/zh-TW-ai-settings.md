@@ -135,6 +135,8 @@ The labels that these files name in English, as the interface shows them in Trad
 | Auto | 自動核准 |
 | Bypass | 繞過核准 |
 | Turn On Bypass | 開啟繞過模式 |
+| Suggest next message | 預測下一則訊息 |
+| Experimental | 實驗性 |
 | Saved Approvals | 已儲存的核准 |
 | Remove | 移除 |
 
@@ -214,7 +216,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | The search failed. | 搜尋失敗。 |
 | Stop | 停止 |
 | Retry | 重試 |
-| Compact | 壓縮 |
+| Compact Conversation | 壓縮對話 |
 | Auth Header | 驗證標頭 |
 | Replace | 取代 |
 | Fetch Models | 取得模型清單 |

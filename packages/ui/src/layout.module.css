@@ -10,8 +10,10 @@
   container-type: inline-size;
 }
 
+/* As tall as a button, so a page whose header has none, such as an empty list, keeps the header's height. */
 .pageTitle {
   font-size: var(--text-title);
+  line-height: var(--control-height);
   font-weight: 600;
   letter-spacing: -0.012em;
   white-space: nowrap;
@@ -167,7 +169,7 @@
 }
 
 /* A wrapped segmented control (controls.module.css) fills each of its rows. */
-.formRow > [role="radiogroup"] > [role="radio"] {
+.formRow > div > [role="radiogroup"] > [role="radio"] {
   flex-grow: 1;
 }
 
@@ -199,6 +201,10 @@
   .formLabel:empty {
     display: none;
   }
+}
+
+.formFieldOnly {
+  display: contents;
 }
 
 .formError {
@@ -351,6 +357,7 @@
 .tagChip {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   gap: var(--space-6);
   height: 20px;
   padding: 0 5px 0 7px;
@@ -393,6 +400,11 @@
   background: var(--group);
   box-shadow: inset 0 0 0 0.5px var(--line);
   line-height: 1.5;
+}
+
+.calloutText {
+  flex: 1;
+  min-width: 0;
 }
 
 .calloutTitle {

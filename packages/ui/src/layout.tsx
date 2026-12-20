@@ -145,16 +145,15 @@ export function FormRow({
       <label className={l.formLabel} htmlFor={htmlFor}>
         {label}
       </label>
-      {error ? (
-        <div>
-          {children}
+      {/* One wrapper with and without an error: another element would mount the field again, which takes its focus. */}
+      <div className={cx(!error && l.formFieldOnly)}>
+        {children}
+        {error && (
           <div className={l.formError} role="alert">
             {error}
           </div>
-        </div>
-      ) : (
-        children
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -314,11 +313,12 @@ export function EmptyState({
   );
 }
 
-export function Tag({ name }: { name: string }) {
+/** Keeps its full width unless `className` lets it shrink; then a long name is cut off. */
+export function Tag({ name, className }: { name: string; className?: string }) {
   return (
-    <span className={controlStyles.tag}>
+    <span className={cx(controlStyles.tag, className)}>
       <span className={controlStyles.tagDot} style={{ background: tagColor(name) }} />
-      {name}
+      <span className={controlStyles.tagName}>{name}</span>
     </span>
   );
 }
@@ -327,7 +327,7 @@ export function TagChip({ name, removeLabel, onRemove }: { name: string; removeL
   return (
     <span className={l.tagChip}>
       <span className={controlStyles.tagDot} style={{ background: tagColor(name) }} />
-      {name}
+      <span className={controlStyles.tagName}>{name}</span>
       <Tooltip label={removeLabel}>
         <button type="button" onClick={onRemove}>
           <Icon name="x" />
@@ -412,7 +412,7 @@ export function Callout({
   return (
     <div className={l.callout}>
       <Icon name={icon} size={16} color={iconColor ?? "var(--fg2)"} style={{ marginTop: 1 }} />
-      <div>
+      <div className={l.calloutText}>
         {title && <div className={l.calloutTitle}>{title}</div>}
         {children && <div className={l.calloutBody}>{children}</div>}
       </div>
@@ -420,10 +420,10 @@ export function Callout({
   );
 }
 
-export function StatusTile({ icon, color }: { icon: string; color: string }) {
+export function StatusTile({ icon, color, spin }: { icon: string; color: string; spin?: boolean }) {
   return (
     <div className={l.tile} style={{ background: `color-mix(in srgb, ${color} 14%, transparent)`, color }}>
-      <Icon name={icon} />
+      <Icon name={icon} spin={spin} />
     </div>
   );
 }

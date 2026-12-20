@@ -101,6 +101,7 @@
 /* New Host and its chevron, joined. */
 .split {
   display: inline-flex;
+  isolation: isolate;
 }
 
 .split > :first-child {
@@ -108,11 +109,18 @@
   border-bottom-right-radius: 0;
 }
 
+/* Without this, the chevron covers the right edge of New Host's focus outline. */
+.split > :focus-visible {
+  z-index: 1;
+}
+
 .splitCaret {
   padding: 0 7px;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  box-shadow: inset 1px 0 0 color-mix(in srgb, #fff 28%, transparent);
+  box-shadow:
+    var(--shadow-btn),
+    inset 1px 0 0 var(--line2);
 }
 
 .toolbar {
@@ -142,7 +150,8 @@
   font-size: var(--text-sm);
 }
 
-.toggle:hover {
+.toggle:hover,
+.toggle[aria-expanded="true"] {
   background: var(--fill2);
 }
 
@@ -151,10 +160,14 @@
   color: var(--fg2);
 }
 
-.toggleOn,
-.toggleOn:hover {
+.toggleOn {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
+}
+
+.toggleOn:hover,
+.toggleOn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .toggleOn i {

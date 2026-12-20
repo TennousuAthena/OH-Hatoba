@@ -20,6 +20,26 @@ The labels that these files name in English, as the interface shows them in Simp
 | Restart | 重新启动 |
 | Local Terminal Shell | 本地终端的 shell |
 
+### Serial hosts
+
+| en | zh-CN |
+|---|---|
+| Serial | 串口 |
+| Protocol | 协议 |
+| Serial Port | 串口 |
+| Choose Port | 选择串口 |
+| Serial Settings | 串口参数 |
+| Baud Rate | 波特率 |
+| Common Rates | 常用波特率 |
+| Data Bits | 数据位 |
+| Parity | 校验位 |
+| None | 无 |
+| Stop Bits | 停止位 |
+| Flow Control | 流控 |
+| Send Break | 发送 Break |
+| More Actions | 更多操作 |
+| Reconnect | 重新连接 |
+
 ### The status bar
 
 | en | zh-CN |
@@ -30,6 +50,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Disconnected | 已断开 |
 | via | 经由 |
 | Show Resource Usage | 显示资源占用 |
+| Snippets and History | 代码片段与历史命令 |
 | Find in Terminal | 在终端中查找 |
 | Port Forwarding | 端口转发 |
 | SFTP | SFTP |
@@ -60,6 +81,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Paste | 粘贴 |
 | Select All | 全选 |
 | Find | 查找 |
+| Export Text | 导出文本 |
 | Ask AI | 询问 AI |
 | Clear Scrollback | 清除回滚缓冲 |
 | Edit Host | 编辑主机 |
@@ -80,17 +102,6 @@ The labels that these files name in English, as the interface shows them in Simp
 | Right-Click in Terminal | 终端中的右键 |
 | Copy if selected, otherwise paste | 有选中则复制，否则粘贴 |
 | Show context menu | 弹出菜单 |
-
-### Command suggestions
-
-| en | zh-CN |
-|---|---|
-| Command suggestions | 命令建议 |
-| Search commands | 搜索命令 |
-| No matching commands | 没有匹配的命令 |
-| Terminal | 终端 |
-| Suggest commands | 输入时提示命令 |
-| Clear Command History | 清除命令历史 |
 
 ### Terminal settings
 
@@ -130,6 +141,48 @@ The labels that these files name in English, as the interface shows them in Simp
 | Choose a Program | 选择程序 |
 | General | 通用 |
 | Appearance | 外观 |
+
+## `references/snippets.md`
+
+### The Snippets page
+
+| en | zh-CN |
+|---|---|
+| Snippets | 代码片段 |
+| No snippets yet | 还没有代码片段 |
+| New Snippet | 新建代码片段 |
+| Name | 名称 |
+| Command | 命令 |
+| Tags | 标签 |
+| Search snippets | 搜索代码片段 |
+| Edit Snippet | 编辑代码片段 |
+| Copy Command | 复制命令 |
+| Edit | 编辑 |
+| Delete | 删除 |
+| Add | 添加 |
+| Save | 保存 |
+
+### Pick one in a terminal
+
+| en | zh-CN |
+|---|---|
+| Snippets and History | 代码片段与历史命令 |
+| Snippets | 代码片段 |
+| History | 历史命令 |
+| Search commands | 搜索命令 |
+| No matching commands | 没有匹配的命令 |
+| Terminal | 终端 |
+| Confirm before pasting multiple lines | 粘贴多行文本前确认 |
+| Save as Snippet | 存为代码片段 |
+| New Snippet | 新建代码片段 |
+
+### Command suggestions
+
+| en | zh-CN |
+|---|---|
+| Terminal | 终端 |
+| Suggest commands | 输入时提示命令 |
+| Clear Command History | 清除命令历史 |
 
 ## `references/sftp.md`
 
@@ -205,9 +258,9 @@ The labels that these files name in English, as the interface shows them in Simp
 | Upload the changes to “{name}”? | 上传对“{name}”的修改？ |
 | Upload | 上传 |
 | Discard Changes | 放弃修改 |
-| Their last saves haven’t uploaded to {host} yet. | 最近一次保存还没有上传到 {host}。 |
-| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. | 最近一次保存还没有上传到 {host}，而这个会话已断开连接。重新连接后才能上传。 |
-| Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. | 最近一次保存还没有上传。Hatoba 锁定期间不会上传。 |
+| Their last saves haven’t uploaded to {host} yet. Discarding also deletes the temporary local copies, so the changes are lost. | 最近一次保存还没有上传到 {host}。放弃修改后，本地的临时副本也会删除，这些修改会丢失。 |
+| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. Discarding also deletes the temporary local copies, so the changes are lost. | 最近一次保存还没有上传到 {host}，而这个会话已断开连接，重新连接后才能上传。放弃修改后，本地的临时副本也会删除，这些修改会丢失。 |
+| Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. Discarded changes aren’t kept on this computer either. | 最近一次保存还没有上传。Hatoba 锁定期间不会上传。放弃修改后，本地也不会保留。 |
 | Couldn’t open “{name}” in an editor. You can choose one in Settings → Terminal. | 无法在编辑器中打开“{name}”。可以在设置 → 终端中选择编辑器。 |
 | {n} files didn’t upload. | {n} 个文件没有上传。 |
 

@@ -1,9 +1,9 @@
 import { ENV_MAX_VARS, envRows, envTooLarge, validateEnvRows } from "@/lib/envVars";
 import type { Platform } from "@/lib/platform";
 import { appError, type HatobaApi } from "../api";
-import type { AppError, GroupView, HostView } from "../types";
+import type { AppError, GroupView, HostView, ImportProblem } from "../types";
 import * as D from "./data";
-import { checkHostInput, delay, fail, type MockDeps } from "./shared";
+import { allHosts, checkHostInput, delay, editHosts, fail, type MockDeps } from "./shared";
 
 /** As `PLACE_STEP` in Rust. */
 const PLACE_STEP = 1 << 16;
@@ -40,8 +40,7 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
 
   function arrangeHosts(order: string[]) {
     const place = new Map(order.map((hid, i) => [hid, (i + 1) * PLACE_STEP]));
-    state.hosts = state.hosts.map((h) => (place.has(h.id) ? { ...h, sort: place.get(h.id)! } : h));
-    state.telnetHosts = state.telnetHosts.map((h) => (place.has(h.id) ? { ...h, sort: place.get(h.id)! } : h));
+    editHosts(state, (h) => (place.has(h.id) ? { ...h, sort: place.get(h.id)! } : h));
   }
 
   function deleteHost(hid: string) {
@@ -56,8 +55,7 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
     let changed = false;
     let failed: AppError | null = null;
     for (const hid of ids) {
-      if (state.hosts.some((h) => h.id === hid) || state.telnetHosts.some((h) => h.id === hid))
-        changed = write(hid) || changed;
+      if (allHosts(state).some((h) => h.id === hid)) changed = write(hid) || changed;
       else failed ??= appError("not_found", "host not found");
     }
     if (changed) touch();
@@ -65,7 +63,7 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
   }
 
   function placeNewHost(after?: string): number {
-    const all = [...state.hosts, ...state.telnetHosts];
+    const all = allHosts(state);
     if (after && all.find((h) => h.id === after)?.sort === 0) return 0;
     const placed = all.filter((h) => h.sort > 0).sort((a, b) => a.sort - b.sort);
     if (placed.length === 0) return 0;
@@ -153,17 +151,14 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
     },
     hosts_arrange: async (order) => {
       needUnlocked();
-      arrangeHosts(
-        order.filter((hid) => state.hosts.some((h) => h.id === hid) || state.telnetHosts.some((h) => h.id === hid)),
-      );
+      arrangeHosts(order.filter((hid) => allHosts(state).some((h) => h.id === hid)));
       touch();
     },
     hosts_set_favorite: async (ids, favorite) => {
       needUnlocked();
       eachHost(ids, (hid) => {
-        const changed = [...state.hosts, ...state.telnetHosts].some((h) => h.id === hid && h.favorite !== favorite);
-        state.hosts = state.hosts.map((h) => (h.id === hid ? { ...h, favorite } : h));
-        state.telnetHosts = state.telnetHosts.map((h) => (h.id === hid ? { ...h, favorite } : h));
+        const changed = allHosts(state).some((h) => h.id === hid && h.favorite !== favorite);
+        editHosts(state, (h) => (h.id === hid ? { ...h, favorite } : h));
         return changed;
       });
     },
@@ -171,7 +166,8 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
       needUnlocked();
       eachHost(ids, (hid) => {
         if (state.hosts.some((h) => h.id === hid)) deleteHost(hid);
-        else state.telnetHosts = state.telnetHosts.filter((h) => h.id !== hid);
+        state.telnetHosts = state.telnetHosts.filter((h) => h.id !== hid);
+        state.serialHosts = state.serialHosts.filter((h) => h.id !== hid);
         return true;
       });
     },
@@ -202,15 +198,12 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
     },
     group_delete: async (gid) => {
       state.groups = state.groups.filter((g) => g.id !== gid);
-      state.hosts = state.hosts.map((h) => (h.group_id === gid ? { ...h, group_id: null } : h));
-      state.telnetHosts = state.telnetHosts.map((h) => (h.group_id === gid ? { ...h, group_id: null } : h));
+      editHosts(state, (h) => (h.group_id === gid ? { ...h, group_id: null } : h));
       touch();
     },
     tags_list: async () => {
       const counts = new Map<string, number>();
-      [...state.hosts, ...state.telnetHosts].forEach((h) =>
-        h.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)),
-      );
+      allHosts(state).forEach((h) => h.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
       return [...counts.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([name, count]) => ({ name, count }));
@@ -267,10 +260,18 @@ export function createHostsMock(ctx: HostsMockDeps): HostsApi & { placeNewHost(a
         });
       }
       touch();
-      const warnings = chosen.flatMap((c) =>
-        c.skipped_proxy ? [`${c.name}: ${c.skipped_proxy} was not imported; set a proxy or jump host for it`] : [],
-      );
-      return { hosts_created: chosen.length, keys_imported: keyFiles.length, warnings };
+      const warnings = chosen
+        .map((c) => {
+          const problems: ImportProblem[] = [];
+          if (c.identity_file === D.LOCKED_KEY_FILE && keyFiles.includes(c.identity_file))
+            problems.push({ kind: "key_passphrase", path: c.identity_file });
+          if (c.kept_key !== null) problems.push({ kind: "key_kept", key: c.kept_key });
+          if (c.skipped_proxy) problems.push({ kind: "proxy_skipped", proxy: c.skipped_proxy });
+          return { id: c.id, problems };
+        })
+        .filter((w) => w.problems.length > 0);
+      const keys = keyFiles.filter((f) => f !== D.LOCKED_KEY_FILE);
+      return { hosts_created: chosen.length, keys_imported: keys.length, warnings };
     },
   };
 }

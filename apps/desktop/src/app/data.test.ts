@@ -11,20 +11,24 @@ vi.mock("@/ipc/api", async (importActual) => ({
       new Promise<HostView[]>((resolve) => backend.pending.push(resolve)).then((hosts) => ({
         hosts,
         telnet_hosts: [],
+        serial_hosts: [],
         groups: [],
         tags: [],
         keys: [],
         proxies: [],
+        snippets: [],
       })),
     groups_list: async () => [],
     tags_list: async () => [],
     keys_list: async () => [],
     proxies_list: async () => [],
     telnet_hosts_list: async () => [],
+    serial_hosts_list: async () => [],
   },
 }));
 
 const { useVaultData } = await import("./data");
+const { useApp } = await import("./store");
 
 const host = (id: string) => ({ id }) as HostView;
 
@@ -91,6 +95,18 @@ describe("reload", () => {
     await settle([host("after-unlock")]);
     await read;
     expect(useVaultData.getState().hosts.map((h) => h.id)).toEqual(["after-unlock"]);
+  });
+
+  it("forgets the snippets when the vault locks, also those of a read under way, and keeps the hosts", async () => {
+    useApp.setState({ phase: "unlocked" });
+    const snippet = { id: "s", name: "Disk", command: "df -h", tags: [] };
+    useVaultData.setState({ hosts: [host("a")], snippets: [snippet] });
+    const late = useVaultData.getState().reload();
+    useApp.setState({ phase: "locked" });
+    expect(useVaultData.getState().snippets).toEqual([]);
+    await settle([host("late")]);
+    await late;
+    expect(useVaultData.getState().hosts.map((h) => h.id)).toEqual(["a"]);
   });
 
   it("keeps the objects and the list of items that did not change", async () => {

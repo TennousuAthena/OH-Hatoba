@@ -4,7 +4,7 @@ import { useApp, type Page } from "./store";
 import { useTabs } from "./tabs";
 
 /** The pages Back and Forward go between. An editor isn't one: it belongs to the view it opened from. */
-export type HistoryPage = Extract<Page, { kind: "hosts" | "forwards" | "keys" | "sync" }>;
+export type HistoryPage = Extract<Page, { kind: "hosts" | "forwards" | "keys" | "snippets" | "sync" }>;
 
 export type Entry = { kind: "page"; page: HistoryPage } | { kind: "session"; id: string };
 
@@ -17,7 +17,7 @@ const LIMIT = 50;
 
 export function entryOf(page: Page, active: string): Entry | null {
   if (active !== "home") return { kind: "session", id: active };
-  if (page.kind === "host-edit" || page.kind === "telnet-edit") return null;
+  if (page.kind === "host-edit" || page.kind === "telnet-edit" || page.kind === "serial-edit") return null;
   return { kind: "page", page };
 }
 

@@ -17,6 +17,41 @@ class Port {
 afterEach(() => vi.useRealTimers());
 
 describe("HarmonyOS transport", () => {
+  it("exports long terminal logs in order without splitting emoji or exceeding the JSON limit", async () => {
+    const port = new Port();
+    const bridge = new HostBridge(port as unknown as MessagePort);
+    const api = await createHarmonyApi(bridge);
+    const text = "x".repeat(128 * 1024 - 1) + "🌊中文\n" + "\u0001".repeat(190_000) + "末尾";
+    const path = "grant://test/session.log";
+    const save = api.save_text_file(path, text);
+    let received = "";
+    for (let i = 0; i < 4; i++) {
+      expect(port.messages).toHaveLength(i + 1);
+      const message = port.messages[i];
+      expect(JSON.stringify(message).length).toBeLessThan(1024 * 1024);
+      expect(message).toMatchObject({ command: "save_text_file", args: { path, offset: new TextEncoder().encode(received).length } });
+      const part = message.args as { contents: string; last: boolean };
+      expect(new TextDecoder().decode(new TextEncoder().encode(part.contents))).toBe(part.contents);
+      received += part.contents;
+      port.reply(null);
+      await Promise.resolve();
+      if (part.last) break;
+    }
+    await expect(save).resolves.toBeNull();
+    expect(received).toBe(text);
+    bridge.close();
+  });
+
+  it("stops sending text as soon as the native export fails", async () => {
+    const port = new Port();
+    const bridge = new HostBridge(port as unknown as MessagePort);
+    const pending = bridge.invoke("save_text_file", { path: "grant://test/a.log", contents: "x".repeat(2_000_000) });
+    port.receive({ v: 1, type: "reply", id: 1, ok: false, error: { code: "internal", detail: "Disk full" } });
+    await expect(pending).rejects.toMatchObject({ detail: "Disk full" });
+    expect(port.messages).toHaveLength(1);
+    bridge.close();
+  });
+
   it("uses upstream's parameter mapping and passes real results and failures", async () => {
     const port = new Port();
     const bridge = new HostBridge(port as unknown as MessagePort);

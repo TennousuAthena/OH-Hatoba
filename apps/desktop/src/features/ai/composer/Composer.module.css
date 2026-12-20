@@ -8,9 +8,7 @@
   margin-bottom: 6px;
   border-radius: var(--radius-lg);
   background: var(--field);
-  box-shadow:
-    0 0 0 0.5px var(--fieldline),
-    0 1px 2px rgba(0, 0, 0, 0.03);
+  box-shadow: var(--shadow-field);
 }
 
 .queuedHead {
@@ -77,9 +75,7 @@
   flex-direction: column;
   border-radius: var(--radius-lg);
   background: var(--field);
-  box-shadow:
-    0 0 0 0.5px var(--fieldline),
-    0 1px 2px rgba(0, 0, 0, 0.03);
+  box-shadow: var(--shadow-field);
 }
 
 .box:focus-within {
@@ -261,12 +257,6 @@
   stroke: var(--red);
 }
 
-.compact {
-  flex: none;
-  font-size: var(--text-xs);
-  color: var(--orange);
-}
-
 .send {
   width: 26px;
   height: 26px;
@@ -277,11 +267,11 @@
   border: 0;
   border-radius: 50%;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--fg-on-accent);
 }
 
 .send:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, #000000 12%);
+  background: var(--accent-hover);
 }
 
 .send:disabled {
@@ -315,36 +305,32 @@
   font-weight: 500;
 }
 
-.mode:hover {
-  background: var(--fill);
-}
-
-/* Its menu is open. */
+.mode:hover,
 .mode[aria-expanded="true"] {
   background: var(--fill);
   color: var(--fg);
 }
 
-.modeBypass,
-.modeBypass:hover {
+.modeBypass {
   background: color-mix(in srgb, var(--orange) 15%, transparent);
   color: var(--orange);
 }
 
+.modeBypass:hover,
 .modeBypass[aria-expanded="true"] {
   background: color-mix(in srgb, var(--orange) 24%, transparent);
   color: var(--orange);
 }
 
 /* Auto, tinted apart from bypass's orange. */
-.modeAuto,
-.modeAuto:hover {
+.modeAuto {
   background: var(--accenttint);
   color: var(--accent);
 }
 
+.modeAuto:hover,
 .modeAuto[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--accenttint));
   color: var(--accent);
 }
 
@@ -364,7 +350,7 @@
 
 .side:hover:not(:disabled) {
   background: var(--fill);
-  color: var(--accent);
+  color: var(--fg);
 }
 
 .side:disabled {

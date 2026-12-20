@@ -7,6 +7,9 @@ use std::time::Instant;
 
 use crate::host::{AppHandle, Manager};
 use hatoba_core::vault::{Clock, SystemClock, Vault};
+#[cfg(feature = "desktop-host")]
+use hatoba_serial::SerialSession;
+use hatoba_telnet::TelnetSession;
 
 use crate::app_proxy::AppProxy;
 #[cfg(feature = "desktop-host")]
@@ -14,6 +17,7 @@ use crate::cli_access::CliAccess;
 use crate::connection::Connections;
 use crate::dashboard::Dashboard;
 use crate::deploy::Deployments;
+use crate::device::DeviceManager;
 use crate::error::{AppError, AppResult, ErrorCode};
 #[cfg(feature = "desktop-host")]
 use crate::local::LocalManager;
@@ -24,7 +28,6 @@ use crate::platform::secrets::KeyringStore;
 use crate::remote_edit::RemoteEdits;
 use crate::ssh::SshManager;
 use crate::sync::SyncController;
-use crate::telnet::TelnetManager;
 #[cfg(feature = "desktop-host")]
 use crate::update::Updates;
 use hatoba_assistant::ai::AiManager;
@@ -41,11 +44,9 @@ pub struct AppState {
     /// Local terminal tabs (§7.5).
     #[cfg(feature = "desktop-host")]
     pub local: LocalManager,
-    pub telnet: TelnetManager,
-    pub app_proxy: AppProxy,
+    pub telnet: DeviceManager<TelnetSession>,
     #[cfg(feature = "desktop-host")]
-    pub edits: RemoteEdits,
-    /// The dashboard's background connections and readers (HOST-14).
+    pub serial: DeviceManager<SerialSession>,
     pub dashboard: Dashboard,
     pub sync: SyncController,
     pub deploy: Deployments,
@@ -58,6 +59,12 @@ pub struct AppState {
     /// The update the last check found (spec §11).
     #[cfg(feature = "desktop-host")]
     pub updates: Updates,
+    pub app_proxy: AppProxy,
+    #[cfg(feature = "desktop-host")]
+    pub edits: RemoteEdits,
+    /// The user agreed to what quitting ends, so the exit goes through without asking again.
+    #[cfg(feature = "desktop-host")]
+    pub quit_confirmed: AtomicBool,
     pub mica: bool,
     pub lock_policy: LockPolicy,
     unlocked: Arc<AtomicBool>,
@@ -96,10 +103,9 @@ impl AppState {
             connections: Connections::default(),
             #[cfg(feature = "desktop-host")]
             local: LocalManager::default(),
-            telnet: TelnetManager::default(),
-            app_proxy: AppProxy::default(),
+            telnet: DeviceManager::default(),
             #[cfg(feature = "desktop-host")]
-            edits: RemoteEdits::default(),
+            serial: DeviceManager::default(),
             dashboard: Dashboard::default(),
             sync: SyncController::default(),
             deploy: Deployments::default(),
@@ -110,6 +116,11 @@ impl AppState {
             cli: CliAccess::default(),
             #[cfg(feature = "desktop-host")]
             updates: Updates::default(),
+            app_proxy: AppProxy::default(),
+            #[cfg(feature = "desktop-host")]
+            edits: RemoteEdits::default(),
+            #[cfg(feature = "desktop-host")]
+            quit_confirmed: AtomicBool::new(false),
             mica,
             lock_policy: LockPolicy::default(),
             unlocked,
@@ -117,6 +128,12 @@ impl AppState {
             page_epoch: AtomicU64::new(0),
             last_activity: Mutex::new(Instant::now()),
         }
+    }
+
+    pub fn close_device_tabs(&self) {
+        self.telnet.close_all();
+        #[cfg(feature = "desktop-host")]
+        self.serial.close_all();
     }
 
     /// Locks the vault mutex. Poisoning only happens after a panic while holding it; the vault's

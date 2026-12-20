@@ -14,8 +14,10 @@ import type {
   KeyView,
   ProxyView,
   QuickTarget,
+  SerialHostView,
   ServerStatsView,
   SettingsView,
+  SnippetView,
   SyncStatus,
   TelnetHostView,
 } from "../types";
@@ -190,6 +192,46 @@ export const HOSTS: HostView[] = [
     auth_kind: "password",
     has_password: true,
   }),
+];
+
+export const SERIAL_HOSTS: SerialHostView[] = [
+  {
+    id: "s-edge-rt",
+    name: "edge-router-console",
+    baud_rate: 9600,
+    data_bits: 8,
+    parity: "none",
+    stop_bits: 1,
+    flow_control: "none",
+    serial_port: "COM3",
+    group_id: "g-infra",
+    tags: ["network"],
+    favorite: false,
+    sort: 0,
+    note: "",
+    ai_notes: "",
+    updated_at: ago(5 * DAY),
+    last_connected_at: ago(5 * DAY),
+  },
+  {
+    // Synced from another device, so this one has no port for it yet.
+    id: "s-devboard",
+    name: "esp32-devboard",
+    baud_rate: 115200,
+    data_bits: 8,
+    parity: "none",
+    stop_bits: 1,
+    flow_control: "none",
+    serial_port: null,
+    group_id: null,
+    tags: [],
+    favorite: false,
+    sort: 0,
+    note: "",
+    ai_notes: "",
+    updated_at: ago(8 * DAY),
+    last_connected_at: null,
+  },
 ];
 
 export const TELNET_HOSTS: TelnetHostView[] = [
@@ -450,6 +492,27 @@ export const KNOWN_HOSTS_FILE: KnownHostRecord[] = [
 
 /** Hashed names that match no saved host, and other entries, that the mock file leaves out. */
 export const KNOWN_HOSTS_FILE_LEFT_OUT = { hashed: 3, skipped: 2 };
+
+export const SNIPPETS: SnippetView[] = [
+  {
+    id: "sn-disk",
+    name: say("Check disk usage", "查看磁盘用量", "查看磁碟用量"),
+    command: "df -h && du -sh /var/* | sort -h | tail",
+    tags: ["disk"],
+  },
+  {
+    id: "sn-nginx",
+    name: say("Reload nginx", "重新加载 nginx", "重新載入 nginx"),
+    command: "sudo nginx -t && sudo systemctl reload nginx",
+    tags: ["nginx", "web"],
+  },
+  {
+    id: "sn-deploy",
+    name: say("Deploy the API", "部署 API", "部署 API"),
+    command: "cd /srv/api\ngit pull --ff-only\ndocker compose up -d --build",
+    tags: ["docker", "deploy", "api"],
+  },
+];
 
 export const FORWARDS: ForwardView[] = [
   {
@@ -815,6 +878,9 @@ const candidate = (c: Partial<Candidate> & Pick<Candidate, "id" | "address">): C
   ...c,
 });
 
+/** The one with a passphrase, which an import skips. */
+export const LOCKED_KEY_FILE = "~/.ssh/build_ed25519";
+
 export function importCandidates(source: ImportSource): Candidate[] {
   const prod = say("Production", "生产", "生產");
   switch (source) {
@@ -846,7 +912,7 @@ export function importCandidates(source: ImportSource): Candidate[] {
           id: "build-arm",
           address: "10.0.4.31",
           username: "ci",
-          identity_file: "~/.ssh/build_ed25519",
+          identity_file: LOCKED_KEY_FILE,
           identity_file_found: true,
         }),
         candidate({

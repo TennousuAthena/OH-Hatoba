@@ -118,12 +118,33 @@ pub async fn run(cache: &Path) -> AppResult<bool> {
     let output_ok = fs::read_to_string(output)? == "Generated 中文 🌊";
     grants.release(&handle);
 
+    let log = area.join("selected-log");
+    let file = File::create(&log)?;
+    let handle = unsafe { grants.register(file.as_raw_fd(), "session.log", true) }?;
+    drop(file);
+    let path = grants.resolve(&handle, true)?;
+    let chunk = "中文🌊\n".repeat(16384);
+    for i in 0..7 {
+        let export = grants.pending_output(&path);
+        let part = serde_json::json!({"contents":chunk, "offset":i * chunk.len(), "last":i == 6});
+        grants.write_text_chunk(&path, &part).await?;
+        if i != 6 {
+            if fs::metadata(&log)?.len() != 0 {
+                return Ok(false);
+            }
+            export.handoff();
+        }
+    }
+    let log_ok =
+        grants.resolve(&handle, true).is_err() && fs::read_to_string(log)? == chunk.repeat(7);
+
     Ok(config_ok
         && denied
         && revoked
         && zip_ok
         && folder_ok
         && output_ok
+        && log_ok
         && !Path::new(&staged).exists())
 }
 

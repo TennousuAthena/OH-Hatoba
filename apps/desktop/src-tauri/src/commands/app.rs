@@ -1,8 +1,11 @@
+use std::sync::atomic::Ordering;
+
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
 use crate::dto::{
-    AppInfo, AppMenuInput, NotificationInput, TrayMenuInput, UpdateCheck, UpdateProgress, ZoomView,
+    AppInfo, AppMenuInput, NotificationInput, TrayMenuInput, UpdateCheck, UpdateProgress,
+    UpgradeNotice, ZoomView,
 };
 use crate::error::{AppError, AppResult};
 use crate::platform;
@@ -21,6 +24,7 @@ pub async fn app_info(app: AppHandle) -> AppInfo {
             local_user: platform::system::default_user(),
             device_name: platform::system::device_name(),
             package_manager: update::package_manager(&app),
+            installs_on_quit: update::installs_on_quit(&app),
             zoom: platform::window::current_zoom(),
         }
     })
@@ -34,12 +38,37 @@ pub async fn update_check(app: AppHandle, state: State<'_, AppState>) -> AppResu
     update::check(&app, &state.updates).await
 }
 
+/// Keeps the download for `update_install`, and for when the user quits, which installs it while
+/// `auto_update_install` is on. Returns at once when the update is downloaded already. Refused when
+/// a package manager installed Hatoba.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_download(app: AppHandle, progress: Channel<UpdateProgress>) -> AppResult<()> {
+    update::download_ahead(&app, &progress).await
+}
+
 /// Hatoba closes, which ends every SSH session, and the installer starts the new version. Refused
 /// when a package manager installed Hatoba.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_install(app: AppHandle, progress: Channel<UpdateProgress>) -> AppResult<()> {
     update::install(&app, &progress).await
+}
+
+/// The version this launch upgraded to, once: later calls, and later launches of the same version,
+/// get `None`. A fresh install or a downgrade gets `None` too.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_take_upgrade(app: AppHandle) -> AppResult<Option<UpgradeNotice>> {
+    update::take_upgrade(&app).await
+}
+
+/// The version that was to install after Hatoba last closed, while an older one still runs. Once
+/// per try: later calls get `None` until Hatoba tries again.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_take_failed(app: AppHandle) -> AppResult<Option<String>> {
+    update::take_failed(&app).await
 }
 
 #[tauri::command]
@@ -77,6 +106,14 @@ pub fn app_quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// The user has answered what a `QuitEvent` asks about.
+#[tauri::command]
+#[specta::specta]
+pub fn app_quit_confirmed(app: AppHandle, state: State<'_, AppState>) {
+    state.quit_confirmed.store(true, Ordering::Relaxed);
+    app.exit(0);
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn app_menu_set(app: AppHandle, menu: AppMenuInput) {
@@ -96,7 +133,7 @@ pub fn notification_show(app: AppHandle, notification: NotificationInput) {
     notification::show(&app, notification);
 }
 
-const TEXT_EXTENSIONS: [&str; 3] = ["txt", "md", "json"];
+const TEXT_EXTENSIONS: [&str; 4] = ["txt", "log", "md", "json"];
 
 #[tauri::command]
 #[specta::specta]
@@ -108,7 +145,7 @@ pub async fn save_text_file(path: String, contents: String) -> AppResult<()> {
         if !path.is_absolute() || path.is_dir() || !is_text_file(&path) {
             return Err(AppError::invalid(
                 "path",
-                "choose a .txt, .md or .json file location",
+                "choose a .txt, .log, .md or .json file location",
             ));
         }
         std::fs::write(&path, contents)?;
@@ -136,7 +173,7 @@ mod tests {
 
     #[test]
     fn saves_only_the_text_files_the_app_exports() {
-        for name in ["code.txt", "Chat.MD", "mcp-servers.json"] {
+        for name in ["code.txt", "web-01.log", "Chat.MD", "mcp-servers.json"] {
             assert!(is_text_file(Path::new(name)), "{name}");
         }
         for name in ["run.exe", "notes", "config.json.bat", ".md"] {

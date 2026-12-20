@@ -86,9 +86,11 @@ export function createVaultMock(ctx: {
       vaultState = "unlocked";
       state.hosts = [];
       state.telnetHosts = [];
+      state.serialHosts = [];
       state.groups = [];
       state.keys = [];
       state.knownHosts = [];
+      state.snippets = [];
       ctx.resetSyncOff();
       return recovery;
     },

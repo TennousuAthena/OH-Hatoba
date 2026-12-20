@@ -26,6 +26,7 @@ import type { AuthKind, HostInput, HostView, QuickTarget } from "@/ipc/types";
 import { cx } from "@/lib/cx";
 import { ENV_FOCUS_ID, EnvVarsSection } from "./EnvVarsSection";
 import {
+  BasicSection,
   GroupAndTagRows,
   HostEditorFrame,
   HostNotFound,
@@ -35,7 +36,6 @@ import {
   ProxyPicker,
   hostOption,
 } from "./HostEditorParts";
-import { ProtocolRow } from "./ProtocolRow";
 import {
   handleHostSaveError,
   hostDraft,
@@ -88,10 +88,10 @@ function initialForm(
       port: String(prefill?.port ?? 22),
       username: prefill?.username,
     }),
-    authKind: host?.auth_kind ?? "password",
-    keyId: host?.key_id ?? null,
-    jumpHostId: host?.jump_host_id ?? null,
-    env: envRows(host?.env ?? []),
+    authKind: host?.auth_kind ?? draft?.ssh?.authKind ?? "password",
+    keyId: host?.key_id ?? draft?.ssh?.keyId ?? null,
+    jumpHostId: host?.jump_host_id ?? draft?.ssh?.jumpHostId ?? null,
+    env: host ? envRows(host.env) : (draft?.ssh?.env ?? []),
   };
 }
 
@@ -239,6 +239,7 @@ export function HostEditPage({
     value: k.id,
     label: k.name,
     hint: keyTypeLabel(k),
+    monoHint: true,
   }));
   const jumpOptions: SelectOption<string | null>[] = useMemo(
     () => [{ value: null, label: t("hosts.f.none") }, ...hosts.filter((h) => h.id !== hostId).map(hostOption)],
@@ -260,43 +261,34 @@ export function HostEditPage({
     },
   ];
 
+  const toDraft = (): HostDraft => {
+    const { authKind, keyId, jumpHostId, env } = form;
+    return {
+      ...hostDraft(form, "22", authKind === "password" ? form.password : "", draft),
+      ssh: { authKind, keyId, jumpHostId, env },
+    };
+  };
+
   return (
     <HostEditorFrame editor={editor} onKeyDown={onKeyDown} onSave={() => void save()}>
-      <Section title={t("hosts.edit.sec.basic")}>
-        <Group>
-          {!hostId && (
-            <ProtocolRow
-              value="ssh"
-              onChange={(p) =>
-                p === "telnet" &&
-                navigate({
-                  kind: "telnet-edit",
-                  hostId: null,
-                  groupId: form.groupId,
-                  back,
-                  draft: hostDraft(form, "22", form.authKind === "password" ? form.password : ""),
-                })
-              }
+      <BasicSection value="ssh" hostId={hostId} groupId={form.groupId} back={back} draft={toDraft}>
+        <NameAndAddressRows idPrefix="host" form={form} errors={errors} patch={patch} />
+        <FormRow label={t("hosts.f.user")} htmlFor="host-username" error={errors.username}>
+          <div>
+            <TextField
+              id="host-username"
+              mono
+              value={form.username}
+              invalid={!!errors.username}
+              onBlur={() => setUserTouched(true)}
+              onChange={(e) => patch({ username: e.target.value }, "username")}
             />
-          )}
-          <NameAndAddressRows idPrefix="host" form={form} errors={errors} patch={patch} />
-          <FormRow label={t("hosts.f.user")} htmlFor="host-username" error={errors.username}>
-            <div>
-              <TextField
-                id="host-username"
-                mono
-                value={form.username}
-                invalid={!!errors.username}
-                onBlur={() => setUserTouched(true)}
-                onChange={(e) => patch({ username: e.target.value }, "username")}
-              />
-              {userTouched && !form.username.trim() && !errors.username && (
-                <WarningText className={s.warn}>{t("hosts.f.userWarn")}</WarningText>
-              )}
-            </div>
-          </FormRow>
-        </Group>
-      </Section>
+            {userTouched && !form.username.trim() && !errors.username && (
+              <WarningText className={s.warn}>{t("hosts.f.userWarn")}</WarningText>
+            )}
+          </div>
+        </FormRow>
+      </BasicSection>
 
       <Section title={t("hosts.edit.sec.auth")}>
         <Group>

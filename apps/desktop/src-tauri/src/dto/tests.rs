@@ -1,12 +1,14 @@
 use super::{AiPermissionMode, LocalPrefs};
 
 #[test]
-fn the_update_check_is_on_unless_turned_off() {
+fn automatic_updates_are_on_unless_turned_off() {
     let prefs = LocalPrefs::from_stored(r#"{"language":"ja","host_probe":false}"#);
-    assert!(prefs.auto_update_check);
+    assert!(prefs.auto_update_check && prefs.auto_update_install);
     assert!(!prefs.host_probe);
     let prefs = LocalPrefs::from_stored(r#"{"auto_update_check":false}"#);
     assert!(!prefs.auto_update_check);
+    let prefs = LocalPrefs::from_stored(r#"{"auto_update_install":false}"#);
+    assert!(prefs.auto_update_check && !prefs.auto_update_install);
 }
 
 #[test]
@@ -30,7 +32,7 @@ fn ai_prefs_default_to_manual_and_unknown_values_fall_back() {
     let prefs = LocalPrefs::from_stored(r#"{"language":"ja"}"#);
     assert_eq!(prefs.ai_permission_mode, AiPermissionMode::Manual);
     assert!(!prefs.ai_bypass_confirmed && !prefs.ai_panel_open);
-    assert!(prefs.ai_notifications);
+    assert!(prefs.ai_notifications && !prefs.ai_prompt_suggestions);
     assert_eq!(prefs.ai_panel_width, 380);
     assert_eq!(prefs.sidebar_width, 200);
     assert!(!prefs.sidebar_collapsed);
@@ -38,11 +40,12 @@ fn ai_prefs_default_to_manual_and_unknown_values_fall_back() {
     // The tool call limit an older version stored is ignored.
     let prefs = LocalPrefs::from_stored(
         r#"{"ai_permission_mode":"bypass","ai_bypass_confirmed":true,"ai_tool_call_limit":40,
-            "ai_panel_open":true,"ai_panel_width":520,"ai_notifications":false}"#,
+            "ai_panel_open":true,"ai_panel_width":520,"ai_notifications":false,
+            "ai_prompt_suggestions":true}"#,
     );
     assert_eq!(prefs.ai_permission_mode, AiPermissionMode::Bypass);
     assert!(prefs.ai_bypass_confirmed && prefs.ai_panel_open);
-    assert!(!prefs.ai_notifications);
+    assert!(!prefs.ai_notifications && prefs.ai_prompt_suggestions);
     assert_eq!(prefs.ai_panel_width, 520);
 
     let prefs = LocalPrefs::from_stored(r#"{"ai_permission_mode":"auto"}"#);

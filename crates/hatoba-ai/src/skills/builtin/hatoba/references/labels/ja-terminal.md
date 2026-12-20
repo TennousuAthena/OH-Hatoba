@@ -20,6 +20,26 @@ The labels that these files name in English, as the interface shows them in Japa
 | Restart | 再起動 |
 | Local Terminal Shell | ローカル ターミナルのシェル |
 
+### Serial hosts
+
+| en | ja |
+|---|---|
+| Serial | シリアル |
+| Protocol | プロトコル |
+| Serial Port | シリアルポート |
+| Choose Port | ポートを選択 |
+| Serial Settings | シリアル設定 |
+| Baud Rate | ボーレート |
+| Common Rates | よく使うボーレート |
+| Data Bits | データビット |
+| Parity | パリティ |
+| None | なし |
+| Stop Bits | ストップビット |
+| Flow Control | フロー制御 |
+| Send Break | Break を送信 |
+| More Actions | その他の操作 |
+| Reconnect | 再接続 |
+
 ### The status bar
 
 | en | ja |
@@ -30,6 +50,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Disconnected | 切断済み |
 | via | 経由: |
 | Show Resource Usage | リソース使用状況を表示 |
+| Snippets and History | スニペットと履歴 |
 | Find in Terminal | ターミナル内を検索 |
 | Port Forwarding | ポート転送 |
 | SFTP | SFTP |
@@ -60,6 +81,7 @@ The labels that these files name in English, as the interface shows them in Japa
 | Paste | 貼り付け |
 | Select All | すべて選択 |
 | Find | 検索 |
+| Export Text | テキストをエクスポート |
 | Ask AI | AI に質問 |
 | Clear Scrollback | スクロールバックを消去 |
 | Edit Host | ホストを編集 |
@@ -80,17 +102,6 @@ The labels that these files name in English, as the interface shows them in Japa
 | Right-Click in Terminal | ターミナルでの右クリック |
 | Copy if selected, otherwise paste | 選択があればコピー、なければ貼り付け |
 | Show context menu | コンテキストメニューを表示 |
-
-### Command suggestions
-
-| en | ja |
-|---|---|
-| Command suggestions | コマンドの候補 |
-| Search commands | コマンドを検索 |
-| No matching commands | 一致するコマンドはありません |
-| Terminal | ターミナル |
-| Suggest commands | 入力中にコマンドを提案 |
-| Clear Command History | コマンド履歴を消去 |
 
 ### Terminal settings
 
@@ -130,6 +141,48 @@ The labels that these files name in English, as the interface shows them in Japa
 | Choose a Program | プログラムを選択 |
 | General | 一般 |
 | Appearance | 外観 |
+
+## `references/snippets.md`
+
+### The Snippets page
+
+| en | ja |
+|---|---|
+| Snippets | スニペット |
+| No snippets yet | スニペットがまだありません |
+| New Snippet | 新規スニペット |
+| Name | 名前 |
+| Command | コマンド |
+| Tags | タグ |
+| Search snippets | スニペットを検索 |
+| Edit Snippet | スニペットを編集 |
+| Copy Command | コマンドをコピー |
+| Edit | 編集 |
+| Delete | 削除 |
+| Add | 追加 |
+| Save | 保存 |
+
+### Pick one in a terminal
+
+| en | ja |
+|---|---|
+| Snippets and History | スニペットと履歴 |
+| Snippets | スニペット |
+| History | 履歴 |
+| Search commands | コマンドを検索 |
+| No matching commands | 一致するコマンドはありません |
+| Terminal | ターミナル |
+| Confirm before pasting multiple lines | 複数行を貼り付ける前に確認 |
+| Save as Snippet | スニペットとして保存 |
+| New Snippet | 新規スニペット |
+
+### Command suggestions
+
+| en | ja |
+|---|---|
+| Terminal | ターミナル |
+| Suggest commands | 入力中にコマンドを提案 |
+| Clear Command History | コマンド履歴を消去 |
 
 ## `references/sftp.md`
 
@@ -205,9 +258,9 @@ The labels that these files name in English, as the interface shows them in Japa
 | Upload the changes to “{name}”? | 「{name}」の変更をアップロードしますか？ |
 | Upload | アップロード |
 | Discard Changes | 変更を破棄 |
-| Their last saves haven’t uploaded to {host} yet. | 最後の保存が {host} にまだアップロードされていません。 |
-| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. | 最後の保存が {host} にまだアップロードされておらず、このセッションは接続されていません。アップロードするには再接続してください。 |
-| Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. | 最後の保存はまだアップロードされていません。Hatoba のロック中は何もアップロードされません。 |
+| Their last saves haven’t uploaded to {host} yet. Discarding also deletes the temporary local copies, so the changes are lost. | 最後の保存が {host} にまだアップロードされていません。破棄すると、ローカルの一時コピーも削除され、変更は失われます。 |
+| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. Discarding also deletes the temporary local copies, so the changes are lost. | 最後の保存が {host} にまだアップロードされておらず、このセッションは接続されていません。アップロードするには再接続してください。破棄すると、ローカルの一時コピーも削除され、変更は失われます。 |
+| Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. Discarded changes aren’t kept on this computer either. | 最後の保存はまだアップロードされていません。Hatoba のロック中は何もアップロードされません。破棄した変更は、ローカルにも残りません。 |
 | Couldn’t open “{name}” in an editor. You can choose one in Settings → Terminal. | 「{name}」をエディターで開けませんでした。設定 → ターミナルでエディターを選べます。 |
 | {n} files didn’t upload. | {n} 個のファイルがアップロードされませんでした。 |
 

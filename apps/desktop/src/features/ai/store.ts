@@ -11,7 +11,7 @@ import type {
 } from "@/ipc/types";
 import type { Attachment, DiagnosticsAttachment, SelectionAttachment, SelectionState } from "@/lib/ai/attachments";
 import type { EffortPick } from "@/lib/ai/effort";
-import type { SideQuestion } from "./side";
+import { sideRunning, type SideQuestion } from "./side";
 import { approvalOf, type TurnOutcome, type TurnState } from "./turn";
 
 export const HOME_SLOT = "home";
@@ -45,6 +45,17 @@ export interface Slot {
   screen: boolean | null;
   reveal: string | null;
   side: SideQuestion | null;
+  /** Kept only in memory. */
+  suggestion: Suggestion | null;
+}
+
+/** The message the model suggests the user sends next; `text` is null while the request runs. */
+export interface Suggestion {
+  id: number;
+  conversationId: string;
+  /** The reply it follows. A later entry, such as one a sync brings, outdates it. */
+  reply: string;
+  text: string | null;
 }
 
 export interface PendingAttachment {
@@ -156,6 +167,7 @@ export function blankSlot(mode: AiPermissionMode = defaultMode(), draft = "", ex
     screen: null,
     reveal: null,
     side: null,
+    suggestion: null,
   };
 }
 
@@ -296,6 +308,13 @@ export function slotActivity(slot: Slot | undefined): Activity {
   return slot.turn || slot.remoteRunning ? "running" : "idle";
 }
 
+/** Whether closing Hatoba would cut off a turn, one that waits for an approval too, a compaction or a side question. */
+export function assistantUnfinished(): boolean {
+  return Object.values(useAi.getState().slots).some(
+    (s) => s.compacting || sideRunning(s.side) || slotActivity(s) !== "idle",
+  );
+}
+
 export function tabActivity(st: Pick<AiState, "slots" | "background">, tabId: string): Activity {
   const left = Object.keys(st.background).filter((id) => st.background[id] === tabId);
   const all = [tabId, ...left].map((id) => slotActivity(st.slots[id]));
@@ -305,6 +324,12 @@ export function tabActivity(st: Pick<AiState, "slots" | "background">, tabId: st
 export function conversationActivity(st: Pick<AiState, "slots">, conversationId: string): Activity {
   for (const s of Object.values(st.slots)) if (s.conversationId === conversationId) return slotActivity(s);
   return "idle";
+}
+
+/** Unset for a new conversation until its first message is stored, and for one that nothing here has loaded. */
+export function conversationTitle(st: Pick<AiState, "slots" | "history">, conversationId: string): string | undefined {
+  const slot = Object.values(st.slots).find((s) => s.conversationId === conversationId);
+  return (slot?.conversation ?? st.history?.find((c) => c.id === conversationId))?.title;
 }
 
 /** A turn or a compaction finishes where it started. */

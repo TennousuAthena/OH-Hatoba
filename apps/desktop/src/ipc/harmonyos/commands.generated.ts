@@ -32,6 +32,11 @@ export const commandContract = {
     "parameters": [],
     "channels": []
   },
+  "appQuitConfirmed": {
+    "command": "app_quit_confirmed",
+    "parameters": [],
+    "channels": []
+  },
   "appMenuSet": {
     "command": "app_menu_set",
     "parameters": [
@@ -71,6 +76,15 @@ export const commandContract = {
     "parameters": [],
     "channels": []
   },
+  "updateDownload": {
+    "command": "update_download",
+    "parameters": [
+      "progress"
+    ],
+    "channels": [
+      0
+    ]
+  },
   "updateInstall": {
     "command": "update_install",
     "parameters": [
@@ -79,6 +93,16 @@ export const commandContract = {
     "channels": [
       0
     ]
+  },
+  "updateTakeUpgrade": {
+    "command": "update_take_upgrade",
+    "parameters": [],
+    "channels": []
+  },
+  "updateTakeFailed": {
+    "command": "update_take_failed",
+    "parameters": [],
+    "channels": []
   },
   "launchTake": {
     "command": "launch_take",
@@ -709,6 +733,85 @@ export const commandContract = {
     ],
     "channels": []
   },
+  "serialPorts": {
+    "command": "serial_ports",
+    "parameters": [],
+    "channels": []
+  },
+  "serialHostsList": {
+    "command": "serial_hosts_list",
+    "parameters": [],
+    "channels": []
+  },
+  "serialHostSave": {
+    "command": "serial_host_save",
+    "parameters": [
+      "input"
+    ],
+    "channels": []
+  },
+  "serialHostSetPort": {
+    "command": "serial_host_set_port",
+    "parameters": [
+      "id",
+      "serialPort"
+    ],
+    "channels": []
+  },
+  "serialHostDelete": {
+    "command": "serial_host_delete",
+    "parameters": [
+      "id"
+    ],
+    "channels": []
+  },
+  "serialHostDuplicate": {
+    "command": "serial_host_duplicate",
+    "parameters": [
+      "id"
+    ],
+    "channels": []
+  },
+  "serialOpen": {
+    "command": "serial_open",
+    "parameters": [
+      "hostId",
+      "channel"
+    ],
+    "channels": [
+      1
+    ]
+  },
+  "serialWrite": {
+    "command": "serial_write",
+    "parameters": [
+      "sessionId",
+      "data"
+    ],
+    "channels": []
+  },
+  "serialWriteBytes": {
+    "command": "serial_write_bytes",
+    "parameters": [
+      "sessionId",
+      "data"
+    ],
+    "channels": []
+  },
+  "serialSendBreak": {
+    "command": "serial_send_break",
+    "parameters": [
+      "sessionId"
+    ],
+    "channels": []
+  },
+  "serialClose": {
+    "command": "serial_close",
+    "parameters": [
+      "sessionId"
+    ],
+    "channels": []
+  },
   "terminalAck": {
     "command": "terminal_ack",
     "parameters": [
@@ -772,6 +875,20 @@ export const commandContract = {
   "connectionsList": {
     "command": "connections_list",
     "parameters": [],
+    "channels": []
+  },
+  "snippetSave": {
+    "command": "snippet_save",
+    "parameters": [
+      "input"
+    ],
+    "channels": []
+  },
+  "snippetDelete": {
+    "command": "snippet_delete",
+    "parameters": [
+      "id"
+    ],
     "channels": []
   },
   "sftpHome": {
@@ -913,11 +1030,6 @@ export const commandContract = {
   },
   "sftpEditList": {
     "command": "sftp_edit_list",
-    "parameters": [],
-    "channels": []
-  },
-  "sftpEditQuit": {
-    "command": "sftp_edit_quit",
     "parameters": [],
     "channels": []
   },
@@ -1467,6 +1579,22 @@ export const commandContract = {
     "parameters": [
       "conversationId",
       "questionId"
+    ],
+    "channels": []
+  },
+  "aiSuggestMessage": {
+    "command": "ai_suggest_message",
+    "parameters": [
+      "conversationId",
+      "replyId",
+      "context"
+    ],
+    "channels": []
+  },
+  "aiSuggestStop": {
+    "command": "ai_suggest_stop",
+    "parameters": [
+      "conversationId"
     ],
     "channels": []
   },

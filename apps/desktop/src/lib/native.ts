@@ -1,18 +1,29 @@
 import { isTauri, isHarmonyOS } from "@/ipc/api";
 import { hostService } from "./hostServices";
 
+/** A long CJK title can exceed the native grant's 255-byte limit after adding the timestamp. */
+function documentName(name: string): string {
+  const suffix = name.match(/(?:-\d{4}-\d{2}-\d{2}-\d{4})?\.[a-z0-9]{1,16}$/i)?.[0] ?? "";
+  const bytes = new TextEncoder().encode(name.slice(0, name.length - suffix.length));
+  let end = Math.min(bytes.length, 255 - suffix.length);
+  // A truncated title must end on a UTF-8 character boundary.
+  while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end)) + suffix;
+}
+
 /**
  * In a plain browser there is no dialog, so the suggested name is returned (the mock backend
  * turns it into a download).
  */
 export async function pickSavePath(
   defaultName: string,
-  filter: { name: string; extension: string },
+  filter: { name: string; extensions: string[] },
 ): Promise<string | null> {
-  if (isHarmonyOS()) return hostService("pick_save_path", { defaultName, extensions: [filter.extension] });
+  if (isHarmonyOS())
+    return hostService("pick_save_path", { defaultName: documentName(defaultName), extensions: filter.extensions });
   if (!isTauri()) return defaultName;
   const { save } = await import("@tauri-apps/plugin-dialog");
-  return save({ defaultPath: defaultName, filters: [{ name: filter.name, extensions: [filter.extension] }] });
+  return save({ defaultPath: defaultName, filters: [filter] });
 }
 
 /**

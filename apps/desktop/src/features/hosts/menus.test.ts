@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MenuEntry } from "@hatoba/ui";
+import { tagColor, type MenuEntry } from "@hatoba/ui";
 import { NO_READOUT } from "@/features/dashboard/readings";
-import type { GroupView, HostView, TelnetHostView } from "@/ipc/types";
+import type { GroupView, HostView, SerialHostView, TelnetHostView } from "@/ipc/types";
 
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
@@ -99,6 +99,14 @@ describe("hosts pure menu builders", () => {
     expect(telnetEntries).not.toContain(t("hosts.menu.copyPassword"));
     expect(telnetEntries).not.toContain(t("hosts.menu.details"));
     expect(telnetEntries).toContain(t("hosts.menu.unfavorite"));
+    expect(telnetEntries).toContain(t("hosts.menu.copyAddress"));
+
+    const serialHost = { id: "ser-1", name: "Console", baud_rate: 9600, favorite: false } as SerialHostView;
+    const serialEntries = labels(buildHostMenuEntries(serialHost, baseCtx));
+    expect(serialEntries).toContain(t("hosts.menu.connect"));
+    expect(serialEntries).not.toContain(t("hosts.menu.copyAddress"));
+    expect(serialEntries).not.toContain(t("hosts.menu.copyPassword"));
+    expect(serialEntries).not.toContain(t("hosts.menu.details"));
   });
 
   it("builds multi-host and group menus", () => {
@@ -144,6 +152,7 @@ describe("hosts pure menu builders", () => {
       onChange: onTags,
     });
     expect(labels(activeTagsMenu)).toContain(t("hosts.tags.clear"));
+    expect(activeTagsMenu[0]).toMatchObject({ label: "prod", dot: tagColor("prod") });
 
     const onCols = vi.fn();
     const cols = buildColumnsMenuEntries(t, { hiddenColumns: ["uptime"], onChange: onCols });

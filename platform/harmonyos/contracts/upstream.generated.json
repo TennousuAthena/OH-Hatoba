@@ -45,6 +45,13 @@
       "signature": "",
       "result": "void"
     },
+    "appQuitConfirmed": {
+      "command": "app_quit_confirmed",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "void"
+    },
     "appMenuSet": {
       "command": "app_menu_set",
       "parameters": [
@@ -96,6 +103,17 @@
       "signature": "",
       "result": "UpdateCheck"
     },
+    "updateDownload": {
+      "command": "update_download",
+      "parameters": [
+        "progress"
+      ],
+      "channels": [
+        0
+      ],
+      "signature": "progress: Channel<UpdateProgress>",
+      "result": "null"
+    },
     "updateInstall": {
       "command": "update_install",
       "parameters": [
@@ -106,6 +124,20 @@
       ],
       "signature": "progress: Channel<UpdateProgress>",
       "result": "null"
+    },
+    "updateTakeUpgrade": {
+      "command": "update_take_upgrade",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "{\n\tversion: string,\n\t/**  The GitHub release of `version`, even when a newer one is out. */\n\trelease_url: string,\n} | null"
+    },
+    "updateTakeFailed": {
+      "command": "update_take_failed",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "string | null"
     },
     "launchTake": {
       "command": "launch_take",
@@ -910,6 +942,107 @@
       "signature": "sessionId: string",
       "result": "null"
     },
+    "serialPorts": {
+      "command": "serial_ports",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "SerialPortView[]"
+    },
+    "serialHostsList": {
+      "command": "serial_hosts_list",
+      "parameters": [],
+      "channels": [],
+      "signature": "",
+      "result": "SerialHostView[]"
+    },
+    "serialHostSave": {
+      "command": "serial_host_save",
+      "parameters": [
+        "input"
+      ],
+      "channels": [],
+      "signature": "input: SerialHostInput",
+      "result": "SerialHostView"
+    },
+    "serialHostSetPort": {
+      "command": "serial_host_set_port",
+      "parameters": [
+        "id",
+        "serialPort"
+      ],
+      "channels": [],
+      "signature": "id: string, serialPort: string | null",
+      "result": "SerialHostView"
+    },
+    "serialHostDelete": {
+      "command": "serial_host_delete",
+      "parameters": [
+        "id"
+      ],
+      "channels": [],
+      "signature": "id: string",
+      "result": "null"
+    },
+    "serialHostDuplicate": {
+      "command": "serial_host_duplicate",
+      "parameters": [
+        "id"
+      ],
+      "channels": [],
+      "signature": "id: string",
+      "result": "SerialHostView"
+    },
+    "serialOpen": {
+      "command": "serial_open",
+      "parameters": [
+        "hostId",
+        "channel"
+      ],
+      "channels": [
+        1
+      ],
+      "signature": "hostId: string, channel: Channel<TermFrame>",
+      "result": "string"
+    },
+    "serialWrite": {
+      "command": "serial_write",
+      "parameters": [
+        "sessionId",
+        "data"
+      ],
+      "channels": [],
+      "signature": "sessionId: string, data: string",
+      "result": "null"
+    },
+    "serialWriteBytes": {
+      "command": "serial_write_bytes",
+      "parameters": [
+        "sessionId",
+        "data"
+      ],
+      "channels": [],
+      "signature": "sessionId: string, data: number[]",
+      "result": "null"
+    },
+    "serialSendBreak": {
+      "command": "serial_send_break",
+      "parameters": [
+        "sessionId"
+      ],
+      "channels": [],
+      "signature": "sessionId: string",
+      "result": "null"
+    },
+    "serialClose": {
+      "command": "serial_close",
+      "parameters": [
+        "sessionId"
+      ],
+      "channels": [],
+      "signature": "sessionId: string",
+      "result": "null"
+    },
     "terminalAck": {
       "command": "terminal_ack",
       "parameters": [
@@ -992,6 +1125,24 @@
       "channels": [],
       "signature": "",
       "result": "ConnectionsEvent"
+    },
+    "snippetSave": {
+      "command": "snippet_save",
+      "parameters": [
+        "input"
+      ],
+      "channels": [],
+      "signature": "input: SnippetInput",
+      "result": "SnippetView"
+    },
+    "snippetDelete": {
+      "command": "snippet_delete",
+      "parameters": [
+        "id"
+      ],
+      "channels": [],
+      "signature": "id: string",
+      "result": "null"
     },
     "sftpHome": {
       "command": "sftp_home",
@@ -1170,13 +1321,6 @@
       "channels": [],
       "signature": "",
       "result": "RemoteEditView[]"
-    },
-    "sftpEditQuit": {
-      "command": "sftp_edit_quit",
-      "parameters": [],
-      "channels": [],
-      "signature": "",
-      "result": "void"
     },
     "syncStatus": {
       "command": "sync_status",
@@ -1877,6 +2021,26 @@
       "signature": "conversationId: string, questionId: number",
       "result": "null"
     },
+    "aiSuggestMessage": {
+      "command": "ai_suggest_message",
+      "parameters": [
+        "conversationId",
+        "replyId",
+        "context"
+      ],
+      "channels": [],
+      "signature": "conversationId: string, replyId: string, context: AiTurnContext",
+      "result": "string | null"
+    },
+    "aiSuggestStop": {
+      "command": "ai_suggest_stop",
+      "parameters": [
+        "conversationId"
+      ],
+      "channels": [],
+      "signature": "conversationId: string",
+      "result": "null"
+    },
     "aiSearch": {
       "command": "ai_search",
       "parameters": [
@@ -2244,7 +2408,6 @@
     "ssh://state": "SessionStateEvent",
     "transfer://progress": "TransferProgressEvent",
     "sftp://edit": "RemoteEditEvent",
-    "sftp://quit": "RemoteEditQuitEvent",
     "ssh://connections": "ConnectionsEvent",
     "ssh://forwards-lost": "ForwardsLostEvent",
     "ai://mcp-status": "McpServerStatus",
@@ -2252,6 +2415,7 @@
     "window://zoom": "ZoomView",
     "app://launch": "LaunchEvent",
     "window://close-prompt": "ClosePromptEvent",
+    "app://quit": "QuitEvent",
     "app://notification-click": "NotificationTarget",
     "tray://update": "TrayUpdateEvent",
     "app-menu://action": "AppMenuEvent",
@@ -2267,6 +2431,7 @@
     "AiChatgptView": "392539a5974e4e60debde86ace836ad951483e2dd4211cf589dd26006d4d9450",
     "AiConversationDetail": "69c409b7329ce616afa557b8485f728945f5e2ec80ece82b7874aa3900de7bae",
     "AiConversationView": "4ff64381a82ee5bb7dbb9440697d648a68ed5da3ea6a09bc8793d95afd68bfe9",
+    "AiDeviceLink": "2b6b8fdf358ac7c091c032ba00a45de27399cd9df2db334e0e2e57b89fbe12d1",
     "AiEffort": "4297675f87a8ddd1875ac9bd5f6e276408db786a906f6d4ab99ac2bf3120ab72",
     "AiEntryView": "8fe9cda3ef50418b0f9a4b6775c8e72a798c612c96acdd05348c7a13532cb328",
     "AiFileChange": "355a6a249e27a1b50993f819cd2529976be3ecfa54bd947bf0cc286a37dd6c17",
@@ -2307,13 +2472,13 @@
     "AiToolResultInput": "0062c3d78b414d27ea9c8a18496e31e19547f132fd88f2770d81659574267f05",
     "AiToolRun": "cfd52d633b4909fa0ad7e791a1ec57f2dfde77c0713b2d8120148e39fdcf04ec",
     "AiToolStatus": "c76f1c5800568f2ce52799a30b312f0997aa92fab17cd4c89ad2770e2d17b869",
-    "AiTurnContext": "e73069013619d593a992af521b64f873b4a35bcf40b053ccd780377fb1c85327",
+    "AiTurnContext": "c011fb68599bbe57fac092224d0977b781573f67fdf2e503d1ac763566ebe740",
     "AiTurnEndReason": "88d2a584997511f40c563f13c08247f4466139b3322caf360445d2f660da2375",
     "AiTurnEvent": "a23b65b323af248c20994c987937a597d1e2bcd57a3b64c13aaab6b99a846f76",
     "AiUsage": "cda5bf08509d394372b6fc1cfa4f8f7873d3fd0e0b7240afba32418cc7231116",
     "AppError": "7c0b77c39383a76c15342af2cfe3ad34d285cc85f1557fc57f580e1cbab78393",
-    "AppInfo": "16808fd47a297b364750dc98f480c6c908761c403f9d899e29d7e04de0a19dbf",
-    "AppMenuAction": "d57b69b6695cac9fd52ba3cd89b3ad37045cc8cdb5d7efd95aa13a4e70b9ebda",
+    "AppInfo": "64d635d06df42cb7bb00a1bd7b11f485222f2148d0161f134f888e2d5b75f4b7",
+    "AppMenuAction": "b6e7a7c89e2fb0d2b127305266f67d5ffd413cab0a80bbdc8bb60f8469412d9a",
     "AppMenuEntry": "e4db95ff41d913e624fde3365e371f24fd80b3f39398f0b52d2170ed8d111b45",
     "AppMenuEvent": "b85bf9f2863e8b7832a27e895ccd50a098b4e76718261a22b325e7e82d5dcf26",
     "AppMenuInput": "5fcf8f2c17c57781ec42ece6f1b414e6039099a411f2a0b7683e7592e957a37c",
@@ -2334,7 +2499,7 @@
     "CliActivityState": "95189630bf18ab598c7e14ef080d0d77ad969095aad2ec231fce8c3fa2dd1c15",
     "CliCommandView": "2460097aeac0e3def4666b2ee84ff00e3971cb1e09095603f45f7050f9bd7deb",
     "CloseAction": "8e5d651f1518611b92d25604147564d6a5e3e0c0ee37ffda485e60130f798e2b",
-    "ClosePromptEvent": "89758013ef7cc5ccd453c9448a2b95ee2870dc9319f23cc8d67c3edf103274f6",
+    "ClosePromptEvent": "99a7937ae1846b438701b6f304b483e924af47526e388258a910cad527981322",
     "CloudflareAccount": "9299c94c37c293a657597bb54c696f252c69a120c45ef5c10e61007705661f81",
     "CloudflarePermission": "b589cae800144ac8816c45064caeda651b8a6054117ff19e0b38838ae619b35b",
     "ConflictAction": "3ea4688bc0de8b0e97439fe743779559fa1320773840c1ed5b31df97f3cb058b",
@@ -2361,7 +2526,7 @@
     "DirectoryListing": "46b1047562b2a252a690da3062e13098439c628d726b4afa753d2a02fa11b83b",
     "DroppedFile": "639f29369275b4a82029e8011b8cefa5470bd7ebca815f4c9faf88ad92066eac",
     "DroppedFileRefusal": "e0e08dee71ba4874709425af07ace3a2001bbd3156bc8d4be8ce23908c305ecf",
-    "ErrorCode": "8df356b3ad561954af32ee808a1ef5d21210404a0f5dec5aaac54c33b1ad5c70",
+    "ErrorCode": "1195e6b9a73bce2355ed2859d4597a8875aefa0529ef70d28cacaaf37bf2ae8d",
     "FailedForwardView": "252f5686df00397e0d283705847f07e08b6fea37c0ce749e62682e2167cfbd6d",
     "FileEntry": "e3006b586ed029962c6670d1c663437d53340986262cfd5f72a5ee4f1a4a60f9",
     "FileStat": "39e1a72e4b282343561949d5753ea5535305a1c354524b9be28b96b7609a8228",
@@ -2382,14 +2547,18 @@
     "HostsSort": "c5864a853faf9e848187e67d5ba5a47b38fda0a39ae9889a13927b9690fd8106",
     "HostsView": "8333176e11d7a1451b57d0afd2b51b24bde3e0639a6721336ba0248d4ea972c2",
     "ImportCandidate": "e2d00e71ee51de58c09446d70b3c3362dac31a16545fb6263b1000ab5300138c",
+    "ImportEnvReason": "59bb0f767910d9b84458284e38328570aadb53a57799acad1362fa25529dec72",
     "ImportPreview": "26c952c07be22cba36b051f1ddd8256096d16816b14bae1f7d792315c9067957",
-    "ImportResult": "3ce6c08938be54b90f92380112b6212f93252c49909433bfe1aaf1e027a8375c",
+    "ImportProblem": "a47183a2158ba7ec797fe953304b0c69af038c69625dd0ef0f57a540e1c68d4c",
+    "ImportProxyReason": "4fbad30a664e5d1d9c1163e04bda5e239ea86b5cbd53e7753ef6bc540877a59d",
+    "ImportResult": "e89286c464736e1b47d0eaea38c088a84166ef3182bafe9fdafac3db4e7f35e7",
     "ImportSource": "1834e175571dccaf1b42177c82d356a528f89b3c9bfd190b760d61702501d662",
-    "ItemType": "9f018ef52a1e1fa1a8de128c1bbcf4e92de22d18a052f8e137cb1453e3dd54ff",
+    "ImportWarning": "b001be990173de15913163327ca86c221d5bf6424b3081475d49e8d6a3032a32",
+    "ItemType": "747cb8ac3fcc0fadab92ca0ffbb2bd2f812ffb67138af4df38ec4dcfb8b4cb44",
     "KeyAlgorithm": "add578e95f857ff91323ca4a7a2a043814c260cc552213673382758dd83105e1",
     "KeyGenerateInput": "683fba6ab30ae93d4ccf697cb8c165f72bbb3bd328d3c3cfddd9a8b47d822a9a",
     "KeyImportInput": "590e6cf5d8b6a4352e945745be00110c05fed0247a627015d6fe2169acce9e22",
-    "KeyParseErrorKind": "947079b9db7e5158f926e6e09fb775ddb81a87f831a922e7b855bab5c19d950f",
+    "KeyParseErrorKind": "081252cc4e3ce8dd54d2398366faf85d113d87af905ff5dd5694d1ca3e45fed6",
     "KeyView": "4fa8c753a6f898a4163cb31bb33526dc4823e5a152f0ed9c59f7da2364de1ee5",
     "KnownHostCandidate": "cac191a1be4add4af573b1296c442098e3b2f4e44ba01445402208ccf7cc6b45",
     "KnownHostImportStatus": "9d3911eb7e88a6d7a745bca5bc5316b6db74262f62ba7ec95824db6b281473a0",
@@ -2399,7 +2568,7 @@
     "Language": "a355c19f6c57d52d6a5114e69004042ba04678655f4d51aaeb2f7393ead6e7c6",
     "LaunchEvent": "9ae0e8c72434ccaf3d67e46e24278ffbec4ca3642bb39090c60edec704a1c7dd",
     "LocalOpenOptions": "5f5ba9ae2d82a61db50f15be00481a6224bac700f4560344a9665f8c3461316d",
-    "LocalPrefs": "dfcc654d24a02dd3142b33782273ea6a86fdbc2a7b0acbe005ea0e668ac58326",
+    "LocalPrefs": "1e46e8eb1ef6b2db0c67562d9bba9b2b14793c127743bb9caa5e31deb8111925",
     "LocalShellKind": "58ff8a4b92881aa5102eea0953df87d49624c4e2a25bf8b4eebd122b8288315a",
     "LocalShellView": "6f106d7af5ca87bd8c1e2d781b510b680e11ba74017802a045a6890c221fb70c",
     "LockReason": "82d017280f2f9743a0adc01bae0fa928f7510ad01504df44c7c9c047d4e14348",
@@ -2432,9 +2601,9 @@
     "ProxyMode": "ccb2d62ac1b3c8d9ad78014188485f5918aa9b577700af0aed68de0d9729532e",
     "ProxyView": "a18b9622b4df036571e655120c07ee081777c0fd99f36382309e6850b86c9508",
     "QuickTarget": "2e114965da10a6e0d6fbd7a9394b7d0f2c2da53e51ff71bc3989aed7bb1d497e",
+    "QuitEvent": "d2d2b6c960defe004a51119209dc2f129b1413b0567c619c0cc4d4751ae8dc30",
     "ReduceMotion": "65a8e403e95d8e51d68a5511921e49180117221ea58b25525c275e69fd4a0e1d",
     "RemoteEditEvent": "bdf9ad53e1115f7942655855a40c57423f5b5009b729ffbe94d0479038a42177",
-    "RemoteEditQuitEvent": "1da2700c686c7ed41cd7c2d36619c96728b241bddffff82233e448d4e5355419",
     "RemoteEditState": "acf984493193f32a04e0a6bb10e67d0385d3358450f4be788336c614a71e5909",
     "RemoteEditView": "dd9069a2784c6f4009a74ca790659d28d74487edf88160ebd3d4192b410ed169",
     "RightClick": "a1654ed32d9379f11c9c83a256276e5100321619da7dd56d9107190db7dde8a5",
@@ -2442,6 +2611,11 @@
     "SearchKind": "01b529ae52506250176bb9fe9a047aa412d75e9e0b784bd6708dbc93d7ed7322",
     "SearchProviderInput": "d1005a9b8f3ba26f31870f1721fce29a71eb1eb7821b8c847b37f40e856b0ea0",
     "SearchProviderView": "c7f3b47d5d8f633b5801e76d33fd25e3c886bc971ee80c08b4a6b747bc0a9c9e",
+    "SerialFlowControl": "52d547d98e8f02df14145ca36334491354dbf4e8f18b6a873544d54994c4432a",
+    "SerialHostInput": "3385a699058e250bdaf051ef4da4aa66e905e49203040213e6efd37b80201eab",
+    "SerialHostView": "94c3ea3e7c1f789a2bfc8bd22a790b81e57ecfd1035fd2b06b26fed0c5e902a6",
+    "SerialParity": "50a3c27c0664ea175c9dc70b40d32549ed27383ec3821a90b5b66720da6244b9",
+    "SerialPortView": "b6b4e4375b5ab9f15c53ba7cfd42b1a18b9a51a68a9b688be0be187433801343",
     "ServerStatsView": "be5c2d5ef0d70404d98f92652986d2e139e6b3864f3f018a33dd52201320b2a3",
     "ServerSuggestionsView": "b99a1e20ecff40dc321b3f0c49e947eb6a40c012469a5f11074b9090bc522006",
     "SessionState": "589c3cbb0524623bfc7b5c224b3d74934787df2e8ed2307287fba9517a99e889",
@@ -2457,8 +2631,10 @@
     "SkillInput": "f8ae1edcbd9969ee42c7347257acd05f1c5394b136758bbb6ee3d01ee58bde8c",
     "SkillIssue": "4f8b378de84980fbd2fcab1751755891d6300336dc51f1e290c3351416051a2d",
     "SkillView": "7d229b82ef88e2afcf7ea901c4a315e9c6897d43a8ae9d1eaea71d9dc9e8740d",
+    "SnippetInput": "1a0221896e707c78082ffe1c3434f99bbf9c21df7769486620f445fad9a0be50",
+    "SnippetView": "aea7028a84b2d4b8feb7bc8219fc282bbc3cbff7cc0905fb6ab28be628bf6da2",
     "SshErrorKind": "c4c302346ed79100fbdbefda964866c3e29877447c6686e133c8a7083fb71cc5",
-    "StandardMenuItem": "b07709555d69511df0e9b570c34460eb584ac247d6a7c4d742f18a7e28879b2e",
+    "StandardMenuItem": "cde80c1614c9b289fab36853c67443d9afbc7bc82300b914d1bf6b53fb876e6c",
     "StarPrompt": "533ceedf0746b0f8d50ae3df10200f69312f7e721623efad8ee1b1c544da58a5",
     "StatsEvent": "a1607f418b627cd46b06f88ffeaea8e5bdfa11a7504023f6bb10931805ed60f2",
     "SyncConfigInput": "6c4f0b42f5ae23eb3db9f1d664e312c7183877b16c9b067333f09c3edb8bdcdf",
@@ -2484,6 +2660,7 @@
     "UpdateCheck": "2f225a775055e31a9ed94bc1ad51617b92c1f42665cff88694ee8478f6ba54fa",
     "UpdateProgress": "9aa936b32789b2c9b3db64f9496dc7154e22f8f68b4ffaf803be046bb7a64037",
     "UpgradeDefaults": "26faff927da5a4f716718f2399236673c7f6879ea6b10fcc66f9e8c620f0f794",
+    "UpgradeNotice": "d77a42168756139b5225f7b6d31b810351ee2825f27225a28824c2f4938617ea",
     "UpgradePlan": "28c8ac71d35187bca0b0417a3b376e1fa2de72c3db03ad6762f48418c1290ab3",
     "UpgradeTarget": "42d55994c52e3f0f248e6d9539fba3bebbc759aa334d10b8da5d6c1d8e39c8dc",
     "UpgradeWorkerAction": "b5400c0113acb73da01cb6ee60bd70c3006314769cf391570c767f36f1471908",
@@ -2495,7 +2672,7 @@
     "WorkerStatus": "33ad06da454361e36f4a9d5d7aa8a64d228931184d8054e10c5615bb5553d4fd",
     "WorkerUpdate": "c73dfb2cfe636f7c05d1c28f451c05a466bdfaca4a6b618f06387808f545d4a9",
     "WorkerUpdateKind": "18ca60b893fd5aba8d2bcc9f5976b9d02129ee1ba0f519f7a729c2b26b730fc1",
-    "WorkspaceSnapshot": "b46bed998a7bdd0131dda51baa86bee0e3a931fb68a80adfc9c0497ab52148ff",
+    "WorkspaceSnapshot": "ab23a9ad6585c9f982a098fdfd139cb3536e51faef2a18cf2b60c30b48c6c70c",
     "ZoomView": "77bd8158a451bb00e9d2418c8a42943cc48d8a30490d83a33d994b16da8f17a4",
     "EventEmit": "5934634084a50156fbe6b33604f94633b19620984b92e46b7bc7bf311647d9b6"
   }

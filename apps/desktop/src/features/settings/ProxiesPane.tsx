@@ -38,7 +38,7 @@ export function ProxiesPane() {
 
   const defaultOptions: SelectOption<string | null>[] = [
     { value: null, label: t("settings.proxy.none") },
-    ...proxies.map((p) => ({ value: p.id, label: p.name, hint: proxySummary(p) })),
+    ...proxies.map((p) => ({ value: p.id, label: p.name, hint: proxySummary(p), monoHint: true })),
     // Deleted on another device: shown until another choice is made.
     ...(defaultId && !proxies.some((p) => p.id === defaultId)
       ? [{ value: defaultId, label: t("settings.proxy.missing") }]
@@ -46,7 +46,7 @@ export function ProxiesPane() {
   ];
   const appOptions: SelectOption<string | null>[] = [
     { value: null, label: t(systemProxy ? "settings.proxy.system" : "settings.proxy.none") },
-    ...proxies.map((p) => ({ value: p.id, label: p.name, hint: proxySummary(p) })),
+    ...proxies.map((p) => ({ value: p.id, label: p.name, hint: proxySummary(p), monoHint: true })),
   ];
 
   const remove = async (p: ProxyView) => {

@@ -1,6 +1,6 @@
 //! FilePicker gives us the destination URIs together. Keep those private and
 //! open each file only when its SFTP transfer has finished staging the bytes.
-use super::{AppError, AppResult, Grants, HashMap, Ordering, PathBuf, Value};
+use super::{AppError, AppResult, Grants, HashMap, Ordering, PathBuf, PendingOutput, Value};
 use std::{collections::HashSet, time::Instant};
 
 const MAX_BATCH: usize = 500;
@@ -10,27 +10,6 @@ const PENDING_SECONDS: u64 = 300;
 pub(super) struct Downloads {
     waiting: HashMap<String, (String, Instant)>,
     running: HashMap<String, String>,
-}
-
-/// Until dispatch has queued the transfer, the caller owns cleanup, including
-/// when the request future is cancelled. Afterwards the transfer releases it.
-pub(crate) struct Starting<'a> {
-    files: &'a Grants,
-    path: Option<String>,
-}
-
-impl Starting<'_> {
-    pub fn queued(mut self) {
-        self.path.take();
-    }
-}
-
-impl Drop for Starting<'_> {
-    fn drop(&mut self) {
-        if let Some(path) = &self.path {
-            self.files.release(path);
-        }
-    }
 }
 
 fn invalid() -> AppError {
@@ -110,7 +89,7 @@ impl Grants {
         Ok(Value::Null)
     }
 
-    pub fn start_download(&self, args: &mut Value) -> AppResult<Starting<'_>> {
+    pub fn start_download(&self, args: &mut Value) -> AppResult<PendingOutput<'_>> {
         let handle = args["localPath"].as_str().ok_or_else(invalid)?;
         let mut jobs = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
         let path = if let Some((uri, selected)) = jobs.waiting.remove(handle) {
@@ -133,11 +112,9 @@ impl Grants {
             // Existing single-file selection, already backed by a descriptor.
             self.resolve(handle, true)?
         };
-        args["localPath"] = Value::String(path.clone());
-        Ok(Starting {
-            files: self,
-            path: Some(path),
-        })
+        let output = self.pending_output(&path);
+        args["localPath"] = Value::String(path);
+        Ok(output)
     }
 
     pub fn output_uri(&self, path: &str) -> Option<String> {

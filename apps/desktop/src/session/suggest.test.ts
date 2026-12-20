@@ -7,6 +7,7 @@ import {
   isPrompt,
   listMatches,
   nextWord,
+  snippetMatches,
   suggestionFor,
   textAfterCursor,
   textBeforeCursor,
@@ -31,8 +32,8 @@ function row(text: string, { wrapped = false, suggestFrom = Infinity } = {}): Su
     isWrapped: wrapped,
     length: COLS,
     translateToString: (trimRight = false, start = 0, end = COLS) => {
-      const s = chars.slice(start, end).join("");
-      return trimRight ? s.trimEnd() : s;
+      // As in xterm, trimming drops the empty cells and keeps the spaces written.
+      return chars.slice(start, trimRight ? Math.min(end, text.length) : end).join("");
     },
     getCell: (x) => (x < COLS ? cell(x) : undefined),
   };
@@ -123,6 +124,24 @@ describe("suggestions", () => {
     expect(listMatches("", ["b", "a"])).toEqual(["b", "a"]);
   });
 
+  it("finds a snippet by its name, command or tags, and lists those that start with the filter first", () => {
+    const snippet = (id: string, name: string, command: string, tags: string[] = []) => ({ id, name, command, tags });
+    const all = [
+      snippet("a", "Reload nginx", "sudo systemctl reload nginx", ["web"]),
+      snippet("b", "Disk", "df -h", ["nginx"]),
+      snippet("c", "Logs", "journalctl"),
+    ];
+    const ids = (filter: string) => snippetMatches(filter, all).map((x) => x.id);
+    expect(ids("NGINX")).toEqual(["b", "a"]);
+    expect(ids("df")).toEqual(["b"]);
+    expect(ids("web")).toEqual(["a"]);
+    expect(ids("")).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not suggest the rest of a command with a line break or a Tab", () => {
+    expect(suggestionFor("cd", ["cd /srv\ngit pull", "cd /srv\rls", "cd\t/srv", "cd /tmp"])).toBe(" /tmp");
+  });
+
   it("takes the next word with the spaces before it", () => {
     expect(nextWord(" commit -m 'x'")).toBe(" commit");
     expect(nextWord("tatus")).toBe("tatus");
@@ -141,6 +160,13 @@ describe("reading the line", () => {
     const first = "$ " + "a".repeat(COLS - 2);
     const buf = screen([row(first), row("bc", { wrapped: true })], 2, 1);
     expect(textBeforeCursor(buf)).toBe(first + "bc");
+  });
+
+  it("adds no space where a wide character wraps", () => {
+    const first = "$ " + "a".repeat(COLS - 3);
+    const rows = [row(first), row("界", { wrapped: true })];
+    expect(textBeforeCursor(screen(rows, 1, 1))).toBe(first + "界");
+    expect(textAfterCursor(screen(rows, 2, 0)).text).toBe(first.slice(2) + "界");
   });
 
   it("tells a shell's own suggestion from typed text after the cursor", () => {

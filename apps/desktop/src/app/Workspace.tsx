@@ -4,16 +4,19 @@ import { EditFilesHost } from "@/features/ai/calls/EditFiles";
 import { useAiLifecycle } from "@/features/ai/lifecycle";
 import { ForwardsPage } from "@/features/hosts/ForwardsPage";
 import { HostEditPage } from "@/features/hosts/HostEditPage";
+import { SerialEditPage } from "@/features/hosts/SerialEditPage";
 import { TelnetEditPage } from "@/features/hosts/TelnetEditPage";
 import { HostsPage } from "@/features/hosts/HostsPage";
 import { KeysPage } from "@/features/keys/KeysPage";
 import { EditDialogs } from "@/features/sftp/EditDialogs";
+import { SnippetsPage } from "@/features/snippets/SnippetsPage";
 import { SessionDialogs } from "@/features/terminal/SessionDialogs";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useT } from "@/i18n";
 import { api } from "@/ipc/api";
 import { lazyModule, useLazyModule, type LazyModule } from "@/lib/lazyModule";
 import { startForwardListeners } from "@/session/forwards";
+import { CornerCards } from "./CornerCards";
 import { useLaunches } from "./launch";
 import { canGoBack, canGoForward, useHistory } from "./history";
 import { LoadFailed } from "./LoadFailed";
@@ -22,11 +25,11 @@ import { runCommand } from "./commands";
 import { useShortcuts } from "./shortcuts";
 import { Sidebar } from "./Sidebar";
 import { useSidebarAutoFold, useSidebarMode, useSidebarWidth } from "./sidebarLayout";
-import { StarPrompt } from "./StarPrompt";
 import { useApp, type Page } from "./store";
 import { useTabs } from "./tabs";
 import { TitleBar } from "./TitleBar";
 import { useAutoUpdateCheck } from "./update";
+import { UpdateDialog } from "./UpdateDialog";
 import s from "./App.module.css";
 
 // Opened on demand, and loaded when the workspace is idle so that the first open rarely waits.
@@ -103,6 +106,7 @@ export function WorkspaceDialogs() {
       )}
       {!locked && <SessionDialogs />}
       <EditDialogs locked={locked} />
+      <UpdateDialog />
       <EditFilesHost />
     </>
   );
@@ -145,7 +149,7 @@ function Main() {
           {tabs.map((tab) => (
             <TerminalView key={tab.id} tab={tab} active={active === tab.id} />
           ))}
-          {showPage && <StarPrompt />}
+          {showPage && <CornerCards />}
         </div>
         {aiOpen && AiPanel && <AiPanel slotId={active} animate={!restoredAiOpen} />}
       </div>
@@ -201,8 +205,20 @@ function HomePage({ page }: { page: Page }) {
           draft={page.draft}
         />
       );
+    case "serial-edit":
+      return (
+        <SerialEditPage
+          key={page.hostId ?? `new-serial${page.draft ? ":draft" : ""}`}
+          hostId={page.hostId}
+          groupId={page.groupId}
+          back={page.back}
+          draft={page.draft}
+        />
+      );
     case "keys":
       return <KeysPage />;
+    case "snippets":
+      return <SnippetsPage />;
     case "sync":
       return <SyncHome />;
     case "forwards":

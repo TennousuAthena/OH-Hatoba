@@ -10,7 +10,7 @@ import { runAppMenuAction } from "./menuActions";
 import { useSidebarShown } from "./sidebarLayout";
 import { useApp } from "./store";
 import { useTabs } from "./tabs";
-import { useOfferedUpdate, useUpdate } from "./update";
+import { useUpdateBusy, useUpdateLabel } from "./update";
 import s from "./TitleBar.module.css";
 
 const SEPARATOR: MenuRow = { kind: "separator" };
@@ -27,15 +27,14 @@ export function AppMenuButton() {
   const onHome = useTabs((st) => st.active === "home");
   const back = useHistory(canGoBack);
   const forward = useHistory(canGoForward);
-  const offered = useOfferedUpdate();
-  // installUpdate does nothing while a check runs.
-  const busy = useUpdate((st) => st.install !== null || st.checking);
+  const update = useUpdateLabel();
+  const busy = useUpdateBusy();
   const menu = useMenu();
   // Read as the menu opens, from what had the focus: the menu takes it while open.
   const [edit, setEdit] = useState<MenuRow[]>([]);
-  const item = (action: AppMenuAction, label: string, hint?: string, disabled?: boolean): MenuRow => ({
+  const item = (action: AppMenuAction, label: string, shortcut?: string, disabled?: boolean): MenuRow => ({
     label,
-    hint,
+    shortcut,
     disabled,
     onSelect: () => runAppMenuAction(action),
   });
@@ -83,14 +82,9 @@ export function AppMenuButton() {
     {
       kind: "submenu",
       label: t("appMenu.help"),
-      badge: offered !== null,
       entries: [
         ...(hostCapabilities().updater
-          ? [
-              offered
-                ? item("update", t("tray.update", { version: offered.version }), undefined, busy)
-                : item("check_updates", t("settings.about.check"), undefined, busy),
-            ]
+          ? [update ? item("update", update) : item("check_updates", t("settings.about.check"), undefined, busy)]
           : []),
         item("report", t("settings.about.report")),
         SEPARATOR,
@@ -100,7 +94,7 @@ export function AppMenuButton() {
   ];
   return (
     <>
-      <Tooltip label={t(offered ? "appMenu.buttonUpdate" : "appMenu.button")}>
+      <Tooltip label={t("appMenu.button")}>
         <button
           type="button"
           className={s.navButton}
@@ -114,7 +108,6 @@ export function AppMenuButton() {
           }}
         >
           <Icon name="list" size={18} />
-          {offered && <span className={s.updateDot} />}
         </button>
       </Tooltip>
       {menu.anchor && <Menu anchor={menu.anchor} entries={entries} onClose={menu.close} />}

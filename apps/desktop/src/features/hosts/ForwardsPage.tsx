@@ -275,9 +275,10 @@ export function ForwardsPage({ hostId }: { hostId: string | null }) {
   };
 
   const title = t("sidebar.forwards");
+  const empty = ready && count === 0 && !loadFailed;
   const addButton = (
     <Button
-      variant="primary"
+      variant={empty ? "primary" : undefined}
       icon="plus"
       disabled={!ready || hosts.length === 0}
       onClick={() => setDialog({ forward: null })}
@@ -298,7 +299,7 @@ export function ForwardsPage({ hostId }: { hostId: string | null }) {
     />
   );
 
-  if (ready && count === 0 && !loadFailed) {
+  if (empty) {
     return (
       <div className={s.page}>
         <PageHeader title={title} count={t("hosts.fwd.count", { n: 0 })} />
@@ -522,7 +523,6 @@ function ForwardRow({
         {/* As Connect on the hosts list, Start and Stop show with the row's other actions; a failed rule keeps Retry out. */}
         <Button
           size="xs"
-          variant={running ? undefined : "primary"}
           className={cx(s.toggle, (running || !failure) && s.reveal)}
           disabled={busy}
           onClick={onToggle}

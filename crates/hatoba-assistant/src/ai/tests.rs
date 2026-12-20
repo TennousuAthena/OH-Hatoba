@@ -36,6 +36,7 @@ use super::job::DISCONNECTED;
 use super::ops::COMMAND_STOP_WAIT;
 use super::side::side_parts;
 use super::side::{SIDE_AWAITING_APPROVAL, SIDE_PENDING, SIDE_QUESTION_INSTRUCTION};
+use super::suggest::{SUGGEST_INSTRUCTION, suggestion};
 use super::turn::wait_for_results;
 use super::{AiEnv, AiManager, EventSink};
 use super::{Halt, OpGuard, OpKind, Streamed, Turn, lock};
@@ -292,7 +293,7 @@ impl Fixture {
             target: None,
             local: None,
             tab: true,
-            telnet: false,
+            device: None,
             session_id: None,
             disabled_mcp_servers: Vec::new(),
             permission_mode: AiPermissionMode::Manual,
@@ -1059,5 +1060,6 @@ mod reads;
 mod side;
 mod skills;
 mod stop;
+mod suggest;
 mod turn;
 mod waiting;

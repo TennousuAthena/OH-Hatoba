@@ -154,6 +154,8 @@ The labels that these files name in English, as the interface shows them in Simp
 | Ask every time | 每次询问 |
 | Minimize to tray | 最小化到托盘 |
 | Quit Hatoba | 退出 Hatoba |
+| The AI assistant hasn’t finished | AI 助手还有未完成的任务 |
+| Quit Anyway | 仍要退出 |
 | Notify when the AI assistant finishes or needs approval | AI 助手完成或需要确认时通知 |
 | Use the hatoba command in terminals | 在终端中使用 hatoba 命令 |
 | Let other programs use saved hosts | 允许其他程序使用已保存的主机 |
@@ -225,9 +227,13 @@ The labels that these files name in English, as the interface shows them in Simp
 | Software Update | 软件更新 |
 | Check for Updates | 检查更新 |
 | Download and Install | 下载并安装 |
-| Install and Restart | 安装并重启 |
+| Restart and Update | 重启并更新 |
+| Updating to v{version} | 正在更新到 v{version} |
+| Cancel | 取消 |
+| Retry | 重试 |
 | View on GitHub | 在 GitHub 上查看 |
 | Automatically check for updates | 自动检查更新 |
+| Automatically install updates | 自动安装更新 |
 | Checking… | 正在检查… |
 | Hatoba is up to date. | 已是最新版本。 |
 | Copy version | 复制版本号 |
@@ -235,13 +241,17 @@ The labels that these files name in English, as the interface shows them in Simp
 | Source Code | 源代码 |
 | MIT License | MIT 许可证 |
 | Report a Problem | 反馈问题 |
-| Settings (update available) | 设置（有新版本） |
 | Enjoying Hatoba? | 喜欢 Hatoba 吗？ |
 | Star | 点 Star |
 | Update to v{version} | 更新到 v{version} |
+| Restart and Update to v{version} | 重启并更新到 v{version} |
 | Menu | 菜单 |
 | Help | 帮助 |
-| Hatoba v{version} is available. | 新版本 v{version} 可供下载。 |
+| Hatoba v{version} is available. | 新版本 v{version} 已发布。 |
+| v{version} installs when you quit Hatoba. | v{version} 将在退出 Hatoba 时安装。 |
+| Hatoba updated to v{version} | Hatoba 已更新到 v{version} |
+| What’s New | 更新内容 |
+| Couldn’t update to v{version} | 未能更新到 v{version} |
 | Copy Command | 复制命令 |
 | Installed with Scoop. Update it with {command}. | 通过 Scoop 安装，请用 {command} 更新。 |
 | Installed from the AUR package hatoba-bin. Update it with your AUR helper. | 通过 AUR 的 hatoba-bin 安装，请用 AUR 助手更新。 |
@@ -256,9 +266,12 @@ The labels that these files name in English, as the interface shows them in Simp
 | This key is protected by a passphrase. Enter it to continue. | 这个私钥受口令保护，请输入口令。 |
 | Incorrect passphrase for this key. | 私钥口令不正确。 |
 | Unsupported key algorithm. Ed25519, ECDSA, RSA and ML-DSA hybrid keys are supported. | 不支持这种密钥算法。支持 Ed25519、ECDSA、RSA 和 ML-DSA 混合密钥。 |
+| Keys on a hardware security key can’t be imported. Add this key to your SSH agent, then set the host’s method to SSH Agent. | 硬件安全密钥上的密钥不能导入。请把它加到 SSH Agent，再把主机的认证方式设为 SSH Agent。 |
 | The private key is invalid or damaged. | 私钥内容无效或已损坏。 |
 | This private key can’t be read. | 无法读取这个私钥。 |
 | Ask Each Time | 每次询问 |
+| Method | 方式 |
+| SSH Agent | SSH Agent |
 
 ### Locked, password and recovery
 
@@ -299,8 +312,10 @@ The labels that these files name in English, as the interface shows them in Simp
 | Couldn’t check for updates. Try again later. | 检查更新失败，请稍后再试。 |
 | Couldn’t install the update. Try again later. | 无法安装更新，请稍后再试。 |
 | The downloaded update isn’t signed by Hatoba, so it wasn’t installed. | 下载的更新没有 Hatoba 的有效签名，已拒绝安装。 |
+| Couldn’t update to v{version} | 未能更新到 v{version} |
 | Check for Updates | 检查更新 |
-| Download and Install | 下载并安装 |
+| Restart and Update | 重启并更新 |
+| Retry | 重试 |
 | View on GitHub | 在 GitHub 上查看 |
 
 ### Still not solved

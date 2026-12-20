@@ -135,6 +135,8 @@ The labels that these files name in English, as the interface shows them in Simp
 | Auto | 自动批准 |
 | Bypass | 绕过批准 |
 | Turn On Bypass | 开启绕过模式 |
+| Suggest next message | 预测下一条消息 |
+| Experimental | 实验性 |
 | Saved Approvals | 已保存的批准 |
 | Remove | 移除 |
 
@@ -214,7 +216,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | The search failed. | 搜索失败。 |
 | Stop | 停止 |
 | Retry | 重试 |
-| Compact | 压缩 |
+| Compact Conversation | 压缩对话 |
 | Auth Header | 认证头 |
 | Replace | 替换 |
 | Fetch Models | 获取模型列表 |

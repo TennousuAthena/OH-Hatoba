@@ -37,6 +37,7 @@ interface NativeStatus { ok: boolean; result?: string; }
 interface SystemReply { id: number; ok: boolean; result?: Object | null; }
 interface Capabilities {
   localTerminal: boolean;
+  serialPort: boolean;
   sshAgent: boolean;
   stdioMcp: boolean;
   desktopCli: boolean;
@@ -177,7 +178,7 @@ export class SystemServices {
     switch (method) {
       case 'capabilities': {
         const result: Capabilities = {
-          localTerminal: false, sshAgent: false, stdioMcp: false, desktopCli: false,
+          localTerminal: false, serialPort: false, sshAgent: false, stdioMcp: false, desktopCli: false,
           tray: false, updater: false, externalEditor: false, systemProxy: false,
           folderPicker: canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')
         };

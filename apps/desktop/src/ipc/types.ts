@@ -19,8 +19,9 @@ import type {
   LaunchEvent,
   McpServerStatus,
   NotificationTarget,
+  QuitEvent,
   RemoteEditEvent,
-  RemoteEditQuitEvent,
+  SerialHostView,
   SessionStateEvent,
   SyncStatus,
   TelnetHostView,
@@ -37,13 +38,22 @@ export type * from "./bindings";
 /** `web` stands in for the platform until `app_info` answers; Rust never sends it. */
 export type AppInfo = Omit<RustAppInfo, "platform"> & { platform: RustAppInfo["platform"] | "web" };
 
-/** A Telnet host as the host list holds it: without the `auth_kind` every SSH host has, which tells the two apart. */
-export type ListedTelnetHost = TelnetHostView & { auth_kind?: never };
+/** Hosts as the host list holds them. Only an SSH host has an `auth_kind` and only a serial host a `baud_rate`. */
+export type ListedTelnetHost = TelnetHostView & { auth_kind?: never; baud_rate?: never };
+export type ListedSerialHost = SerialHostView & { auth_kind?: never };
 
-export type AnyHostView = HostView | ListedTelnetHost;
+export type AnyHostView = HostView | ListedTelnetHost | ListedSerialHost;
+
+export function isSshHost(host: AnyHostView): host is HostView {
+  return host.auth_kind !== undefined;
+}
+
+export function isSerialHost(host: AnyHostView): host is ListedSerialHost {
+  return "baud_rate" in host;
+}
 
 export function isTelnetHost(host: AnyHostView): host is ListedTelnetHost {
-  return host.auth_kind === undefined;
+  return !isSshHost(host) && !isSerialHost(host);
 }
 
 /**
@@ -71,8 +81,6 @@ export interface EventMap {
   "ssh://state": SessionStateEvent;
   "transfer://progress": TransferProgressEvent;
   "sftp://edit": RemoteEditEvent;
-  /** Hatoba is quitting with files being edited, and waits for `sftp_edit_quit`. */
-  "sftp://quit": RemoteEditQuitEvent;
   "ssh://connections": ConnectionsEvent;
   "ssh://forwards-lost": ForwardsLostEvent;
   "ai://mcp-status": McpServerStatus;
@@ -81,6 +89,8 @@ export interface EventMap {
   /** Another launch handed its command line to this window; `launch_take` returns it. */
   "app://launch": LaunchEvent;
   "window://close-prompt": ClosePromptEvent;
+  /** Hatoba was asked to quit, and waits for `app_quit_confirmed`. */
+  "app://quit": QuitEvent;
   "app://notification-click": NotificationTarget;
   "tray://update": TrayUpdateEvent;
   "app-menu://action": AppMenuEvent;

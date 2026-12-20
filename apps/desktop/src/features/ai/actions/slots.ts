@@ -3,6 +3,7 @@ import { useTabs, type TabSource } from "@/app/tabs";
 import {
   connectHost,
   connectTarget,
+  connectSerialHost,
   connectTelnetHost,
   connectTelnetTarget,
   openLocalTerminal,
@@ -35,12 +36,14 @@ import { focusInput, toggleAiPanel } from "./panel";
 import { giveBackQueued } from "./queued";
 import { lastChange, noteChange, rooms, runners } from "./runner";
 import { stopSideQuestion } from "./sideQuestions";
+import { dismissSuggestion, suggestionOutdated } from "./suggestions";
 
 let backgroundSeq = 0;
 
 function release(slotId: string) {
   noteChange(slotId);
   stopSideQuestion(slotId);
+  dismissSuggestion(slotId);
   if (slotWorking(slotId)) {
     toBackground(slotId);
   } else {
@@ -105,6 +108,7 @@ export function stopSlot(slotId: string) {
   if (runner) runner.abandon();
   else if (remoteRunning && conversationId) void api.ai_stop(conversationId).catch(() => {});
   stopSideQuestion(slotId);
+  dismissSuggestion(slotId);
   giveBackQueued(slotId);
 }
 
@@ -161,6 +165,8 @@ export async function reloadSlot(slotId: string) {
       loadFailed: false,
       remoteRunning: detail.running && !runners.has(slotId),
     }));
+    // Also while the panel is closed, with no input box to drop it.
+    if (suggestionOutdated(getSlot(slotId))) dismissSuggestion(slotId);
     if (remoteEnded) giveBackQueued(slotId);
   } catch (e) {
     if (reloadSeq.get(slotId) !== mine || getSlot(slotId).conversationId !== id) return;
@@ -264,15 +270,11 @@ export function openNotified({ tab, conversation_id }: NotificationTarget) {
 
 export async function connectConversation(source: TabSource | "local") {
   const before = new Set(useTabs.getState().tabs.map((x) => x.id));
-  if (source !== "local" && source.telnet) {
-    if (source.telnet.hostId !== null) connectTelnetHost(source.telnet.hostId);
-    else connectTelnetTarget(source.telnet.address, source.telnet.port);
-  } else
-    await (source === "local" || source.local
-      ? openLocalTerminal()
-      : source.hostId !== null
-        ? connectHost(source.hostId)
-        : connectTarget(source.target));
+  if (source === "local" || source.local) await openLocalTerminal();
+  else if (source.serial) await connectSerialHost(source.serial.hostId);
+  else if (!source.telnet) await (source.hostId !== null ? connectHost(source.hostId) : connectTarget(source.target));
+  else if (source.telnet.hostId !== null) connectTelnetHost(source.telnet.hostId);
+  else connectTelnetTarget(source.telnet.address, source.telnet.port);
   const tab = useTabs.getState().tabs.find((x) => !before.has(x.id));
   if (tab) moveSlot(HOME_SLOT, tab.id);
 }
@@ -344,6 +346,7 @@ export function resetForLock() {
           remoteRunning: false,
           compacting: false,
           side: null,
+          suggestion: null,
           loading: !!s.conversationId,
         },
       ]),

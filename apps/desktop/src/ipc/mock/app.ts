@@ -1,7 +1,7 @@
 import { defaultRightClick, defaultTerminalFont } from "@/lib/platform";
 import { ZOOM_STEPS, zoomStep } from "@/lib/zoom";
 import type { HatobaApi } from "../api";
-import type { PackageManager, Platform, StarPrompt } from "../types";
+import type { PackageManager, Platform, StarPrompt, UpdateProgress } from "../types";
 import * as D from "./data";
 import { applyPatch } from "./patch";
 import { delay, fail, type MockDeps } from "./shared";
@@ -16,7 +16,10 @@ type AppApi = Pick<
   | "cli_access_set"
   | "cli_activity_list"
   | "update_check"
+  | "update_download"
   | "update_install"
+  | "update_take_upgrade"
+  | "update_take_failed"
   | "activity_ping"
   | "settings_get"
   | "settings_save"
@@ -30,7 +33,6 @@ type AppApi = Pick<
   | "window_floating"
   | "window_zoom"
   | "window_hide_to_tray"
-  | "app_quit"
   | "app_menu_set"
   | "tray_set_menu"
   | "notification_show"
@@ -54,6 +56,21 @@ export function createAppMock(ctx: AppMockDeps): AppApi {
   const starPrompt: StarPrompt = {
     first_seen_at: q.get("star") === "due" ? Date.now() - 2 * 86_400_000 : Date.now(),
     done: false,
+  };
+  let upgradeTaken = false;
+  let failedTaken = false;
+  let updateDownloaded = false;
+  const downloadUpdate = async (onProgress: (p: UpdateProgress) => void) => {
+    if (updateDownloaded) return;
+    const total = 14_680_064;
+    for (let downloaded = 0; downloaded < total; downloaded += 524_288) {
+      if (updateDemo === "dropped" && downloaded > total * 0.4) fail("sync_offline", "GitHub could not be reached");
+      onProgress({ kind: "downloading", downloaded, total });
+      await delay(100);
+    }
+    onProgress({ kind: "downloading", downloaded: total, total });
+    if (updateDemo === "badsig") fail("update_signature", "Minisign error: the signature verification failed");
+    updateDownloaded = true;
   };
   const launches = q.get("launch")?.trim() ? [q.get("launch")!.trim().split(/\s+/)] : VISITOR ? [[VISITOR_HOST]] : [];
   let cliCommand = q.get("cli") === "access" || q.get("cli") === "outdated";
@@ -80,6 +97,7 @@ export function createAppMock(ctx: AppMockDeps): AppApi {
       local_user: "demo",
       device_name: platform === "macos" ? "Demo-MacBook" : "DEMO-PC",
       package_manager: packageManager,
+      installs_on_quit: packageManager === null,
       zoom: null,
     }),
     launch_take: async () => {
@@ -105,22 +123,26 @@ export function createAppMock(ctx: AppMockDeps): AppApi {
       await delay(800);
       if (updateDemo === "offline") fail("sync_offline", "GitHub could not be reached");
       if (updateDemo === "error") fail("internal", "the update endpoint answered HTTP 403");
-      if (updateDemo === "available" || updateDemo === "badsig" || updateDemo === "dropped")
+      if (updateDemo === "available" || updateDemo === "failed" || updateDemo === "badsig" || updateDemo === "dropped")
         return { current_version: version, update: D.AVAILABLE_UPDATE };
       return { current_version: version, update: null };
     },
+    update_download: downloadUpdate,
     update_install: async (onProgress) => {
-      const total = 14_680_064;
-      for (let downloaded = 0; downloaded < total; downloaded += 524_288) {
-        if (updateDemo === "dropped" && downloaded > total * 0.4) fail("sync_offline", "GitHub could not be reached");
-        onProgress({ kind: "downloading", downloaded, total });
-        await delay(100);
-      }
-      onProgress({ kind: "downloading", downloaded: total, total });
-      if (updateDemo === "badsig") fail("update_signature", "Minisign error: the signature verification failed");
+      await downloadUpdate(onProgress);
       onProgress({ kind: "installing" });
       // The real app closes here, and the installer starts the new version.
       return new Promise<void>(() => {});
+    },
+    update_take_upgrade: async () => {
+      if (updateDemo !== "upgraded" || upgradeTaken) return null;
+      upgradeTaken = true;
+      return { version, release_url: `https://github.com/scarletkc/Hatoba/releases/tag/v${version}` };
+    },
+    update_take_failed: async () => {
+      if (updateDemo !== "failed" || failedTaken) return null;
+      failedTaken = true;
+      return D.AVAILABLE_UPDATE.version;
     },
     activity_ping: async () => {},
 
@@ -150,7 +172,6 @@ export function createAppMock(ctx: AppMockDeps): AppApi {
     window_floating: async () => false,
     window_zoom: async (percent) => ({ zoom: zoomStep(percent), max: ZOOM_STEPS[ZOOM_STEPS.length - 1] }),
     window_hide_to_tray: async () => {},
-    app_quit: async () => {},
     app_menu_set: async () => {},
     tray_set_menu: async () => {},
     notification_show: async () => {},

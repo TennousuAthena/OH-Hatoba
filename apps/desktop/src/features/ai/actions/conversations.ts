@@ -1,10 +1,11 @@
 import { toast } from "@hatoba/ui";
-import { useVaultData } from "@/app/data";
+import { listHosts } from "@/app/data";
 import { getLocale, t } from "@/i18n";
 import { api } from "@/ipc/api";
+import { safeFileName } from "@/lib/fileName";
 import { pickSavePath } from "@/lib/native";
 import { hostInfo } from "../calls/hostInfo";
-import { conversationMarkdown, exportFileName } from "../history/exportMarkdown";
+import { conversationMarkdown } from "../history/exportMarkdown";
 import { forkModel, forkTitle } from "@/lib/ai/fork";
 import {
   catalogSyncState,
@@ -143,8 +144,7 @@ export async function exportConversation(id: string) {
   try {
     const detail = await api.ai_conversation_get(id);
     const conversation = detail.conversation;
-    const { hosts, telnetHosts } = useVaultData.getState();
-    const host = [...hosts, ...telnetHosts].find((h) => h.id === conversation.host_id);
+    const host = listHosts().find((h) => h.id === conversation.host_id);
     const when = new Intl.DateTimeFormat(getLocale(), { dateStyle: "medium", timeStyle: "short" });
     const text = conversationMarkdown(
       {
@@ -154,9 +154,9 @@ export async function exportConversation(id: string) {
       },
       { t, time: (ms) => when.format(ms) },
     );
-    const path = await pickSavePath(exportFileName(conversation.title, t("ai.export.fileName")), {
+    const path = await pickSavePath(`${safeFileName(conversation.title, t("ai.export.fileName"))}.md`, {
       name: "Markdown",
-      extension: "md",
+      extensions: ["md"],
     });
     if (!path) return;
     await api.save_text_file(path, text);

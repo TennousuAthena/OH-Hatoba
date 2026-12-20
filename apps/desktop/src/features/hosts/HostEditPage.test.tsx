@@ -10,10 +10,12 @@ const mockApi = {
   workspace_snapshot: vi.fn(async () => ({
     hosts: [] as HostView[],
     telnet_hosts: [],
+    serial_hosts: [],
     groups: [],
     tags: [],
     keys: [],
     proxies: [],
+    snippets: [],
   })),
   host_save: vi.fn(),
   host_delete: vi.fn(),
@@ -86,10 +88,12 @@ beforeEach(() => {
   mockApi.workspace_snapshot.mockResolvedValue({
     hosts: [HOST],
     telnet_hosts: [],
+    serial_hosts: [],
     groups: [],
     tags: [],
     keys: [],
     proxies: [],
+    snippets: [],
   });
   mockApi.host_save.mockResolvedValue(HOST);
   mockApi.host_delete.mockResolvedValue(undefined);

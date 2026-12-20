@@ -45,6 +45,7 @@ function fixture() {
   const exports = {};
   vm.runInNewContext(outputText, {
     exports,
+    canIUse: () => true,
     require(name) {
       if (name === "@kit.CoreFileKit") return { picker, fileIo, fileUri };
       if (name === "libhatoba.so") return { __esModule: true, default: native };
@@ -59,9 +60,26 @@ function fixture() {
     state,
     pick: names => call("pick_save_files", { names }),
     open: uri => call("open_save_target", { uri }),
-    single: defaultName => call("pick_save_path", { defaultName }),
+    single: (defaultName, extensions) => call("pick_save_path", { defaultName, extensions }),
+    capabilities: () => call("capabilities", {}),
   };
 }
+
+test("reports serial access independently of the system folder picker", async () => {
+  const { capabilities } = fixture();
+  const reply = await capabilities();
+  assert.equal(reply.ok, true);
+  assert.equal(reply.result.folderPicker, true);
+  assert.equal(reply.result.serialPort, false);
+});
+
+test("terminal export allows either plain text suffix and registers the selected name", async () => {
+  const { state, single } = fixture();
+  state.save = () => [uri("console.log")];
+  assert.deepEqual(await single("console.txt", ["txt", "log"]), success("grant://test/console.log"));
+  assert.deepEqual(state.picks, [{ newFileNames: ["console.txt"], fileSuffixChoices: ["Files|.txt,.log"] }]);
+  assert.deepEqual(state.grants, [[42, "console.log", true]]);
+});
 
 test("one default save request restores input order and opens only the requested descriptor", async () => {
   const { state, pick, open } = fixture();

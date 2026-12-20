@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::SyncKind;
+use crate::error::KeyParseErrorKind;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -61,7 +62,8 @@ pub struct HostView {
     pub group_id: Option<String>,
     pub tags: Vec<String>,
     pub favorite: bool,
-    /// Shared with Telnet hosts: lower comes first, and 0 (no place yet) after every place.
+    /// Shared by the hosts of every kind: lower comes first, and 0 (no place yet) after every
+    /// place.
     pub sort: i64,
     pub jump_host_id: Option<String>,
     /// With a jump host, the jump host's choice applies instead.
@@ -162,6 +164,75 @@ pub struct TelnetHostInput {
     pub ai_notes: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SerialParity {
+    None,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SerialFlowControl {
+    None,
+    /// RTS/CTS.
+    Hardware,
+    /// XON/XOFF.
+    Software,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SerialHostView {
+    pub id: String,
+    pub name: String,
+    pub baud_rate: u32,
+    pub data_bits: u8,
+    pub parity: SerialParity,
+    pub stop_bits: u8,
+    pub flow_control: SerialFlowControl,
+    /// The port it is on at this device, such as `COM3`, or `None` until one is chosen here.
+    /// Device-local, like `last_connected_at`.
+    pub serial_port: Option<String>,
+    pub group_id: Option<String>,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    /// The place in the hosts page's custom order, as for SSH hosts.
+    pub sort: i64,
+    pub note: String,
+    pub ai_notes: String,
+    pub updated_at: i64,
+    /// Device-local, as for SSH hosts.
+    pub last_connected_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct SerialHostInput {
+    pub id: Option<String>,
+    /// Empty to name the host after its port.
+    pub name: String,
+    pub baud_rate: u32,
+    pub data_bits: u8,
+    pub parity: SerialParity,
+    pub stop_bits: u8,
+    pub flow_control: SerialFlowControl,
+    /// Kept on this device only.
+    pub serial_port: Option<String>,
+    pub group_id: Option<String>,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub note: String,
+    /// At most 16 KB of UTF-8.
+    pub ai_notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SerialPortView {
+    pub path: String,
+    /// What the adapter calls itself, for a USB port.
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct GroupView {
     pub id: String,
@@ -241,7 +312,81 @@ pub struct ImportCandidate {
 pub struct ImportResult {
     pub hosts_created: u32,
     pub keys_imported: u32,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<ImportWarning>,
+}
+
+/// What an import left out of one host, or why it left out the host itself.
+#[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
+pub struct ImportWarning {
+    /// Its [`ImportCandidate::id`], because two hosts can have the same name.
+    pub id: String,
+    pub problems: Vec<ImportProblem>,
+}
+
+#[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImportProblem {
+    /// Not one of the files the user agreed to have read, as when it appeared after the preview.
+    KeyUnlisted {
+        path: String,
+    },
+    KeyUnreadable {
+        path: String,
+    },
+    KeyPassphrase {
+        path: String,
+    },
+    /// The host signs in with the SSH agent, which has to hold the key.
+    KeyOnSecurityKey {
+        path: String,
+    },
+    KeyRejected {
+        path: String,
+        reason: KeyParseErrorKind,
+    },
+    /// See [`ImportCandidate::kept_key`].
+    KeyKept {
+        key: String,
+    },
+    /// See [`ImportCandidate::skipped_proxy`].
+    ProxySkipped {
+        proxy: String,
+    },
+    ProxyRejected {
+        proxy: String,
+        reason: ImportProxyReason,
+    },
+    JumpMissing {
+        jump: String,
+    },
+    /// Never holds the value, which can be a secret.
+    EnvRejected {
+        name: String,
+        reason: ImportEnvReason,
+    },
+    NoteTooLong,
+    /// The host was not imported.
+    HostTooLarge,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportProxyReason {
+    Address,
+    Username,
+    UsernameColon,
+    TooLong,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportEnvReason {
+    Name,
+    NameTooLong,
+    Value,
+    ValueTooLong,
+    TooMany,
+    TooLarge,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -395,13 +540,33 @@ pub struct KeyGenerateInput {
     pub passphrase: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SnippetView {
+    pub id: String,
+    pub name: String,
+    /// It can have several lines.
+    pub command: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct SnippetInput {
+    /// `None` creates a new snippet.
+    pub id: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub tags: Vec<String>,
+}
+
 /// Every list the workspace holds in memory, read in one pass under a single vault lock.
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct WorkspaceSnapshot {
     pub hosts: Vec<HostView>,
     pub telnet_hosts: Vec<TelnetHostView>,
+    pub serial_hosts: Vec<SerialHostView>,
     pub groups: Vec<GroupView>,
     pub tags: Vec<TagCount>,
     pub keys: Vec<KeyView>,
     pub proxies: Vec<ProxyView>,
+    pub snippets: Vec<SnippetView>,
 }

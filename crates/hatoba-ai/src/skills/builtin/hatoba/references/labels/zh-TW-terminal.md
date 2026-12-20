@@ -20,6 +20,26 @@ The labels that these files name in English, as the interface shows them in Trad
 | Restart | 重新啟動 |
 | Local Terminal Shell | 本機終端機的 shell |
 
+### Serial hosts
+
+| en | zh-TW |
+|---|---|
+| Serial | 序列埠 |
+| Protocol | 協定 |
+| Serial Port | 序列埠 |
+| Choose Port | 選擇序列埠 |
+| Serial Settings | 序列埠設定 |
+| Baud Rate | 鮑率 |
+| Common Rates | 常用鮑率 |
+| Data Bits | 資料位元 |
+| Parity | 同位元 |
+| None | 無 |
+| Stop Bits | 停止位元 |
+| Flow Control | 流量控制 |
+| Send Break | 傳送 Break |
+| More Actions | 更多動作 |
+| Reconnect | 重新連線 |
+
 ### The status bar
 
 | en | zh-TW |
@@ -30,6 +50,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Disconnected | 已中斷連線 |
 | via | 經由 |
 | Show Resource Usage | 顯示資源使用量 |
+| Snippets and History | 程式碼片段與歷史命令 |
 | Find in Terminal | 在終端機中尋找 |
 | Port Forwarding | 連接埠轉送 |
 | SFTP | SFTP |
@@ -60,6 +81,7 @@ The labels that these files name in English, as the interface shows them in Trad
 | Paste | 貼上 |
 | Select All | 全選 |
 | Find | 尋找 |
+| Export Text | 匯出文字 |
 | Ask AI | 詢問 AI |
 | Clear Scrollback | 清除捲動緩衝區 |
 | Edit Host | 編輯主機 |
@@ -80,17 +102,6 @@ The labels that these files name in English, as the interface shows them in Trad
 | Right-Click in Terminal | 終端機中的右鍵 |
 | Copy if selected, otherwise paste | 有選取時複製，否則貼上 |
 | Show context menu | 顯示選單 |
-
-### Command suggestions
-
-| en | zh-TW |
-|---|---|
-| Command suggestions | 命令建議 |
-| Search commands | 搜尋命令 |
-| No matching commands | 沒有符合的命令 |
-| Terminal | 終端機 |
-| Suggest commands | 輸入時提示命令 |
-| Clear Command History | 清除命令歷史記錄 |
 
 ### Terminal settings
 
@@ -130,6 +141,48 @@ The labels that these files name in English, as the interface shows them in Trad
 | Choose a Program | 選擇程式 |
 | General | 一般 |
 | Appearance | 外觀 |
+
+## `references/snippets.md`
+
+### The Snippets page
+
+| en | zh-TW |
+|---|---|
+| Snippets | 程式碼片段 |
+| No snippets yet | 還沒有程式碼片段 |
+| New Snippet | 新增程式碼片段 |
+| Name | 名稱 |
+| Command | 命令 |
+| Tags | 標籤 |
+| Search snippets | 搜尋程式碼片段 |
+| Edit Snippet | 編輯程式碼片段 |
+| Copy Command | 複製命令 |
+| Edit | 編輯 |
+| Delete | 刪除 |
+| Add | 新增 |
+| Save | 儲存 |
+
+### Pick one in a terminal
+
+| en | zh-TW |
+|---|---|
+| Snippets and History | 程式碼片段與歷史命令 |
+| Snippets | 程式碼片段 |
+| History | 歷史命令 |
+| Search commands | 搜尋命令 |
+| No matching commands | 沒有符合的命令 |
+| Terminal | 終端機 |
+| Confirm before pasting multiple lines | 貼上多行文字前確認 |
+| Save as Snippet | 存為程式碼片段 |
+| New Snippet | 新增程式碼片段 |
+
+### Command suggestions
+
+| en | zh-TW |
+|---|---|
+| Terminal | 終端機 |
+| Suggest commands | 輸入時提示命令 |
+| Clear Command History | 清除命令歷史記錄 |
 
 ## `references/sftp.md`
 
@@ -205,9 +258,9 @@ The labels that these files name in English, as the interface shows them in Trad
 | Upload the changes to “{name}”? | 上傳對「{name}」的修改？ |
 | Upload | 上傳 |
 | Discard Changes | 放棄修改 |
-| Their last saves haven’t uploaded to {host} yet. | 最近一次儲存還沒有上傳到 {host}。 |
-| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. | 最近一次儲存還沒有上傳到 {host}，而這個工作階段已中斷連線。重新連線後才能上傳。 |
-| Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. | 最近一次儲存還沒有上傳。Hatoba 鎖定期間不會上傳。 |
+| Their last saves haven’t uploaded to {host} yet. Discarding also deletes the temporary local copies, so the changes are lost. | 最近一次儲存還沒有上傳到 {host}。放棄修改後，本機的暫存副本也會刪除，這些修改會遺失。 |
+| Their last saves haven’t uploaded to {host}, and the session isn’t connected. Reconnect to upload them. Discarding also deletes the temporary local copies, so the changes are lost. | 最近一次儲存還沒有上傳到 {host}，而這個工作階段已中斷連線，重新連線後才能上傳。放棄修改後，本機的暫存副本也會刪除，這些修改會遺失。 |
+| Their last saves haven’t uploaded yet. Nothing uploads while Hatoba is locked. Discarded changes aren’t kept on this computer either. | 最近一次儲存還沒有上傳。Hatoba 鎖定期間不會上傳。放棄修改後，本機也不會保留。 |
 | Couldn’t open “{name}” in an editor. You can choose one in Settings → Terminal. | 無法在編輯器中開啟「{name}」。可以在設定 → 終端機中選擇編輯器。 |
 | {n} files didn’t upload. | {n} 個檔案沒有上傳。 |
 

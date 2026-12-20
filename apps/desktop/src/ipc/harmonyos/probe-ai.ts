@@ -88,7 +88,7 @@ export async function probeAiTransport(api: HatobaApi): Promise<void> {
       target: null,
       local: null,
       tab: false,
-      telnet: false,
+      device: null,
       session_id: null,
       disabled_mcp_servers: (await api.mcp_servers_list()).map((server) => server.id),
       permission_mode: "manual",

@@ -34,7 +34,8 @@ void connectHost().then((bridge) => {
       // exercise the same typed facade and Rust commands used by the production application.
       const api = await createHarmonyApi(bridge);
       const assert = (condition: boolean) => { if (!condition) throw new Error("Runtime check failed"); };
-      assert((await api.app_info()).platform === "harmonyos");
+      const info = await api.app_info();
+      assert(info.platform === "harmonyos" && !info.installs_on_quit);
       const password = "OH-Hatoba generated diagnostic vault only";
       const status = await api.vault_status();
       if (status.state === "uninitialized") await api.vault_create(password);
@@ -47,10 +48,21 @@ void connectHost().then((bridge) => {
         port: 2323, username: "fixture", password: null, group_id: null, tags: ["diagnostic"], favorite: false,
         proxy_mode: "direct", proxy_id: null, note: "", ai_notes: "" });
       assert((await api.telnet_hosts_list()).some((host) => host.id === telnet.id && host.port === 2323));
+      const snippet = await api.snippet_save({ id: null, name: "Generated snippet", command: "echo generated\r\n", tags: [] });
+      const serial = await api.serial_host_save({ id: null, name: "Generated serial configuration",
+        baud_rate: 115200, data_bits: 8, stop_bits: 1, parity: "none", flow_control: "none",
+        serial_port: null, group_id: null, tags: [], favorite: false, note: "", ai_notes: "" });
       await api.hosts_set_favorite([saved.id, telnet.id], true);
       const snapshot = await api.workspace_snapshot();
       assert(snapshot.hosts.some((host) => host.id === saved.id && host.favorite));
       assert(snapshot.telnet_hosts.some((host) => host.id === telnet.id && host.favorite));
+      assert(snapshot.snippets.some((item) => item.id === snippet.id && item.command === "echo generated"));
+      assert(snapshot.serial_hosts.some((host) => host.id === serial.id && host.serial_port === null));
+      await api.snippet_delete(snippet.id);
+      await api.serial_host_delete(serial.id);
+      const after = await api.workspace_snapshot();
+      assert(!after.snippets.some((item) => item.id === snippet.id));
+      assert(!after.serial_hosts.some((host) => host.id === serial.id));
       assert((await api.telnet_hosts_list()).some((host) => host.id === telnet.id && host.favorite));
       const duplicate = await api.telnet_host_duplicate(telnet.id);
       assert(duplicate.id !== telnet.id && duplicate.address === telnet.address);
@@ -79,7 +91,7 @@ void connectHost().then((bridge) => {
       await api.vault_unlock(password);
       assert((await api.vault_status()).state === "unlocked");
       unlisten();
-      const business = { typedFacade: true, vaultCreateOrReopen: true, hostCrudAndAgentPreservation: true, telnetHostCrud: true, commandHistoryIsolationAndClear: true, lockEvent: true, lockedReadDenied: true, unlock: true };
+      const business = { typedFacade: true, vaultCreateOrReopen: true, hostCrudAndAgentPreservation: true, telnetHostCrud: true, serialHostConfiguration: true, snippets: true, commandHistoryIsolationAndClear: true, lockEvent: true, lockedReadDenied: true, unlock: true };
       report.textContent = JSON.stringify({ native, business }, null, 2);
       console.info("OH-Hatoba shared business smoke rendered");
       const network = await bridge.invoke("host_network_probe") as { enabled?: boolean; checks?: Record<string, boolean> };

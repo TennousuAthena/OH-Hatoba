@@ -7,6 +7,8 @@ const MAX_PENDING = 64;
 const MAX_CHANNELS = 128;
 const MAX_FRAME = 256 * 1024;
 const MAX_JSON = 1024 * 1024;
+// JSON escaping can turn a single control character into six code units.
+const TEXT_CHUNK = MAX_JSON / 8;
 // Native Cloudflare and ChatGPT sign-in wait up to 15 minutes for a browser callback.
 // Leave the usual IPC budget for completing the exchange after the browser returns.
 const BROWSER_SIGN_IN_MS = 15 * 60_000;
@@ -36,6 +38,9 @@ export class HostBridge {
   }
 
   invoke(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (command === "save_text_file" && typeof args.contents === "string" && args.contents.length > TEXT_CHUNK) {
+      return this.exportText(args.path, args.contents);
+    }
     if (this.closed) return Promise.reject(failure("HarmonyOS host disconnected"));
     if (this.pending.size >= MAX_PENDING) return Promise.reject(failure("HarmonyOS request queue is full"));
     const id = ++this.sequence;
@@ -57,6 +62,22 @@ export class HostBridge {
         reject(failure("Could not send HarmonyOS request"));
       }
     });
+  }
+
+  private async exportText(path: unknown, text: string): Promise<null> {
+    // One in-flight part per selection. The native host stages the parts under
+    // its own grant and only writes the selected document after the last part.
+    const encoder = new TextEncoder();
+    let offset = 0;
+    for (let start = 0; start < text.length;) {
+      let end = Math.min(start + TEXT_CHUNK, text.length);
+      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+      const contents = text.slice(start, end);
+      await this.invoke("save_text_file", { path, contents, offset, last: end === text.length });
+      offset += encoder.encode(contents).length;
+      start = end;
+    }
+    return null;
   }
 
   channel(callback: (payload: unknown) => unknown): number {

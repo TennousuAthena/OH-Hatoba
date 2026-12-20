@@ -85,7 +85,7 @@ fn five_hundred_transfers_preserve_picker_order_without_holding_descriptors() {
     for ((name, uri), handle) in names.iter().zip(&uris).zip(&handles) {
         assert!(handle.starts_with("grant://") && handle.ends_with(name));
         let mut args = request(handle, name);
-        files.start_download(&mut args).unwrap().queued();
+        files.start_download(&mut args).unwrap().handoff();
         let path = args["localPath"].as_str().unwrap();
         assert_eq!(files.output_uri(path).as_ref(), Some(uri));
         assert_eq!(Path::new(path).parent(), Some(files.directory.as_path()));
@@ -119,7 +119,7 @@ fn a_batch_handle_cannot_be_forged_repurposed_or_replayed() {
             .is_err()
     );
     let mut args = request(&handles[1], "two");
-    files.start_download(&mut args).unwrap().queued();
+    files.start_download(&mut args).unwrap().handoff();
     assert!(
         files
             .start_download(&mut request(&handles[1], "two"))
@@ -151,7 +151,7 @@ fn dropped_dispatch_removes_staging_and_discard_only_revokes_waiting_handles() {
     assert!(!Path::new(path).exists());
     assert!(files.output_uri(path).is_none());
     let mut args = request(&handles[1], "two");
-    files.start_download(&mut args).unwrap().queued();
+    files.start_download(&mut args).unwrap().handoff();
     let path = args["localPath"].as_str().unwrap();
     files.discard_targets(&json!({"handles": handles})).unwrap();
     assert_eq!(files.output_uri(path).as_deref(), Some("file://b"));
@@ -194,7 +194,7 @@ fn another_batch_cannot_reserve_a_waiting_or_running_target_until_release() {
     assert!(conflicting_batch().is_err());
     assert_eq!(files.downloads.lock().unwrap().waiting.len(), 1);
     let mut args = request(&first[0], "one");
-    files.start_download(&mut args).unwrap().queued();
+    files.start_download(&mut args).unwrap().handoff();
     let path = args["localPath"].as_str().unwrap();
     assert!(conflicting_batch().is_err());
     assert!(files.downloads.lock().unwrap().waiting.is_empty());
@@ -220,7 +220,7 @@ async fn a_late_picker_descriptor_is_consumed_once_and_release_preserves_the_sav
     let name = "a".repeat(255);
     let handles = select(&files, &[&name], &["file://renamed"]);
     let mut args = request(&handles[0], &name);
-    files.start_download(&mut args).unwrap().queued();
+    files.start_download(&mut args).unwrap().handoff();
     let path = args["localPath"].as_str().unwrap();
     assert!(!path.contains(&name));
     fs::write(path, b"complete").unwrap();
@@ -243,7 +243,7 @@ async fn closing_before_commit_keeps_existing_bytes_and_blocks_new_downloads() {
     let files = grants();
     let handles = select(&files, &["one", "two"], &["file://a", "file://b"]);
     let mut args = request(&handles[0], "one");
-    files.start_download(&mut args).unwrap().queued();
+    files.start_download(&mut args).unwrap().handoff();
     let path = args["localPath"].as_str().unwrap();
     fs::write(path, b"replacement").unwrap();
     let target = files.directory.join("untouched");
@@ -274,7 +274,7 @@ async fn single_document_download_still_uses_the_original_write_descriptor() {
     let handle = unsafe { files.register(file.as_raw_fd(), "local.txt", true) }.unwrap();
     drop(file);
     let mut args = request(&handle, "remote.txt");
-    files.start_download(&mut args).unwrap().queued();
+    files.start_download(&mut args).unwrap().handoff();
     let path = args["localPath"].as_str().unwrap();
     assert!(files.output_uri(path).is_none());
     fs::write(path, b"single").unwrap();

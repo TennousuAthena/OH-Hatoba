@@ -128,6 +128,9 @@ pub struct LocalPrefs {
     /// Check GitHub for a newer release once after the first unlock of each launch.
     /// On by default; the request carries no identifier.
     pub auto_update_check: bool,
+    /// Download the release a check finds and install it when the user quits. Counts only while
+    /// `auto_update_check` is on.
+    pub auto_update_install: bool,
     /// The permission mode new conversations start in on this device.
     pub ai_permission_mode: AiPermissionMode,
     /// The user confirmed the first switch to bypass on this device.
@@ -135,6 +138,9 @@ pub struct LocalPrefs {
     /// A system notification when a conversation finishes a turn or waits for approval
     /// while the window is not focused.
     pub ai_notifications: bool,
+    /// After a reply, the conversation's model suggests the user's next message in the empty
+    /// input box. Off by default: each suggestion is one more request to the provider.
+    pub ai_prompt_suggestions: bool,
     pub ai_panel_open: bool,
     /// The AI panel's width in CSS pixels.
     pub ai_panel_width: u32,
@@ -188,9 +194,11 @@ impl Default for LocalPrefs {
             ui_zoom: 100,
             host_probe: true,
             auto_update_check: true,
+            auto_update_install: true,
             ai_permission_mode: AiPermissionMode::Manual,
             ai_bypass_confirmed: false,
             ai_notifications: true,
+            ai_prompt_suggestions: false,
             ai_panel_open: false,
             ai_panel_width: 380,
             sidebar_width: 200,

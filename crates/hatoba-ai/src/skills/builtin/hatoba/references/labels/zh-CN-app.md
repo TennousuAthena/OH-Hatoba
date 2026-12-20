@@ -21,6 +21,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Hosts | 主机 |
 | Port Forwarding | 端口转发 |
 | Keys | 密钥库 |
+| Snippets | 代码片段 |
 | Sessions | 会话 |
 | New Session | 新建会话 |
 | Connect to Host | 连接主机 |
@@ -43,6 +44,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Connection failed | 连接失败 |
 | Disconnected | 已断开 |
 | Show Resource Usage | 显示资源占用 |
+| Snippets and History | 代码片段与历史命令 |
 | Find in Terminal | 在终端中查找 |
 | SFTP | SFTP |
 | More Actions | 更多操作 |
@@ -353,6 +355,7 @@ The labels that these files name in English, as the interface shows them in Simp
 | Help | 帮助 |
 | Check for Updates | 检查更新 |
 | Update to v{version} | 更新到 v{version} |
+| Restart and Update to v{version} | 重启并更新到 v{version} |
 | Report a Problem | 反馈问题 |
 | About Hatoba | 关于 Hatoba |
 | Window | 窗口 |

@@ -619,14 +619,6 @@ pub fn sftp_edit_list(state: State<'_, AppState>) -> Vec<RemoteEditView> {
     state.edits.list()
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
-#[cfg(feature = "desktop-host")]
-pub fn sftp_edit_quit(app: AppHandle, state: State<'_, AppState>) {
-    state.edits.allow_quit();
-    app.exit(0);
-}
-
 #[cfg(feature = "desktop-host")]
 fn editor(vault: &hatoba_core::vault::Vault) -> Option<String> {
     crate::prefs::read(vault).ok()?.sftp_editor

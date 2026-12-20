@@ -1,42 +1,36 @@
-"""Build the folder that Partner Center imports Hatoba's Store listing from.
+"""Read and check the text and images of Hatoba's Store listing.
 
-usage: python packaging/microsoft-store/build.py [--out DIR] [--check]
+usage: python packaging/microsoft-store/build.py
 
-Takes the text from en.md, zh-CN.md, zh-TW.md, ja.md and README.md, the images that README.md and
-each language's Screenshots section name, and the layout of template.csv, an empty listing that
-Partner Center exported. Writes Hatoba.csv and the images it names to DIR, by default
-out/HatobaStore next to this script. --check reads and checks everything without writing.
+Takes the text from en.md, zh-CN.md, zh-TW.md, ja.md and README.md, and the images that README.md
+and each language's Screenshots section name. submit.py sends what this reads to the Store. Run by
+itself, this script checks all of it and changes nothing.
 """
-import argparse
-import csv
-import io
 import re
-import shutil
 import struct
 import sys
-import tempfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CSV_NAME = "Hatoba.csv"
-
-# Partner Center names the language columns in the language of its own interface: these are the
-# headings of template.csv, which came from the Chinese one.
-COLUMNS = {"中文(繁体)": "zh-TW", "中文(简体)": "zh-CN", "日语": "ja", "英语": "en"}
 LANGUAGES = ("en", "zh-CN", "zh-TW", "ja")
 
 # Limits of an EXE app's listing, from Partner Center's form and Microsoft's "Add and edit Store
 # listing info" and "Screenshots and images" pages. How many features, search terms and
-# screenshots fit comes from the numbered fields of template.csv.
+# screenshots fit is how many numbered fields Partner Center's export of a listing has for each.
+MAX_FEATURES = 20
+MAX_SEARCH_TERMS = 7
+MAX_SCREENSHOTS = 10
 MAX_DESCRIPTION = 10_000
 # Partner Center takes 1,000 characters, but some of its views show only the first 270.
 MAX_SHORT_DESCRIPTION = 270
 MAX_FEATURE = 200
 MAX_LICENSE_TERMS = 10_000
-MAX_SEARCH_TERM = 40
+# Ten fewer than Partner Center's form takes: the submission API, which submit.py sends them to,
+# refuses a longer one.
+MAX_SEARCH_TERM = 30
 MAX_SEARCH_TERM_WORDS = 21
 MAX_IMAGE_BYTES = 50_000_000
 BOX_ART_SIZES = {(1080, 1080), (2160, 2160)}
@@ -49,13 +43,12 @@ SECTIONS = ("Short description", "Description", "Product features", "Keywords", 
 # asterisk or underscore counts where it can open emphasis, at the start of a word before a non-space.
 INLINE_MARKDOWN = re.compile(r"`|\*\*|__|~~|\]\(|<[A-Za-z/!]|(?<![\w*])\*(?=\S)|(?<!\w)_(?=[^\s_])")
 BLOCK_MARKDOWN = re.compile(r"^(#|>|[-*+] |\d+[.)] |\|)")
-IMAGE_FIELD = re.compile(r"StoreLogos\d+|Screenshots\d+")
 LIST_ITEM = re.compile(r"^(\d+)\. (\S.*)$")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 class ListingError(Exception):
-    """A problem in the listing's sources. Nothing is written while one exists."""
+    """A problem in the listing's sources. Nothing is sent to the Store while one exists."""
 
 
 @dataclass
@@ -196,6 +189,12 @@ def check_limits(listing, where):
         if len(text) > limit:
             raise ListingError(f"{where(name)} has {len(text)} characters, more than the {limit} the Store takes: {text}")
 
+    def at_most_items(items, limit, name):
+        if len(items) > limit:
+            raise ListingError(f"{where(name)} has {len(items)} items, more than the {limit} the Store takes")
+
+    at_most_items(listing.features, MAX_FEATURES, "Product features")
+    at_most_items(listing.keywords, MAX_SEARCH_TERMS, "Keywords")
     at_most(listing.short_description, MAX_SHORT_DESCRIPTION, "Short description")
     at_most("\n\n".join(listing.description), MAX_DESCRIPTION, "Description")
     at_most(listing.license_terms, MAX_LICENSE_TERMS, "Applicable license terms")
@@ -240,10 +239,10 @@ def read_shared(path):
             raise ListingError(f"{rel(path)}, {name} is empty")
         return value
 
-    # The CSV leaves these empty, so the README must not give them a value.
+    # Nothing sends these to the Store, so the README must not give them a value.
     for name in ("What's new in this version", "Additional system requirements"):
         if not re.match(r"Empty\b", cell(name)):
-            raise ListingError(f"{rel(path)}, {name} must start with Empty: the CSV leaves it empty")
+            raise ListingError(f"{rel(path)}, {name} must start with Empty: nothing sends it to the Store")
 
     def image(name):
         files = re.findall(r"`([^`]+\.png)`", cell(name))
@@ -262,6 +261,8 @@ def read_shared(path):
         raise ListingError(f"{rel(path)}, Screenshots must name every PNG in backticks: {cell('Screenshots')}")
     if len(set(screenshots)) != len(screenshots):
         raise ListingError(f"{rel(path)}, Screenshots names a PNG twice: {cell('Screenshots')}")
+    if len(screenshots) > MAX_SCREENSHOTS:
+        raise ListingError(f"{rel(path)}, Screenshots names {len(screenshots)} PNGs, more than the {MAX_SCREENSHOTS} the Store takes")
     return Shared(
         product_name=text("Product name"),
         copyright=text("Copyright and trademark info"),
@@ -270,6 +271,27 @@ def read_shared(path):
         poster_art=image("2:3 poster art"),
         screenshots=screenshots,
     )
+
+
+@dataclass
+class Listings:
+    shared: Shared
+    by_language: dict  # language -> Listing
+    screenshots: dict  # language -> its screenshots' files, in the order the listing shows them
+
+
+def read_listings(here=HERE, root=ROOT):
+    """Reads and checks the text and the images of every language."""
+    shared = read_shared(here / "README.md")
+    check_image(shared.box_art, "box art")
+    check_image(shared.poster_art, "poster art")
+    by_language, screenshots = {}, {}
+    for lang in LANGUAGES:
+        by_language[lang] = read_listing(here / f"{lang}.md", root)
+        screenshots[lang] = [by_language[lang].screenshots / name for name in shared.screenshots]
+        for path in screenshots[lang]:
+            check_image(path, "a screenshot")
+    return Listings(shared, by_language, screenshots)
 
 
 def png_size(path):
@@ -313,161 +335,18 @@ def check_image(path, kind):
         raise ListingError(f"{rel(path)} is {width}×{height}, a size the Store doesn't take for {kind}")
 
 
-def read_template(path):
-    if not path.is_file():
-        raise ListingError(f"{rel(path)} is missing")
-    with path.open(encoding="utf-8-sig", newline="") as file:
-        rows = list(csv.reader(file))
-    if not rows or rows[0][:2] != ["Field", "Type"]:
-        raise ListingError(f"{rel(path)} must start with the columns Field and Type")
-    header = rows[0]
-    unknown = [name for name in header[2:] if name not in COLUMNS]
-    if unknown:
-        raise ListingError(f"{rel(path)} has a language column this script doesn't know: {unknown[0]}")
-    missing = [lang for lang in LANGUAGES if lang not in [COLUMNS[name] for name in header[2:]]]
-    if missing:
-        raise ListingError(f"{rel(path)} has no column for {missing[0]}")
-    fields = []
-    for number, row in enumerate(rows[1:], 2):
-        if len(row) != len(header):
-            raise ListingError(f"{rel(path)}:{number} has {len(row)} cells, and the header {len(header)}")
-        if any(row[2:]):
-            raise ListingError(f"{rel(path)}:{number} has a value: the template must be an empty export")
-        if row[0] in [field for field, _ in fields]:
-            raise ListingError(f"{rel(path)}:{number} repeats the field {row[0]}")
-        fields.append((row[0], row[1]))
-    return header, fields
-
-
-def numbered(fields, prefix, items, where):
-    slots = [field for field, _ in fields if re.fullmatch(rf"{prefix}\d+", field)]
-    if len(items) > len(slots):
-        raise ListingError(f"{where} has {len(items)} items, and the template has room for {len(slots)}")
-    return {f"{prefix}{number}": item for number, item in enumerate(items, 1)}
-
-
-@dataclass
-class Build:
-    csv: bytes
-    images: dict  # file name in the folder -> source file
-
-
-def build(here=HERE, root=ROOT):
-    header, fields = read_template(here / "template.csv")
-    shared = read_shared(here / "README.md")
-    check_image(shared.box_art, "box art")
-    check_image(shared.poster_art, "poster art")
-    images = {shared.box_art.name: shared.box_art, shared.poster_art.name: shared.poster_art}
-    values = {}
-    for lang in LANGUAGES:
-        path = here / f"{lang}.md"
-        listing = read_listing(path, root)
-        screenshots = []
-        for name in shared.screenshots:
-            source = listing.screenshots / name
-            check_image(source, "a screenshot")
-            screenshots.append(f"{lang}-{name}")
-            images[screenshots[-1]] = source
-        values[lang] = {
-            "ProductName": shared.product_name,
-            "Description": "\n\n".join(listing.description),
-            "ShortDescription": listing.short_description,
-            **numbered(fields, "ProductFeatures", listing.features, f"{rel(path)}, Product features"),
-            **numbered(fields, "SearchTerms", listing.keywords, f"{rel(path)}, Keywords"),
-            "Applicable license terms": listing.license_terms,
-            "Copyright": shared.copyright,
-            "DevelopedBy": shared.developed_by,
-            "StoreLogos1": shared.box_art.name,
-            "StoreLogos2": shared.poster_art.name,
-            **numbered(fields, "Screenshots", screenshots, f"{rel(here / 'README.md')}, Screenshots"),
-        }
-    names = {field for field, _ in fields}
-    for lang, filled in values.items():
-        for field in filled:
-            if field not in names:
-                raise ListingError(f"template.csv has no {field} field for {lang}")
-    if len(images) != 2 + len(LANGUAGES) * len(shared.screenshots):
-        raise ListingError("Two images would get the same file name in the folder")
-
-    rows = [header] + [[field, kind, *(values[COLUMNS[name]].get(field, "") for name in header[2:])] for field, kind in fields]
-    data = encode(rows)
-    if list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""))) != rows:
-        raise ListingError("Hatoba.csv doesn't read back as the rows it was written from")
-    return Build(csv=data, images=images)
-
-
-def encode(rows):
-    """Writes CSV as Partner Center's export is: UTF-8 with a BOM, LF, and no line break after the last row."""
-    buffer = io.StringIO()
-    csv.writer(buffer, lineterminator="\n").writerows(rows)
-    return buffer.getvalue()[:-1].encode("utf-8-sig")
-
-
-def earlier_build(out):
-    """The files of an earlier build in `out`, Hatoba.csv and the images it names, or None."""
-    try:
-        with (out / CSV_NAME).open(encoding="utf-8-sig", newline="") as file:
-            rows = list(csv.reader(file))
-    except (OSError, UnicodeDecodeError, csv.Error):
-        return None
-    return {CSV_NAME} | {cell for row in rows[1:] if row and IMAGE_FIELD.fullmatch(row[0]) for cell in row[2:] if cell}
-
-
-def write(result, out, here=HERE):
-    out = out.resolve()
-    sources = {here.resolve()} | {path.resolve().parent for path in result.images.values()}
-    if out in sources:
-        raise ListingError(f"{rel(out)} holds the listing's sources: choose another folder")
-    if out.exists():
-        if not out.is_dir():
-            raise ListingError(f"{rel(out)} is not a folder")
-        # Replaces only an earlier build: a folder of a Hatoba.csv and the images it names, and nothing else.
-        entries = list(out.iterdir())
-        ours = earlier_build(out) if entries else set()
-        others = [entry.name for entry in entries if not (ours and entry.name in ours and entry.is_file())]
-        if others:
-            raise ListingError(f"{rel(out)} holds {others[0]}, which no earlier build wrote: choose an empty folder")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    # The new folder is complete before it takes the place of the old one.
-    staging = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
-    old = staging.with_name(f"{staging.name}-old")
-    try:
-        (staging / CSV_NAME).write_bytes(result.csv)
-        for name, source in result.images.items():
-            shutil.copyfile(source, staging / name)
-        if out.exists():
-            out.rename(old)
-            try:
-                staging.rename(out)
-            except OSError:
-                old.rename(out)
-                raise
-            shutil.rmtree(old)
-        else:
-            staging.rename(out)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, default=HERE / "out" / "HatobaStore")
-    ap.add_argument("--check", action="store_true", help="check the sources without writing anything")
-    args = ap.parse_args(argv)
+def main(here=HERE, root=ROOT):
     # A console in a legacy code page, such as GBK on Chinese Windows, lacks characters of the listing.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     try:
-        result = build()
-        if not args.check:
-            write(result, args.out)
+        listings = read_listings(here, root)
     except ListingError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    count = len(result.images)
-    print(f"Checked {CSV_NAME} and {count} images" if args.check else f"Wrote {CSV_NAME} and {count} images to {rel(args.out)}")
+    images = 2 + sum(len(files) for files in listings.screenshots.values())
+    print(f"Checked the text of {len(listings.by_language)} languages and {images} images")
     return 0
 
 

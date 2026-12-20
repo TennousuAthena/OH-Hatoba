@@ -154,6 +154,8 @@ The labels that these files name in English, as the interface shows them in Japa
 | Ask every time | 毎回確認する |
 | Minimize to tray | トレイに最小化 |
 | Quit Hatoba | Hatoba を終了 |
+| The AI assistant hasn’t finished | AI アシスタントの処理がまだ終わっていません |
+| Quit Anyway | このまま終了 |
 | Notify when the AI assistant finishes or needs approval | AI アシスタントの完了や確認待ちを通知 |
 | Use the hatoba command in terminals | ターミナルで hatoba コマンドを使う |
 | Let other programs use saved hosts | 他のプログラムに保存済みのホストを使わせる |
@@ -225,9 +227,13 @@ The labels that these files name in English, as the interface shows them in Japa
 | Software Update | ソフトウェアアップデート |
 | Check for Updates | アップデートを確認 |
 | Download and Install | ダウンロードしてインストール |
-| Install and Restart | インストールして再起動 |
+| Restart and Update | 再起動してアップデート |
+| Updating to v{version} | v{version} にアップデートしています |
+| Cancel | キャンセル |
+| Retry | 再試行 |
 | View on GitHub | GitHub で見る |
 | Automatically check for updates | アップデートを自動で確認 |
+| Automatically install updates | アップデートを自動でインストール |
 | Checking… | 確認しています… |
 | Hatoba is up to date. | 最新バージョンです。 |
 | Copy version | バージョンをコピー |
@@ -235,13 +241,17 @@ The labels that these files name in English, as the interface shows them in Japa
 | Source Code | ソースコード |
 | MIT License | MIT ライセンス |
 | Report a Problem | 問題を報告 |
-| Settings (update available) | 設定（アップデートあり） |
 | Enjoying Hatoba? | Hatoba は気に入りましたか？ |
 | Star | スターを付ける |
 | Update to v{version} | v{version} にアップデート |
+| Restart and Update to v{version} | 再起動して v{version} にアップデート |
 | Menu | メニュー |
 | Help | ヘルプ |
 | Hatoba v{version} is available. | 新しいバージョン v{version} があります。 |
+| v{version} installs when you quit Hatoba. | v{version} は Hatoba の終了時にインストールされます。 |
+| Hatoba updated to v{version} | v{version} にアップデートしました |
+| What’s New | 変更内容 |
+| Couldn’t update to v{version} | v{version} にアップデートできませんでした |
 | Copy Command | コマンドをコピー |
 | Installed with Scoop. Update it with {command}. | Scoop でインストールされています。{command} でアップデートしてください。 |
 | Installed from the AUR package hatoba-bin. Update it with your AUR helper. | AUR の hatoba-bin でインストールされています。AUR ヘルパーでアップデートしてください。 |
@@ -256,9 +266,12 @@ The labels that these files name in English, as the interface shows them in Japa
 | This key is protected by a passphrase. Enter it to continue. | この鍵はパスフレーズで保護されています。パスフレーズを入力してください。 |
 | Incorrect passphrase for this key. | 鍵のパスフレーズが正しくありません。 |
 | Unsupported key algorithm. Ed25519, ECDSA, RSA and ML-DSA hybrid keys are supported. | サポートされていない鍵アルゴリズムです。Ed25519、ECDSA、RSA、ML-DSA ハイブリッド鍵に対応しています。 |
+| Keys on a hardware security key can’t be imported. Add this key to your SSH agent, then set the host’s method to SSH Agent. | ハードウェアセキュリティキーの鍵はインポートできません。この鍵を SSH エージェントに追加し、ホストの認証方式を SSH Agent にしてください。 |
 | The private key is invalid or damaged. | 秘密鍵が無効か、破損しています。 |
 | This private key can’t be read. | この秘密鍵を読み込めません。 |
 | Ask Each Time | 毎回入力 |
+| Method | 方式 |
+| SSH Agent | SSH Agent |
 
 ### Locked, password and recovery
 
@@ -299,8 +312,10 @@ The labels that these files name in English, as the interface shows them in Japa
 | Couldn’t check for updates. Try again later. | アップデートを確認できませんでした。しばらくしてからもう一度お試しください。 |
 | Couldn’t install the update. Try again later. | アップデートをインストールできませんでした。しばらくしてからもう一度お試しください。 |
 | The downloaded update isn’t signed by Hatoba, so it wasn’t installed. | ダウンロードしたアップデートに Hatoba の有効な署名がないため、インストールしませんでした。 |
+| Couldn’t update to v{version} | v{version} にアップデートできませんでした |
 | Check for Updates | アップデートを確認 |
-| Download and Install | ダウンロードしてインストール |
+| Restart and Update | 再起動してアップデート |
+| Retry | 再試行 |
 | View on GitHub | GitHub で見る |
 
 ### Still not solved

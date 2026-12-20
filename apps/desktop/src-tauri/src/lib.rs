@@ -8,6 +8,7 @@ mod connection;
 mod convert;
 mod dashboard;
 mod deploy;
+mod device;
 mod dto;
 mod host;
 mod host_chain;
@@ -19,13 +20,13 @@ mod logging;
 mod notification;
 mod platform;
 mod prefs;
+mod quit;
 mod remote_edit;
 mod sign_in_page;
 mod ssh;
 mod ssh_agent;
 mod state;
 mod sync;
-mod telnet;
 mod terminal;
 mod tray;
 mod update;
@@ -33,8 +34,8 @@ mod update;
 use commands::{
     ai as ai_cmd, allowances, app, cli, dashboard as dashboard_cmd, deploy as deploy_cmd, forwards,
     history, hosts, import as import_cmd, keys, local as local_cmd, mcp as mcp_cmd,
-    memory as memory_cmd, proxies, quick, settings, sftp, skills, ssh as ssh_cmd, sync as sync_cmd,
-    telnet as telnet_cmd, terminal as terminal_cmd, vault,
+    memory as memory_cmd, proxies, quick, serial as serial_cmd, settings, sftp, skills, snippets,
+    ssh as ssh_cmd, sync as sync_cmd, telnet as telnet_cmd, terminal as terminal_cmd, vault,
 };
 // `crate::error`: `AppError`, which every command returns, is in a crate the assistant's shares.
 use hatoba_ipc::error;
@@ -60,13 +61,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             app::window_floating,
             app::window_hide_to_tray,
             app::app_quit,
+            app::app_quit_confirmed,
             app::app_menu_set,
             app::tray_set_menu,
             app::notification_show,
             app::save_text_file,
             app::activity_ping,
             app::update_check,
+            app::update_download,
             app::update_install,
+            app::update_take_upgrade,
+            app::update_take_failed,
             cli::launch_take,
             cli::cli_command_get,
             cli::cli_command_set,
@@ -154,6 +159,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             telnet_cmd::telnet_write_bytes,
             telnet_cmd::telnet_resize,
             telnet_cmd::telnet_close,
+            serial_cmd::serial_ports,
+            serial_cmd::serial_hosts_list,
+            serial_cmd::serial_host_save,
+            serial_cmd::serial_host_set_port,
+            serial_cmd::serial_host_delete,
+            serial_cmd::serial_host_duplicate,
+            serial_cmd::serial_open,
+            serial_cmd::serial_write,
+            serial_cmd::serial_write_bytes,
+            serial_cmd::serial_send_break,
+            serial_cmd::serial_close,
             terminal_cmd::terminal_ack,
             ssh_cmd::hostkey_respond,
             ssh_cmd::auth_prompt_respond,
@@ -163,6 +179,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             forwards::forward_start,
             forwards::forward_stop,
             forwards::connections_list,
+            snippets::snippet_save,
+            snippets::snippet_delete,
             sftp::sftp_home,
             sftp::sftp_list,
             sftp::sftp_stat,
@@ -181,7 +199,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sftp::sftp_edit_stop,
             sftp::sftp_edit_changed,
             sftp::sftp_edit_list,
-            sftp::sftp_edit_quit,
             sync_cmd::sync_status,
             sync_cmd::sync_test,
             sync_cmd::sync_configure,
@@ -257,6 +274,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ai_cmd::ai_compact,
             ai_cmd::ai_side_question,
             ai_cmd::ai_side_stop,
+            ai_cmd::ai_suggest_message,
+            ai_cmd::ai_suggest_stop,
             ai_cmd::ai_search,
             ai_cmd::ai_edit_resend,
             ai_cmd::ai_read_dropped_files,
@@ -308,7 +327,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dto::SessionStateEvent,
             dto::TransferProgressEvent,
             dto::RemoteEditEvent,
-            dto::RemoteEditQuitEvent,
             dto::ConnectionsEvent,
             dto::ForwardsLostEvent,
             dto::McpStatusEvent,
@@ -317,6 +335,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dto::LaunchEvent,
             dto::CliActivityEvent,
             dto::ClosePromptEvent,
+            dto::QuitEvent,
             dto::NotificationTarget,
             dto::TrayUpdateEvent,
             dto::AppMenuEvent,
@@ -362,7 +381,11 @@ pub fn run() {
                 app.manage(guard);
             }
 
-            let vault = hatoba_core::vault::Vault::open(&data_dir.join("vault.db"))?;
+            let vault_path = data_dir.join("vault.db");
+            if !vault_path.exists() {
+                update::note_fresh_install(&data_dir, &app.package_info().version.to_string());
+            }
+            let vault = hatoba_core::vault::Vault::open(&vault_path)?;
             let (window, mica) = platform::window::create_main_window(&handle)?;
             app.manage(state::AppState::new(vault, mica));
             // Copies of edited files that a crash left behind go.
@@ -450,17 +473,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Hatoba")
         .run(|app, event| match event {
-            // Saves of edited files that did not upload are asked about first. An update's restart
-            // cannot wait.
-            tauri::RunEvent::ExitRequested { api, code, .. }
-                if code != Some(tauri::RESTART_EXIT_CODE)
-                    && app
-                        .try_state::<state::AppState>()
-                        .is_some_and(|state| state.edits.holds_quit()) =>
-            {
-                api.prevent_exit();
-                platform::window::reopen_main(app);
-                let _ = tauri_specta::Event::emit(&dto::RemoteEditQuitEvent, app);
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                // An update's restart cannot wait, so the frontend asks before it starts the
+                // install.
+                if code != Some(tauri::RESTART_EXIT_CODE) && quit::asks(app) {
+                    api.prevent_exit();
+                } else if let Some(state) = app.try_state::<state::AppState>() {
+                    state.updates.exit_requested(code);
+                }
             }
             tauri::RunEvent::Exit => {
                 if let Some(state) = app.try_state::<state::AppState>() {
@@ -468,11 +488,10 @@ pub fn run() {
                     for (_, live) in state.local.take_all() {
                         live.close();
                     }
-                    for live in state.telnet.take_all() {
-                        live.close();
-                    }
+                    state.close_device_tabs();
                     state.edits.shutdown();
                 }
+                update::install_on_quit(app);
             }
             // macOS: a Dock click shows the window again. Every click counts, including one while
             // the window still leaves fullscreen and is visible, so it cancels a pending hide;

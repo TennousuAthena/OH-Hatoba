@@ -27,6 +27,25 @@ pub struct Grants {
     downloads: Mutex<downloads::Downloads>,
     closed: Arc<AtomicBool>,
 }
+/// Release on cancellation or failure. A queued download or the next part
+/// of a long text export takes over cleanup only after successful dispatch.
+pub(crate) struct PendingOutput<'a> {
+    files: &'a Grants,
+    path: Option<String>,
+}
+impl PendingOutput<'_> {
+    pub fn handoff(mut self) {
+        self.path.take();
+    }
+}
+impl Drop for PendingOutput<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            self.files.release(path);
+        }
+    }
+}
+
 impl Grants {
     pub fn cleanup_stale(cache: &Path) -> AppResult<()> {
         for entry in fs::read_dir(cache)? {
@@ -242,18 +261,63 @@ impl Grants {
             .map(|g| g.name.clone())
             .ok_or_else(|| AppError::invalid("path", "No read grant for document"))
     }
-    pub async fn write_text(&self, path: &str, contents: &str) -> AppResult<()> {
-        if !["txt", "md", "json"].contains(
-            &Path::new(path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or(""),
-        ) {
+    pub fn pending_output(&self, path: &str) -> PendingOutput<'_> {
+        PendingOutput {
+            files: self,
+            path: Some(path.to_owned()),
+        }
+    }
+    fn check_text_output(&self, path: &str) -> AppResult<()> {
+        if !Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ["txt", "log", "md", "json"]
+                    .iter()
+                    .any(|valid| ext.eq_ignore_ascii_case(valid))
+            })
+        {
             return Err(AppError::invalid("path", "Choose a text file"));
         }
         self.ensure_output(path)?;
+        Ok(())
+    }
+    pub async fn write_text(&self, path: &str, contents: &str) -> AppResult<()> {
+        self.check_text_output(path)?;
         tokio::fs::write(path, contents).await?;
         self.commit(path).await
+    }
+
+    /// The bridge splits long terminal logs before JSON encoding. Only the
+    /// private staging file sees intermediate writes, even if a part is lost.
+    pub async fn write_text_chunk(&self, path: &str, args: &Value) -> AppResult<()> {
+        let invalid = || AppError::invalid("contents", "Invalid text export part");
+        let offset = args["offset"].as_u64().ok_or_else(invalid)?;
+        let last = args["last"].as_bool().ok_or_else(invalid)?;
+        let text = args["contents"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        self.check_text_output(path)?;
+        let staged = PathBuf::from(path);
+        let contents = text.to_owned();
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let mut file = File::options()
+                .append(true)
+                .create_new(offset == 0)
+                .open(staged)?;
+            if file.metadata()?.len() != offset {
+                return Err(invalid());
+            }
+            file.write_all(contents.as_bytes())?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| AppError::internal("Could not stage text export"))??;
+        if last {
+            self.commit(path).await?;
+        }
+        Ok(())
     }
     fn ensure_output(&self, path: &str) -> AppResult<OwnedFd> {
         if self.closed.load(Ordering::Acquire) {
@@ -336,6 +400,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hatoba-grant-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         dir
+    }
+    #[tokio::test]
+    async fn text_grants_stage_utf8_parts_before_committing_and_reject_gaps() {
+        let dir = area();
+        let grants = Grants::new(&dir).unwrap();
+        let output = dir.join("picked");
+        fs::write(&output, "keep until complete").unwrap();
+        let file = File::options().write(true).open(&output).unwrap();
+        for name in ["terminal.LOG", "terminal.log.exe"] {
+            let handle = unsafe { grants.register(file.as_raw_fd(), name, true) }.unwrap();
+            let mut args =
+                serde_json::json!({"path":handle, "contents":"中文🌊", "offset":0, "last":false});
+            grants.prepare("save_text_file", &mut args).unwrap();
+            let path = args["path"].as_str().unwrap().to_owned();
+            let result = grants.write_text_chunk(&path, &args).await;
+            if name.ends_with(".exe") {
+                assert!(result.is_err());
+            } else {
+                result.unwrap();
+                assert_eq!(fs::read_to_string(&output).unwrap(), "keep until complete");
+                args["offset"] = 11.into();
+                args["last"] = true.into();
+                assert!(grants.write_text_chunk(&path, &args).await.is_err());
+                assert_eq!(fs::read_to_string(&output).unwrap(), "keep until complete");
+                args["offset"] = 10.into();
+                args["contents"] = "\n".into();
+                grants.write_text_chunk(&path, &args).await.unwrap();
+            }
+            grants.release(&handle);
+            assert!(!Path::new(&path).exists());
+        }
+        assert_eq!(fs::read_to_string(&output).unwrap(), "中文🌊\n");
+        drop(grants);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn stale_cleanup_removes_only_owned_grant_directories() {

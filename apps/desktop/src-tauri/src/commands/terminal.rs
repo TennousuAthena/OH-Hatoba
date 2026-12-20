@@ -15,6 +15,8 @@ pub async fn terminal_ack(app: AppHandle, session_id: String, bytes: u32) {
         #[cfg(feature = "desktop-host")]
         if let Some(live) = state.local.find(&session_id) {
             live.credits.release(bytes);
+        } else if let Some(live) = state.serial.find(&session_id) {
+            live.credits.release(bytes);
         }
     }
 }

@@ -23,6 +23,9 @@ pub struct AppInfo {
     pub device_name: String,
     /// Its presence turns the in-app update off; `None` for the installers from the GitHub release.
     pub package_manager: Option<PackageManager>,
+    /// Whether an update can install when the user quits. Not a deb package, which asks for an
+    /// administrator's password.
+    pub installs_on_quit: bool,
     /// The zoom already applied to the main window, so startup does not apply it a second time.
     pub zoom: Option<ZoomView>,
 }
@@ -53,7 +56,20 @@ pub struct WindowChromeEvent {
     feature = "desktop-host",
     tauri_specta(event_name = "window://close-prompt")
 )]
-pub struct ClosePromptEvent;
+pub struct ClosePromptEvent {
+    /// The conversations with unfinished work, which quitting would interrupt.
+    pub conversations: Vec<String>,
+}
+
+/// Hatoba was asked to quit and stays open: the WebView asks about the assistant's unfinished work
+/// and about edited files whose saves did not upload, then quits with `app_quit_confirmed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[cfg_attr(feature = "desktop-host", derive(tauri_specta::Event))]
+#[cfg_attr(feature = "desktop-host", tauri_specta(event_name = "app://quit"))]
+pub struct QuitEvent {
+    /// The conversations with unfinished work. Empty when only edited files keep Hatoba open.
+    pub conversations: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[cfg_attr(feature = "desktop-host", derive(tauri_specta::Event))]
@@ -89,7 +105,7 @@ pub enum AppSubmenuRole {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum AppMenuEntry {
-    /// One of Hatoba's own, which the frontend carries out on an [`AppMenuEvent`].
+    /// One of Hatoba's own. The frontend carries out most of them, on an [`AppMenuEvent`].
     Action {
         action: AppMenuAction,
         label: String,
@@ -111,7 +127,6 @@ pub enum StandardMenuItem {
     Hide,
     HideOthers,
     ShowAll,
-    Quit,
     Undo,
     Redo,
     Cut,
@@ -145,6 +160,7 @@ pub enum AppMenuAction {
     NextTab,
     PrevTab,
     Report,
+    Quit,
 }
 
 /// An item of Hatoba's own was chosen from the menu bar.
@@ -166,8 +182,7 @@ pub struct TrayMenuInput {
     pub lock: String,
     pub quit: String,
     pub can_lock: bool,
-    /// **Update to vX.Y.Z** while a check has found a newer release; without it the menu has no
-    /// such item.
+    /// Installs the newer release that a check found; without a label the menu has no such item.
     pub update: Option<String>,
     pub can_update: bool,
     pub forwards: String,
@@ -277,6 +292,14 @@ pub struct AvailableUpdate {
     pub notes: Option<String>,
     /// Unix ms.
     pub published_at: Option<i64>,
+    pub release_url: String,
+}
+
+/// The version this launch upgraded to, the first time it runs.
+#[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
+pub struct UpgradeNotice {
+    pub version: String,
+    /// The GitHub release of `version`, even when a newer one is out.
     pub release_url: String,
 }
 

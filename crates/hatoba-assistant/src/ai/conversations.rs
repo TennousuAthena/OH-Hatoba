@@ -54,6 +54,7 @@ impl AiManager {
             self.0.seen.forget(conversation_id);
             self.0.mcp.forget_offer(conversation_id);
             self.forget_no_raw(conversation_id);
+            guard(&self.0.answered_by).remove(conversation_id);
             self.forget_file_bases(conversation_id);
             self.forget_verdicts(conversation_id);
         }
@@ -86,13 +87,7 @@ impl AiManager {
                     "The conversation can be forked once its turn or compaction has ended.",
                 ));
             }
-            let hosts: Vec<(String, String)> = v
-                .hosts()
-                .into_iter()
-                .map(|(id, h)| (id, h.name))
-                .chain(v.telnet_hosts().into_iter().map(|(id, h)| (id, h.name)))
-                .collect();
-            (original, v.ai_entries(conversation_id)?, hosts)
+            (original, v.ai_entries(conversation_id)?, v.host_names())
         };
         // The stored JSON is copied as it is, raw messages included; the decoded entries decide
         // what is copied. Unreadable entries are left out, as from every request.

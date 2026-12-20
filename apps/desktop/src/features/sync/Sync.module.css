@@ -55,22 +55,6 @@
   text-wrap: pretty;
 }
 
-.spin i {
-  display: inline-block;
-  animation: spin 1.1s linear infinite;
-}
-
-:root[data-motion="reduce"] .spin i {
-  animation-duration: 1.1s !important;
-  animation-iteration-count: infinite !important;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Re-login (auth_failed) */
 .relogin {
   display: flex;
@@ -288,6 +272,8 @@
   border-top: 0.5px solid var(--line);
   border-left: 0.5px solid var(--line);
   overflow-wrap: anywhere;
+  /* Two versions of a command can differ in a line break alone. */
+  white-space: pre-wrap;
 }
 
 .mono {

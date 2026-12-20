@@ -18,7 +18,7 @@
 [![Mentioned in Awesome Rust](https://img.shields.io/badge/mentioned%20in-Awesome%20Rust-FC60A8?logo=awesomelists&logoColor=white)](https://github.com/rust-unofficial/awesome-rust#applications)
 [![Mentioned in Awesome Cloudflare](https://img.shields.io/badge/mentioned%20in-Awesome%20Cloudflare-FC60A8?logo=awesomelists&logoColor=white)](https://github.com/zhuima/awesome-cloudflare#%E5%85%B6%E4%BB%96)
 
-https://github.com/user-attachments/assets/cd33e989-36e3-4e17-bc7f-74d472c96078
+https://github.com/user-attachments/assets/5399e2f3-ba7a-495a-a44a-810d851abeec
 
 </div>
 
@@ -43,10 +43,10 @@ between your devices, and puts an AI assistant beside each terminal.
   your own computer, and searches the web. You approve its actions, or let Auto
   mode approve the safe ones. It works with an OpenAI-compatible or Anthropic
   API key or a ChatGPT plan, and supports skills and MCP servers.
-- **Hosts**: SSH and Telnet hosts with groups, tags, fuzzy search, and
-  proxies, plus `~/.ssh/config` import and ProxyJump for SSH. Type
-  `ssh user@host` or `telnet host` in the search box to connect without saving
-  a host.
+- **Hosts**: SSH, Telnet, and serial hosts with groups, tags, and fuzzy search.
+  SSH and Telnet connect through proxies, and SSH has ProxyJump and
+  `~/.ssh/config` import. Type `ssh user@host` or `telnet host` in the search
+  box to connect without saving a host.
 - **Coding agents**: Claude Code, Codex, DeepSeek Harness, and scripts run
   commands and copy files on your saved hosts with the `hatoba` command, while
   passwords and keys stay in Hatoba. The

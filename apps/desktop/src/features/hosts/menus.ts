@@ -1,10 +1,18 @@
-import type { MenuEntry } from "@hatoba/ui";
+import { tagColor, type MenuEntry } from "@hatoba/ui";
 import { dashboardSwitch, retryHost, setShownOnDashboard } from "@/features/dashboard/actions";
 import { DASHBOARD_COLUMNS, shownOnDashboard, type DashboardColumn } from "@/features/dashboard/logic";
 import type { HostReadout } from "@/features/dashboard/readings";
 import { canRetry } from "@/features/dashboard/views";
 import type { MessageKey, t as translateFn } from "@/i18n";
-import { isTelnetHost, type AnyHostView, type GroupView, type ImportSource, type TagCount } from "@/ipc/types";
+import {
+  isSerialHost,
+  isSshHost,
+  type AnyHostView,
+  type GroupView,
+  type ImportSource,
+  type TagCount,
+} from "@/ipc/types";
+import { canConnectHost } from "@/session/serial";
 import { IMPORT_APPS } from "./ImportDialog";
 import { LIST_SORTS, STATS_SORTS, isListSort, type HostSort } from "./ui";
 
@@ -30,7 +38,7 @@ export interface HostMenuContext {
 }
 
 export function buildHostStatsEntries(host: AnyHostView, ctx: HostMenuContext): MenuEntry[] {
-  if (!ctx.stats || isTelnetHost(host)) return [];
+  if (!ctx.stats || !isSshHost(host)) return [];
   const r = ctx.readouts[host.id];
   const included = shownOnDashboard(host, ctx.groupMap);
   const toggle = dashboardSwitch(host, ctx.groupMap);
@@ -41,7 +49,7 @@ export function buildHostStatsEntries(host: AnyHostView, ctx: HostMenuContext): 
           {
             label: ctx.t("hosts.menu.details"),
             icon: "chart-line",
-            hint: ctx.t("hosts.menu.detailsKey"),
+            shortcut: ctx.t("hosts.menu.detailsKey"),
             onSelect: () => ctx.onDetails(host.id),
           },
         ]
@@ -56,7 +64,12 @@ export function buildHostStatsEntries(host: AnyHostView, ctx: HostMenuContext): 
 export function buildHostMenuEntries(host: AnyHostView, ctx: HostMenuContext): MenuEntry[] {
   const { t } = ctx;
   return [
-    { label: t("hosts.menu.connect"), icon: "plugs-connected", onSelect: () => ctx.onConnect(host.id) },
+    {
+      label: t("hosts.menu.connect"),
+      icon: "plugs-connected",
+      disabled: !canConnectHost(host),
+      onSelect: () => ctx.onConnect(host.id),
+    },
     { label: t("hosts.menu.edit"), icon: "pencil-simple", onSelect: () => ctx.onEdit(host) },
     { label: t("hosts.menu.duplicate"), icon: "copy", onSelect: () => ctx.onDuplicate(host) },
     {
@@ -64,8 +77,10 @@ export function buildHostMenuEntries(host: AnyHostView, ctx: HostMenuContext): M
       icon: "star",
       onSelect: () => ctx.onFavorite([host], !host.favorite),
     },
-    { label: t("hosts.menu.copyAddress"), icon: "clipboard-text", onSelect: () => ctx.onCopyAddress(host) },
-    ...(host.has_password
+    ...(isSerialHost(host)
+      ? []
+      : [{ label: t("hosts.menu.copyAddress"), icon: "clipboard-text", onSelect: () => ctx.onCopyAddress(host) }]),
+    ...(!isSerialHost(host) && host.has_password
       ? [{ label: t("hosts.menu.copyPassword"), icon: "password", onSelect: () => ctx.onCopyPassword(host) }]
       : []),
     ...buildHostStatsEntries(host, ctx),
@@ -88,6 +103,7 @@ export function buildMultiHostMenuEntries(list: AnyHostView[], actions: MultiHos
     {
       label: t("hosts.menu.connect"),
       icon: "plugs-connected",
+      disabled: !list.some(canConnectHost),
       onSelect: () => actions.onConnectAll(list),
     },
     {
@@ -145,7 +161,12 @@ export function buildNewMenuEntries(t: Translator, onNewHost: () => void, onNewG
 
 export function buildImportMenuEntries(t: Translator, onImport: (source: ImportSource) => void): MenuEntry[] {
   return [
-    { label: t("hosts.import.sshConfig"), hint: "~/.ssh/config", onSelect: () => onImport("ssh_config") },
+    {
+      label: t("hosts.import.sshConfig"),
+      hint: "~/.ssh/config",
+      monoHint: true,
+      onSelect: () => onImport("ssh_config"),
+    },
     { kind: "separator" },
     ...Object.entries(IMPORT_APPS).map(([source, app]) => ({
       label: app,
@@ -186,6 +207,7 @@ export function buildTagsMenuEntries(
   return [
     ...tagList.map((tag) => ({
       label: tag.name,
+      dot: tagColor(tag.name),
       hint: String(tag.count),
       checked: activeTags.includes(tag.name),
       keepOpen: true,

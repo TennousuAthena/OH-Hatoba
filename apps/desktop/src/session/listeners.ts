@@ -1,7 +1,8 @@
 import { api } from "@/ipc/api";
 import { hostCapabilities } from "@/lib/hostServices";
-import { quitEditing, useEdits } from "./edits";
+import { useEdits } from "./edits";
 import { closeAuthPrompt, pushAuthPrompt, pushHostKeyPrompt } from "./prompts";
+import { quitHeld } from "./quit";
 import { routeAuthBanner, routeStateEvent } from "./session";
 import { watchTerminalAppearance } from "./theme";
 import { useTransfers } from "./transfers";
@@ -40,7 +41,7 @@ export function startSessionListeners() {
         loadingEdits = false;
         seenEdits.clear();
       });
-    void api.listen("sftp://quit", () => void quitEditing());
   }
+  void api.listen("app://quit", ({ conversations }) => quitHeld(conversations));
   watchTerminalAppearance();
 }
