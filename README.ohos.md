@@ -1,9 +1,14 @@
 # OH-Hatoba
 
 Hatoba 的 HarmonyOS 社区移植版，适用于 ARM64 **鸿蒙电脑（2in1）和鸿蒙平板**，最低声明为 HarmonyOS 6 / API20。
-当前[构建目标](platform/harmonyos/upstream.candidate.json)为上游 [v0.9.2](https://github.com/scarletkc/Hatoba/releases/tag/v0.9.2)。桌面回归仍有待排查项，
-[已验证基线](platform/harmonyos/upstream.json)暂未推进。保留上游提交历史和 README。
-应用显示名称与图标沿用上游 Hatoba；Hvigor 构建时直接同步桌面产品名称和原始 PNG 图标。
+应用名称和图标沿用上游 Hatoba。
+
+| 版本 | 适用范围 | 入口 |
+| --- | --- | --- |
+| [v0.9.2](https://github.com/scarletkc/Hatoba/releases/tag/v0.9.2) 开发分支 | 包含 SFTP 批量保存、代码片段和长日志导出，可从源码构建 | [构建](#构建) · [两台设备的升级记录](platform/harmonyos/docs/validation.md#candidate-092) |
+| v0.9.0 公开预发布版 | 提供未签名 HAP，含 HUKS 生物识别解锁，批量下载仍需逐个确认 | [下载与安装](#download-090) |
+
+<a id="download-090"></a>
 
 ## 下载与安装 · 已发布的 v0.9.0
 
@@ -32,15 +37,20 @@ a0391a0c297ae1711dcdaad5cc1e948743cad5fda1cc8e23d82f736bc8494d8b  Hatoba_0.9.0_h
   上游 AEAD。生物识别解锁使用 HUKS 保护本机副本，认证令牌和保险库密钥均不经过 Web。
 - 终端保持二进制帧，按 xterm 消费完成确认额度；触屏设备提供辅助按键，软键盘使用内容缩放避让。
 
-[v0.9.2 升级记录](platform/harmonyos/docs/validation.md#candidate-092)覆盖 MateBook Pro 和 MatePad Pro。
-两台设备都从 v0.9.0 升级到同一份构建，各通过两轮端到端测试和普通启动验证。
-平板还验证了触控、软键盘唤起与收起，以及切回应用后的选项保留。
+## 真机验证
 
-在 v0.9.0 验证中，MateBook Pro 和 MatePad Pro 均从 v0.8.10 覆盖升级到同一份本地签名的 v0.9.0 release 构建。
-两台设备各通过两轮端到端诊断和普通入口测试，覆盖已知主机管理、SSH、Telnet、SFTP 和端口转发。
-[电脑实测](platform/harmonyos/docs/validation.md#matebook-090)验证了窗口最大化、还原、最小化和切回前台。
-[平板实测](platform/harmonyos/docs/validation.md#matepad-090)验证了触控、浮动键盘唤起与收起、切回应用后的选项保留。
-桌面 Rust 回归尚有 5 项失败。
+[MateBook Pro](platform/harmonyos/docs/evidence/2026-12-20-2in1-092-e2e.json) 和
+[MatePad Pro](platform/harmonyos/docs/evidence/2026-12-20-tablet-092-e2e.json)
+均从 v0.9.0 覆盖升级到同一份 v0.9.2 构建，各通过两轮端到端测试和普通启动验证。
+两轮均覆盖 SSH、Telnet、SFTP 传输与取消、三类端口转发、代码片段和长日志导出。
+平板另测了触控、软键盘唤起与收起，以及切回应用后的选项保留。
+
+开发分支的[构建目标](platform/harmonyos/upstream.candidate.json)为 v0.9.2。
+[升级审计](platform/harmonyos/docs/evidence/2026-12-20-upstream-092-audit.json)保留了
+5 项桌面 Rust 回归失败，在同一台主机上用上游 v0.9.2 原版也能复现。
+[已验证基线](platform/harmonyos/upstream.json)暂未推进。
+
+## 使用限制
 
 本版不提供本地终端、stdio MCP、桌面 SSH Agent/CLI、外部程序编辑器、托盘和桌面自动更新。
 来自其他设备的这些配置会保留；本机能力控制执行和界面入口。
@@ -52,13 +62,15 @@ API20 基线设备、中文输入法、其他文件提供方和系统恢复仍�
 
 ## SFTP 批量下载
 
-当前开发分支在鸿蒙平板和鸿蒙电脑上使用系统批量保存窗口。选中多个远端文件后，
+v0.9.2 开发分支在鸿蒙平板和鸿蒙电脑上使用系统批量保存窗口。选中多个远端文件后，
 按回车或选择「下载」，每批最多 500 个文件只需确认一次保存位置。取消本批后，
 后续批次也会停止，之前已经排队的下载继续执行。单个文件仍可单独指定保存名称。
 
 系统可能在确认保存时预建空文件。传输失败或中途取消后，请检查目标文件是否完整。
 如果系统重命名后无法确定文件对应关系，应用会停止本批写入。可换到空目录后重试。
-本节描述的改动尚未包含在上面的 v0.9.0 预发布附件中。
+
+[MatePad Pro 的系统保存窗口测试](platform/harmonyos/docs/validation.md#sftp-batch-picker)在此前的独立测试构建上完成。
+两份文件共用一次确认，取消时没有创建下载任务。电脑上的系统保存窗口仍待实测。
 
 ## 使用生物识别解锁
 
