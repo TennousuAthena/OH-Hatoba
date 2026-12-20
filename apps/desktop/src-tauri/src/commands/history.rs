@@ -3,6 +3,8 @@
 use crate::host::State;
 use hatoba_core::LOCAL_SHELL_OWNER_PREFIX;
 use hatoba_core::vault::valid_id;
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -25,8 +27,7 @@ fn check_owner(owner: &str) -> AppResult<()> {
 }
 
 /// `owner` is the host's id, or `local:` and the shell's id (`LocalShellView.id`).
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn command_history_list(
     state: State<'_, AppState>,
     owner: String,
@@ -44,8 +45,7 @@ pub async fn command_history_list(
 /// command that is blank, starts with a space or is longer than 4,096 characters, nor for a host
 /// that is no longer saved. A quick connection keeps its commands in its tab and never sends them
 /// here.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn command_history_add(
     state: State<'_, AppState>,
     owner: String,
@@ -60,8 +60,7 @@ pub async fn command_history_add(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn command_history_remove(
     state: State<'_, AppState>,
     owner: String,
@@ -76,8 +75,7 @@ pub async fn command_history_remove(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn command_history_clear(state: State<'_, AppState>) -> AppResult<()> {
     state
         .with_unlocked_blocking(|v| Ok(v.command_history_clear()?))

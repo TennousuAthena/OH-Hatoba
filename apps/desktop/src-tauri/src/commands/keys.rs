@@ -6,6 +6,8 @@ use crate::host::{AppHandle, State};
 use hatoba_core::model::{Item, KeyAlgorithm as CoreAlg, SshKey};
 use hatoba_core::vault::Vault;
 use hatoba_ssh::{KeyAlgorithm as SshAlg, ParsedKey};
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::convert::{key_view, key_views, known_host_views};
@@ -133,8 +135,7 @@ fn saved_view(v: &Vault, id: &str) -> AppResult<KeyView> {
     Ok(key_view(id, saved, v))
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn keys_list(state: State<'_, AppState>) -> AppResult<Vec<KeyView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -145,8 +146,7 @@ pub async fn keys_list(state: State<'_, AppState>) -> AppResult<Vec<KeyView>> {
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn key_import(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -184,8 +184,7 @@ pub async fn key_import(
     Ok(view)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn key_generate(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -211,8 +210,7 @@ pub async fn key_generate(
     Ok(view)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn key_rename(app: AppHandle, id: String, name: String) -> AppResult<KeyView> {
     blocking(move || {
         let view = crate::state::state(&app).with_unlocked(|v| {
@@ -238,8 +236,7 @@ pub async fn key_rename(app: AppHandle, id: String, name: String) -> AppResult<K
 // jscpd:ignore-start
 // Only the frame every vault command has, which group_delete ends with too, matches here.
 /// The UI lists the hosts using the key before calling this; they fall back to "ask".
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn key_delete(app: AppHandle, id: String) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app).with_unlocked(|v| {
@@ -257,8 +254,7 @@ pub async fn key_delete(app: AppHandle, id: String) -> AppResult<()> {
 }
 // jscpd:ignore-end
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn known_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<KnownHostView>> {
     state
         .with_unlocked_blocking(|v| Ok(known_host_views(v)))
@@ -266,8 +262,7 @@ pub async fn known_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<Known
 }
 
 /// Forgets every key saved for the address and port, as `ssh-keygen -R` does.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn known_host_delete(app: AppHandle, host: String, port: u16) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app).with_unlocked(|v| {
@@ -294,8 +289,7 @@ pub async fn known_host_delete(app: AppHandle, host: String, port: u16) -> AppRe
 }
 
 /// Reads `path`, or `~/.ssh/known_hosts` when it is `None`.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn known_hosts_import_preview(
     state: State<'_, AppState>,
     path: Option<String>,
@@ -309,8 +303,7 @@ pub async fn known_hosts_import_preview(
 
 /// Reads the file again, and imports the keys among `ids` that its preview offered. Returns how
 /// many it imported.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn known_hosts_import(
     app: AppHandle,
     path: Option<String>,
@@ -329,8 +322,7 @@ pub async fn known_hosts_import(
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn key_public(state: State<'_, AppState>, id: String) -> AppResult<String> {
     state
         .with_unlocked_blocking(move |v| {
@@ -343,8 +335,7 @@ pub async fn key_public(state: State<'_, AppState>, id: String) -> AppResult<Str
 }
 
 /// The key travels on stdin, so nothing from it is interpreted by the remote shell.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn key_deploy(
     app: AppHandle,
     state: State<'_, AppState>,

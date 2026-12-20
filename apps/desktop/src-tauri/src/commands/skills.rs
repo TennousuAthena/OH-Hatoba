@@ -94,6 +94,18 @@ pub async fn skill_set_enabled(
     Ok(())
 }
 
+async fn read_import(
+    app: &AppHandle,
+    state: &AppState,
+    path: String,
+) -> AppResult<skills::SkillImport> {
+    if !state.is_unlocked() {
+        return Err(AppError::locked());
+    }
+    let name = crate::host::input_name(app, Path::new(&path)).await?;
+    blocking(move || read_named_source(Path::new(&path), Path::new(&name))).await
+}
+
 /// Nothing is saved.
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 #[cfg_attr(feature = "desktop-host", specta::specta)]
@@ -102,11 +114,7 @@ pub async fn skill_import_preview(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<SkillImportPreview> {
-    if !state.is_unlocked() {
-        return Err(AppError::locked());
-    }
-    let name = crate::host::input_name(&app, Path::new(&path)).await?;
-    let import = blocking(move || read_named_source(Path::new(&path), Path::new(&name))).await?;
+    let import = read_import(&app, &state, path).await?;
     state
         .with_unlocked_blocking(move |v| Ok(preview(v, &import)))
         .await
@@ -122,11 +130,7 @@ pub async fn skill_import(
     replace_id: Option<String>,
     rename: Option<String>,
 ) -> AppResult<SkillView> {
-    if !state.is_unlocked() {
-        return Err(AppError::locked());
-    }
-    let name = crate::host::input_name(&app, Path::new(&path)).await?;
-    let import = blocking(move || read_named_source(Path::new(&path), Path::new(&name))).await?;
+    let import = read_import(&app, &state, path).await?;
     let view = state
         .with_unlocked_blocking(move |v| {
             import_skill(v, import, replace_id.as_deref(), rename.as_deref())

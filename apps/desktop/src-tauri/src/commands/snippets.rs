@@ -1,5 +1,7 @@
 use crate::host::AppHandle;
 use hatoba_core::model::{Item, Snippet};
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 
 use super::hosts::{MAX_NAME_CHARS, tags_from_input};
 use crate::convert::snippet_view;
@@ -49,8 +51,7 @@ fn snippet_from_input(input: &SnippetInput) -> AppResult<Snippet> {
     })
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn snippet_save(app: AppHandle, input: SnippetInput) -> AppResult<SnippetView> {
     blocking(move || {
         let snippet = snippet_from_input(&input)?;
@@ -69,8 +70,7 @@ pub async fn snippet_save(app: AppHandle, input: SnippetInput) -> AppResult<Snip
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn snippet_delete(app: AppHandle, id: String) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app).with_unlocked(|v| {

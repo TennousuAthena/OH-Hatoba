@@ -5,6 +5,8 @@ use crate::host::{AppHandle, State};
 use hatoba_core::model::{Item, TELNET_PORT, TelnetHost};
 use hatoba_core::vault::Vault;
 use hatoba_telnet::{AutoLogin, TelnetEvent, TelnetSession};
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 use zeroize::Zeroizing;
 
 use crate::commands::hosts::{
@@ -70,8 +72,7 @@ pub fn telnet_host_from_input(
     })
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<TelnetHostView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -82,8 +83,7 @@ pub async fn telnet_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<Teln
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_host_save(app: AppHandle, input: TelnetHostInput) -> AppResult<TelnetHostView> {
     change_vault(app, move |v| {
         let existing = input.id.as_deref().map(|id| find(v, id)).transpose()?;
@@ -99,14 +99,12 @@ pub async fn telnet_host_save(app: AppHandle, input: TelnetHostInput) -> AppResu
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_host_delete(app: AppHandle, id: String) -> AppResult<()> {
     change_vault(app, move |v| Ok(v.delete_telnet_host(&id)?)).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_host_duplicate(app: AppHandle, id: String) -> AppResult<TelnetHostView> {
     change_vault(app, move |v| {
         let mut host = find(v, &id)?;
@@ -119,8 +117,7 @@ pub async fn telnet_host_duplicate(app: AppHandle, id: String) -> AppResult<Teln
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_host_copy_password(app: AppHandle, id: String) -> AppResult<()> {
     let state = crate::state::state(&app);
     let password = state.with_unlocked(|v| {
@@ -136,8 +133,7 @@ pub async fn telnet_host_copy_password(app: AppHandle, id: String) -> AppResult<
     crate::commands::hosts::copy_secret(&app, &state, password).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_open(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -165,8 +161,7 @@ pub async fn telnet_open(
 }
 
 /// Through this device's default proxy. The user logs in by hand.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_open_target(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -252,8 +247,7 @@ impl From<TelnetEvent> for DeviceEvent {
 
 // jscpd:ignore-start
 // IPC commands like local_write's: the bindings take their names and parameters from here.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_write(
     state: State<'_, AppState>,
     session_id: String,
@@ -263,8 +257,7 @@ pub async fn telnet_write(
 }
 
 /// Writes bytes as they are, for xterm's binary mouse reports (see `ssh_write_bytes`).
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_write_bytes(
     state: State<'_, AppState>,
     session_id: String,
@@ -285,8 +278,7 @@ fn write(state: &AppState, session_id: &str, data: Vec<u8>) -> AppResult<()> {
         .map_err(|_| AppError::not_found("session"))
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_resize(
     state: State<'_, AppState>,
     session_id: String,
@@ -299,8 +291,7 @@ pub async fn telnet_resize(
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn telnet_close(state: State<'_, AppState>, session_id: String) -> AppResult<()> {
     state.telnet.close(&session_id);
     Ok(())

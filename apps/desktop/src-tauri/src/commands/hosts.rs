@@ -7,6 +7,8 @@ use hatoba_core::model::{
     MAX_ITEM_PLAINTEXT_BYTES, check_host_env,
 };
 use hatoba_core::vault::Vault;
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 use zeroize::Zeroizing;
 
 use crate::convert::{group_view, group_views, host_view, host_views, tag_list};
@@ -208,16 +210,14 @@ pub fn host_from_input(
     })
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn workspace_snapshot(state: State<'_, AppState>) -> AppResult<WorkspaceSnapshot> {
     state
         .with_unlocked_blocking(|v| Ok(crate::convert::workspace_snapshot(v)))
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn hosts_list(state: State<'_, AppState>) -> AppResult<Vec<HostView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -228,16 +228,14 @@ pub async fn hosts_list(state: State<'_, AppState>) -> AppResult<Vec<HostView>> 
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn host_get(state: State<'_, AppState>, id: String) -> AppResult<HostView> {
     state
         .with_unlocked_blocking(move |v| Ok(host_view(&id, &find_host(v, &id)?, v)))
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn host_save(app: AppHandle, input: HostInput) -> AppResult<HostView> {
     blocking(move || {
         let view = crate::state::state(&app).with_unlocked(|v| {
@@ -261,8 +259,7 @@ pub async fn host_save(app: AppHandle, input: HostInput) -> AppResult<HostView> 
 }
 
 /// Writes only the hosts whose places change; ids that name no host are skipped.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn hosts_arrange(app: AppHandle, order: Vec<String>) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app).with_unlocked(|v| Ok(v.arrange_hosts(&order)?))?;
@@ -301,8 +298,7 @@ pub(crate) fn too_large_to_sync(vault: &Vault, item: &Item) -> AppResult<bool> {
     Ok(vault.sync_config()?.is_some() && item.plaintext_len()? > MAX_ITEM_PLAINTEXT_BYTES)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn host_delete(app: AppHandle, id: String) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app).with_unlocked(|v| {
@@ -319,8 +315,7 @@ pub async fn host_delete(app: AppHandle, id: String) -> AppResult<()> {
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn host_duplicate(app: AppHandle, id: String) -> AppResult<HostView> {
     blocking(move || {
         let view = crate::state::state(&app).with_unlocked(|v| {
@@ -421,8 +416,7 @@ fn delete_hosts(v: &mut Vault, ids: &[String]) -> (Batch, Vec<String>) {
 }
 
 /// Favorites or unfavorites hosts of any kind.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn hosts_set_favorite(app: AppHandle, ids: Vec<String>, favorite: bool) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app)
@@ -433,8 +427,7 @@ pub async fn hosts_set_favorite(app: AppHandle, ids: Vec<String>, favorite: bool
 }
 
 /// Deletes hosts of any kind, and stops the forwards of the SSH hosts it deleted.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn hosts_delete(app: AppHandle, ids: Vec<String>) -> AppResult<()> {
     blocking(move || {
         let (batch, ssh) =
@@ -448,8 +441,7 @@ pub async fn hosts_delete(app: AppHandle, ids: Vec<String>) -> AppResult<()> {
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn host_set_show_stats(
     state: State<'_, AppState>,
     id: String,
@@ -463,8 +455,7 @@ pub async fn host_set_show_stats(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn dashboard_set_shown(
     state: State<'_, AppState>,
     id: String,
@@ -481,8 +472,7 @@ pub async fn dashboard_set_shown(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn groups_list(state: State<'_, AppState>) -> AppResult<Vec<GroupView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -493,8 +483,7 @@ pub async fn groups_list(state: State<'_, AppState>) -> AppResult<Vec<GroupView>
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn group_save(app: AppHandle, input: GroupInput) -> AppResult<GroupView> {
     blocking(move || {
         let view = crate::state::state(&app).with_unlocked(|v| {
@@ -536,8 +525,7 @@ pub async fn group_save(app: AppHandle, input: GroupInput) -> AppResult<GroupVie
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn group_delete(app: AppHandle, id: String) -> AppResult<()> {
     blocking(move || {
         crate::state::state(&app).with_unlocked(|v| {
@@ -554,8 +542,7 @@ pub async fn group_delete(app: AppHandle, id: String) -> AppResult<()> {
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn tags_list(state: State<'_, AppState>) -> AppResult<Vec<TagCount>> {
     state
         .with_unlocked_blocking(|v| {
@@ -600,8 +587,7 @@ fn probe_targets(v: &Vault, ids: &[String]) -> Vec<(String, Option<ProbeTarget>)
 }
 
 /// TCP connect only (no authentication), 3 s timeout, probed concurrently.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn hosts_probe(
     state: State<'_, AppState>,
     ids: Vec<String>,
@@ -627,8 +613,7 @@ pub async fn hosts_probe(
 
 /// Copies from Rust, so the password never reaches the WebView, and clears it after the device's
 /// delay (90 s by default; 0 never clears it) if the clipboard still holds it.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn host_copy_password(app: AppHandle, id: String) -> AppResult<()> {
     let state = crate::state::state(&app);
     let password = state.with_unlocked(|v| match find_host(v, &id)?.auth {

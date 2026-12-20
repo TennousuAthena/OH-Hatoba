@@ -8,6 +8,8 @@ use hatoba_core::sync::{
     ConflictEntry, D1Backend, Resolution, SyncBackend, SyncConfig, WorkerBackend, clear_session,
     d1, flows, save_session,
 };
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 
 use crate::host::Event;
 
@@ -71,16 +73,14 @@ pub(crate) fn persist(
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_status(app: AppHandle) -> SyncStatus {
     crate::host::async_runtime::spawn_blocking(move || sync::status(&app))
         .await
         .expect("sync_status task panicked")
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_test(config: SyncConfigInput) -> AppResult<SyncTestResult> {
     let started = Instant::now();
     let result = match &config {
@@ -139,8 +139,7 @@ pub async fn sync_test(config: SyncConfigInput) -> AppResult<SyncTestResult> {
     })
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_configure(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -173,8 +172,7 @@ pub async fn sync_configure(
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_join(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -251,14 +249,12 @@ pub(crate) async fn joined_remote(
     let _ = sync::run_round(app).await;
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_now(app: AppHandle) -> AppResult<()> {
     sync::run_round(&app).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_login(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -294,14 +290,12 @@ pub async fn sync_login(
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_check_worker(app: AppHandle) {
     sync::recheck_worker(&app).await;
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_dismiss_worker_update(app: AppHandle) -> AppResult<()> {
     blocking(move || {
         if let Some(bundled) = sync::bundled_version() {
@@ -315,8 +309,7 @@ pub async fn sync_dismiss_worker_update(app: AppHandle) -> AppResult<()> {
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_set_auto(app: AppHandle, enabled: bool) {
     let _ = crate::host::async_runtime::spawn_blocking(move || {
         crate::state::state(&app).sync.set_auto(enabled);
@@ -332,8 +325,7 @@ pub async fn sync_set_auto(app: AppHandle, enabled: bool) {
 /// no round writes sync state after this returns or into a connection set up later (spec §6.3).
 /// Each setting is cleared even if clearing another fails, so a failed credential store cannot keep
 /// the sync configuration that would reconnect at the next unlock; the first error is returned.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let round = state.sync.end_connection().await;
     let cleared = [
@@ -349,8 +341,7 @@ pub async fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> AppR
         .map_err(AppError::from)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_devices(state: State<'_, AppState>) -> AppResult<Vec<DeviceView>> {
     let backend = state.sync.require_backend()?;
     let devices = flows::devices(&state.vault, backend.as_ref()).await?;
@@ -369,8 +360,7 @@ pub async fn sync_devices(state: State<'_, AppState>) -> AppResult<Vec<DeviceVie
         .collect())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_revoke_device(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -634,8 +624,7 @@ fn conflict_view(c: &ConflictEntry, hosts: &dyn Fn(&str) -> Option<String>) -> C
     }
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_conflicts(state: State<'_, AppState>) -> AppResult<Vec<ConflictView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -654,8 +643,7 @@ pub async fn sync_conflicts(state: State<'_, AppState>) -> AppResult<Vec<Conflic
 }
 
 /// `keep`: accept the automatic resolution. `restore`: re-apply the losing version as a new edit.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn sync_conflict_resolve(
     app: AppHandle,
     id: i64,

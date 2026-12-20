@@ -5,6 +5,8 @@ use hatoba_core::model::{Item, SerialHost};
 use hatoba_core::vault::Vault;
 #[cfg(feature = "desktop-host")]
 use hatoba_serial::{PortSettings, SerialError, SerialEvent, SerialSession};
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 
 use crate::commands::hosts::{
     MAX_NAME_CHARS, all_names, change_vault, check_ai_notes, check_group, check_item_size,
@@ -106,8 +108,7 @@ pub async fn serial_ports() -> Vec<SerialPortView> {
         .collect()
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn serial_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<SerialHostView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -118,8 +119,7 @@ pub async fn serial_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<Seri
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn serial_host_save(app: AppHandle, input: SerialHostInput) -> AppResult<SerialHostView> {
     change_vault(app, move |v| {
         let existing = input.id.as_deref().map(|id| find(v, id)).transpose()?;
@@ -138,8 +138,7 @@ pub async fn serial_host_save(app: AppHandle, input: SerialHostInput) -> AppResu
 }
 
 /// Changes only what this device keeps of the host, so nothing syncs.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn serial_host_set_port(
     state: State<'_, AppState>,
     id: String,
@@ -154,14 +153,12 @@ pub async fn serial_host_set_port(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn serial_host_delete(app: AppHandle, id: String) -> AppResult<()> {
     change_vault(app, move |v| Ok(v.delete_serial_host(&id)?)).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn serial_host_duplicate(app: AppHandle, id: String) -> AppResult<SerialHostView> {
     change_vault(app, move |v| {
         let mut host = find(v, &id)?;

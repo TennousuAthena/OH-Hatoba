@@ -10,7 +10,7 @@ use std::{
     os::fd::{BorrowedFd, OwnedFd},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -147,11 +147,15 @@ impl Grants {
         );
         Ok(handle)
     }
-    pub fn resolve(&self, handle: &str, write: bool) -> AppResult<String> {
+    fn active_entries(&self) -> AppResult<MutexGuard<'_, HashMap<String, Grant>>> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if self.closed.load(Ordering::Acquire) {
             return Err(AppError::invalid("path", "Document grant expired"));
         }
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(entries)
+    }
+    pub fn resolve(&self, handle: &str, write: bool) -> AppResult<String> {
+        let entries = self.active_entries()?;
         let grant = entries
             .get(handle)
             .filter(|g| g.write == write)
@@ -320,10 +324,7 @@ impl Grants {
         Ok(())
     }
     fn ensure_output(&self, path: &str) -> AppResult<OwnedFd> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(AppError::invalid("path", "Document grant expired"));
-        }
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = self.active_entries()?;
         entries
             .values()
             .find(|g| g.write && g.path == Path::new(path))

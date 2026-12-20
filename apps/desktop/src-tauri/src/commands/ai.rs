@@ -20,6 +20,8 @@ use hatoba_core::model::{
     AiProvider, AiSettings, Item, SETTINGS_ID, SearchKind as CoreSearchKind, SearchProvider,
 };
 use hatoba_core::{SnapshotKey, Vault};
+#[cfg(feature = "desktop-host")]
+use tauri::command;
 use zeroize::Zeroizing;
 
 use crate::dto::{
@@ -313,8 +315,7 @@ pub(crate) fn delete_provider(v: &mut Vault, id: &str) -> AppResult<()> {
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_providers_list(state: State<'_, AppState>) -> AppResult<Vec<AiProviderView>> {
     state
         .with_unlocked_blocking(|v| {
@@ -329,8 +330,7 @@ pub async fn ai_providers_list(state: State<'_, AppState>) -> AppResult<Vec<AiPr
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_provider_save(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -344,8 +344,7 @@ pub async fn ai_provider_save(
     Ok(view)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_provider_delete(app: AppHandle, id: String) -> AppResult<()> {
     let delete_id = id.clone();
     let signed_in = blocking(move || {
@@ -373,8 +372,7 @@ pub async fn ai_provider_delete(app: AppHandle, id: String) -> AppResult<()> {
 
 /// Waits until the browser comes back (at most 15 minutes), `ai_chatgpt_sign_in_cancel` cancels it,
 /// or the vault locks. `link` gets the sign-in's address once its page is ready.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_chatgpt_sign_in(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -526,16 +524,14 @@ pub async fn ai_chatgpt_sign_in(
     })
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub fn ai_chatgpt_sign_in_cancel(state: State<'_, AppState>) {
     state.ai.chatgpt_sign_in_cancel();
 }
 
 /// Returns whether OpenAI confirmed the revocation; the session is gone from this device either
 /// way, and the provider keeps its account for the next sign-in.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_chatgpt_sign_out(
     state: State<'_, AppState>,
     provider_id: String,
@@ -555,8 +551,7 @@ pub async fn ai_chatgpt_sign_out(
     Ok(revoked)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_provider_models(
     state: State<'_, AppState>,
     input: AiProviderInput,
@@ -592,8 +587,7 @@ pub async fn ai_provider_models(
         .collect())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_provider_test(
     state: State<'_, AppState>,
     input: AiProviderInput,
@@ -677,8 +671,7 @@ pub(crate) fn delete_search_provider(v: &mut Vault, id: &str) -> AppResult<()> {
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn search_providers_list(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<SearchProviderView>> {
@@ -695,8 +688,7 @@ pub async fn search_providers_list(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn search_provider_save(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -715,8 +707,7 @@ pub async fn search_provider_save(
     Ok(view)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn search_provider_delete(app: AppHandle, id: String) -> AppResult<()> {
     blocking(move || {
         state(&app).with_unlocked(|v| delete_search_provider(v, &id))?;
@@ -726,8 +717,7 @@ pub async fn search_provider_delete(app: AppHandle, id: String) -> AppResult<()>
     .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn search_provider_test(
     state: State<'_, AppState>,
     input: SearchProviderInput,
@@ -752,16 +742,14 @@ pub async fn search_provider_test(
     })
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_settings_get(state: State<'_, AppState>) -> AppResult<AiSettingsView> {
     state
         .with_unlocked_blocking(|v| Ok(ai_settings_view(&v.settings().ai)))
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_settings_save(app: AppHandle, patch: AiSettingsPatch) -> AppResult<()> {
     blocking(move || {
         if state(&app).with_unlocked(|v| save_ai_settings(v, &patch))? {
@@ -801,8 +789,7 @@ pub(crate) fn rename_conversation(
     update_conversation(v, id, |c| title.clone_into(&mut c.title))
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_conversations_list(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<AiConversationView>> {
@@ -817,8 +804,7 @@ pub async fn ai_conversations_list(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_conversation_get(
     state: State<'_, AppState>,
     id: String,
@@ -827,8 +813,7 @@ pub async fn ai_conversation_get(
     blocking(move || ai.conversation_detail(&vault, &id)).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_conversation_rename(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -842,8 +827,7 @@ pub async fn ai_conversation_rename(
     Ok(view)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_conversation_pin(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -857,8 +841,7 @@ pub async fn ai_conversation_pin(
     Ok(view)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_conversation_delete(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -868,8 +851,7 @@ pub async fn ai_conversation_delete(
     blocking(move || ai.delete_conversation(&vault, &AppEnv(app), &id)).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_conversation_fork(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -882,8 +864,7 @@ pub async fn ai_conversation_fork(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_send(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -899,8 +880,7 @@ pub async fn ai_send(
     Ok(started)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_retry(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -920,8 +900,7 @@ pub async fn ai_retry(
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_tool_result(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -941,8 +920,7 @@ pub async fn ai_tool_result(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_file_preview(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -964,8 +942,7 @@ pub async fn ai_file_preview(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_file_changes(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -975,8 +952,7 @@ pub async fn ai_file_changes(
 }
 
 /// `None` once the change was reverted or dropped.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_file_change_diff(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -998,16 +974,14 @@ pub async fn ai_file_change_diff(
 }
 
 /// Null while the tab is not connected.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub fn ai_session_server(app: AppHandle, session_id: Option<String>) -> Option<String> {
     hatoba_assistant::ai::session_server(&AppEnv(app), session_id.as_deref())
 }
 
 /// A file the call created is deleted, so the panel asks first. `restore`: Restore anyway, over
 /// what the diff of the last revert showed, which the panel also asks about first.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_file_revert(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1036,8 +1010,7 @@ pub async fn ai_file_revert(
 /// It also says whether keeping the snapshot of a file change dropped older ones. `judged`: Auto
 /// decided the call (it runs on the judge's verdict, or its approval card showed one), so the
 /// result keeps the verdict.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_tool_run(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1063,8 +1036,7 @@ pub async fn ai_tool_run(
 
 /// `screen_tail` is the screen's last lines, which a `send_input` call shows the judge. Never fails
 /// because the judge does: without a judge, or when it fails, the verdict asks and says why.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_judge(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -1084,8 +1056,7 @@ pub async fn ai_judge(
 
 /// Judges sample calls with `judge`, which need not be saved yet, or with the saved judge when it
 /// is `None`. Fails only when the judge does not name a listed model.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_judge_test(
     state: State<'_, AppState>,
     judge: Option<AiModelRef>,
@@ -1093,8 +1064,7 @@ pub async fn ai_judge_test(
     state.ai.judge_test(&state.vault, judge).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_stop(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1108,8 +1078,7 @@ pub async fn ai_stop(
 }
 
 /// `instructions`: what `/compact <instructions>` asks of the summary.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_compact(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1129,16 +1098,14 @@ pub async fn ai_compact(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_skill_commands(state: State<'_, AppState>) -> AppResult<Vec<AiSkillCommand>> {
     state
         .with_unlocked_blocking(|v| Ok(hatoba_assistant::ai::skill_commands(v)))
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_skill_text(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1150,8 +1117,7 @@ pub async fn ai_skill_text(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_host_list(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1165,8 +1131,7 @@ pub async fn ai_host_list(
     Ok(hatoba_assistant::ai::mentions::list(session, &path).await)
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_host_read(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1181,8 +1146,7 @@ pub async fn ai_host_read(
 }
 
 /// Nothing is stored.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_side_question(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1200,8 +1164,7 @@ pub async fn ai_side_question(
 }
 
 /// Its turn goes on, and so does a newer side question.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_side_stop(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -1213,8 +1176,7 @@ pub async fn ai_side_stop(
 
 /// The message the user might send next, after the reply `reply_id`, asked with the context of
 /// the turn that wrote it; `null` when there is none. Nothing is stored.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_suggest_message(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1234,22 +1196,19 @@ pub async fn ai_suggest_message(
         .await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_suggest_stop(state: State<'_, AppState>, conversation_id: String) -> AppResult<()> {
     state.ai.suggestion_stop(&conversation_id);
     Ok(())
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_search(state: State<'_, AppState>, query: String) -> AppResult<Vec<AiSearchHit>> {
     let vault = state.vault.clone();
     blocking(move || hatoba_assistant::ai::search(&vault, &query)).await
 }
 
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_edit_resend(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1278,8 +1237,7 @@ pub async fn ai_edit_resend(
 
 /// Reads only paths of the window's last drop, each once (`crate::dropped`); with any other path,
 /// nothing is read. The per-message total stays the panel's to check.
-#[cfg_attr(feature = "desktop-host", tauri::command)]
-#[cfg_attr(feature = "desktop-host", specta::specta)]
+#[cfg_attr(feature = "desktop-host", command, specta::specta)]
 pub async fn ai_read_dropped_files(
     state: State<'_, AppState>,
     paths: Vec<String>,
